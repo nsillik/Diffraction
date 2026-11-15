@@ -1,6 +1,6 @@
 // Checks that the vendored sources fit together: every grammar loads into the vendored core,
 // every assembled query compiles against its grammar, and the local patches hold.
-// The highlighter's own tests live with the highlighter in the app's DiffViewer module.
+// The query files ship with the Highlighting module, and the highlighter's own tests live there too.
 
 import CTreeSitter
 import Foundation
@@ -8,7 +8,7 @@ import Testing
 
 private let queriesFolder = URL(filePath: #filePath)
   .deletingLastPathComponent()
-  .appending(path: "../../Queries")
+  .appending(path: "../../../../Sources/Highlighting/Queries")
   .standardizedFileURL
 
 @Test func everyVendoredLanguageHasQueriesAndEveryQueryFolderHasALanguage() throws {

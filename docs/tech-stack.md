@@ -160,14 +160,15 @@ The full findings are in `nsillik-tmp/spikes/tree-sitter/FINDINGS.md`.
 - Each grammar's generated C is vendored into one local package of C targets, compiled with warnings off.
 - A vendoring script copies the grammars, applies local patches, and assembles the query files into one resource folder.
 - Adding a language is a script entry, a file-extension mapping, and its query files.
-- The package is `Grammars/`, and `scripts/vendor-grammars.py` generates it from the pins in `Grammars/grammars.json` (see `Grammars/README.md`).
+- The package is `Packages/Grammars`, and `scripts/vendor-grammars.py` generates it from the pins in its `grammars.json` (see its `README.md`).
+- The script writes the query files into `Sources/Highlighting/Queries`, because the queries depend on which predicates the highlighter evaluates.
 - Each source is pinned by commit, its tag is checked against the commit, and a release archive is pinned by SHA-256.
 - The vendored sources are committed, so a clean clone builds offline and the pinned code is reviewable.
 - They cost about 130 MB of checkout and about 7 MB of compressed history.
 - `--check` regenerates the package and fails if the committed files differ.
 - A patch that stops applying, or that upstream already contains, stops the script.
 - Query files are concatenated from the most general to the most specific, such as JavaScript before TypeScript, because the last matching pattern wins.
-- The script also writes `Grammars/Acknowledgements.md`, the licence notices the app must ship.
+- The script also writes `Packages/Grammars/Acknowledgements.md`, the licence notices the app must ship.
 - SwiftTreeSitter was rejected: it is pinned to core 0.25, has no cancellation, and was 1.7 to 2.6 times slower on the same files.
 
 The v1 language list has 27 grammars, at about 22 MB per architecture.

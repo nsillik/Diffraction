@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Vendor Tree-sitter core and grammars into Grammars/ from the pins in Grammars/grammars.json.
+"""Vendor Tree-sitter core and grammars into Packages/Grammars from the pins in its grammars.json.
 
 Usage:
   python3 -I scripts/vendor-grammars.py            # fetch, stage, and replace the generated files
@@ -8,15 +8,16 @@ Usage:
 
 Every source is fetched at its pinned commit, and its tag is checked against that commit.
 A release archive is checked against its SHA-256. Vendored files are copied byte for byte,
-then the patches in Grammars/Patches are applied with `git apply`, which refuses to apply
+then the patches in Packages/Grammars/Patches are applied with `git apply`, which refuses to apply
 a patch that does not match exactly. Any mismatch stops the script with an error.
 
 Generated outputs (do not edit by hand):
-  Grammars/Package.swift
-  Grammars/Sources/                          core and one C target per grammar
-  Grammars/Queries/<language>/               highlights.scm and injections.scm
-  Grammars/Acknowledgements.md               licence notices for everything vendored
-  Grammars/Tests/GrammarsTests/Languages.swift
+  Packages/Grammars/Package.swift
+  Packages/Grammars/Sources/                 core and one C target per grammar
+  Packages/Grammars/Acknowledgements.md      licence notices for everything vendored
+  Packages/Grammars/Tests/GrammarsTests/Languages.swift
+  Sources/Highlighting/Queries/<language>/   highlights.scm and injections.scm, a resource
+                                             of the Highlighting module
 
 Fetched sources are cached in build/grammar-sources/, which git ignores.
 Requires git, curl, and Python 3.9 or later. Needs network access unless --offline.
@@ -37,18 +38,20 @@ import tarfile
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GRAMMARS = os.path.join(ROOT, "Grammars")
+PACKAGE = "Packages/Grammars"
+QUERIES = "Sources/Highlighting/Queries"
+GRAMMARS = os.path.join(ROOT, PACKAGE)
 MANIFEST = os.path.join(GRAMMARS, "grammars.json")
 DEFAULT_CACHE = os.path.join(ROOT, "build", "grammar-sources")
 SCRIPT = "scripts/vendor-grammars.py"
 
-# Paths under Grammars/ that this script owns. --check compares exactly these.
+# Paths, relative to the repository, that this script owns. --check compares exactly these.
 GENERATED = [
-    "Package.swift",
-    "Sources",
-    "Queries",
-    "Acknowledgements.md",
-    "Tests/GrammarsTests/Languages.swift",
+    f"{PACKAGE}/Package.swift",
+    f"{PACKAGE}/Sources",
+    f"{PACKAGE}/Acknowledgements.md",
+    f"{PACKAGE}/Tests/GrammarsTests/Languages.swift",
+    QUERIES,
 ]
 
 # Text a licence file must contain, by SPDX identifier. Unknown identifiers are an error,
@@ -281,10 +284,10 @@ def check_license(name: str, spdx: str, path: str) -> None:
 # MARK: - Staging
 
 
-def stage_core(manifest: dict, paths: dict[str, str], stage: str) -> dict:
+def stage_core(manifest: dict, paths: dict[str, str], package: str) -> dict:
     core = manifest["sourcesByName"][manifest["core"]]
     tree = paths[core["name"]]
-    dst = os.path.join(stage, "Sources", "CTreeSitter")
+    dst = os.path.join(package, "Sources", "CTreeSitter")
     for sub in ("src", "include"):
         src_root = os.path.join(tree, "lib", sub)
         for dirpath, dirnames, filenames in os.walk(src_root):
@@ -306,18 +309,18 @@ ASSERTION_CHECK = """\
 // a crash is better than silent memory corruption. Package.swift passes -UNDEBUG, and this
 // file stops the build if a build setting defines NDEBUG anyway.
 #ifdef NDEBUG
-#error "Tree-sitter targets must be built with assertions on. See Grammars/README.md."
+#error "Tree-sitter targets must be built with assertions on. See Packages/Grammars/README.md."
 #endif
 """
 
 RELATIVE_INCLUDE = re.compile(r'^\s*#\s*include\s+"((?:\.\./)+[^"]+)"', re.MULTILINE)
 
 
-def stage_language(language: dict, source: dict, tree: str, stage: str, core: dict) -> dict:
+def stage_language(language: dict, source: dict, tree: str, package: str, core: dict) -> dict:
     lid, target = language["id"], language["target"]
     grammar_dir = language.get("path", ".")
     src_root = os.path.normpath(os.path.join(tree, grammar_dir, "src"))
-    dst_root = os.path.join(stage, "Sources", target)
+    dst_root = os.path.join(package, "Sources", target)
     if not os.path.isfile(os.path.join(src_root, "parser.c")):
         fail(f"{lid}: {source['name']} has no {grammar_dir}/src/parser.c at {source['tag']}")
 
@@ -379,7 +382,7 @@ def resolve_query(ref: str, paths: dict[str, str], manifest: dict) -> tuple[str,
     name, _, rel = ref.partition(":")
     if name == "local":
         path = os.path.join(GRAMMARS, "LocalQueries", rel)
-        label = f"Grammars/LocalQueries/{rel}"
+        label = f"{PACKAGE}/LocalQueries/{rel}"
     elif name in paths:
         path = os.path.join(paths[name], rel)
         label = f"{name} {manifest['sourcesByName'][name]['tag']}: {rel}"
@@ -396,8 +399,8 @@ def stage_queries(language: dict, paths: dict[str, str], manifest: dict, stage: 
         if not refs:
             continue
         parts = [
-            f"; Generated by {SCRIPT} from Grammars/grammars.json. Do not edit.\n"
-            "; Put local changes in Grammars/LocalQueries and list them in the manifest.\n"
+            f"; Generated by {SCRIPT} from {PACKAGE}/grammars.json. Do not edit.\n"
+            f"; Put local changes in {PACKAGE}/LocalQueries and list them in the manifest.\n"
             "; For a node captured by several patterns, the last pattern wins, so files are\n"
             "; concatenated from the most general to the most specific.\n"
         ]
@@ -405,13 +408,13 @@ def stage_queries(language: dict, paths: dict[str, str], manifest: dict, stage: 
             path, label = resolve_query(ref, paths, manifest)
             body = read_text(path)
             parts.append(f"\n; ---- {label}\n\n{body if body.endswith(chr(10)) else body + chr(10)}")
-        write_text(os.path.join(stage, "Queries", language["id"], f"{kind}.scm"), "".join(parts))
+        write_text(os.path.join(stage, QUERIES, language["id"], f"{kind}.scm"), "".join(parts))
 
 
-def apply_patches(manifest: dict, stage: str) -> None:
+def apply_patches(manifest: dict, package: str) -> None:
     for patch in manifest.get("patches", []):
         patch_path = os.path.join(GRAMMARS, patch["file"])
-        target_dir = os.path.join(stage, "Sources", patch["target"])
+        target_dir = os.path.join(package, "Sources", patch["target"])
         if not os.path.isfile(patch_path):
             fail(f"patch file {patch['file']} does not exist")
         check = run(["git", "apply", "--check", "-p1", patch_path], cwd=target_dir, check=False)
@@ -446,12 +449,12 @@ def package_swift(languages: list[dict]) -> str:
     names = ",\n".join(f'        "{info["target"]}"' for info in languages)
     test_deps = ",\n".join(f'        "{info["target"]}"' for info in languages)
     return f"""// swift-tools-version: 6.0
-// Generated by {SCRIPT} from Grammars/grammars.json. Do not edit.
+// Generated by {SCRIPT} from {PACKAGE}/grammars.json. Do not edit.
 import PackageDescription
 
 /// Tree-sitter core and grammar code is third-party C. Its warnings are silenced so first-party
 /// targets can treat warnings as errors, and assertions stay on in every configuration because
-/// grammar code runs in-process on untrusted input (see Grammars/README.md).
+/// grammar code runs in-process on untrusted input (see README.md).
 let thirdPartyC: [CSetting] = [.unsafeFlags(["-w", "-UNDEBUG"])]
 
 let package = Package(
@@ -495,7 +498,7 @@ def languages_swift(languages: list[dict]) -> str:
     cases = "\n".join(f"  case {info['id']}" for info in languages)
     loads = "\n".join(f"    case .{info['id']}: OpaquePointer({info['function']}())" for info in languages)
     abis = "\n".join(f"    case .{info['id']}: {info['abi']}" for info in languages)
-    return f"""// Generated by {SCRIPT} from Grammars/grammars.json. Do not edit.
+    return f"""// Generated by {SCRIPT} from {PACKAGE}/grammars.json. Do not edit.
 
 import CTreeSitter
 {imports}
@@ -533,7 +536,7 @@ def acknowledgements(manifest: dict, paths: dict[str, str], languages: list[dict
     out = [
         "# Acknowledgements\n\n",
         "Diffraction includes the following third-party software.\n",
-        f"This file is generated by `{SCRIPT}` from `Grammars/grammars.json`. Do not edit it.\n",
+        f"This file is generated by `{SCRIPT}` from `{PACKAGE}/grammars.json`. Do not edit it.\n",
     ]
     for source in ordered:
         name = source["name"]
@@ -548,7 +551,7 @@ def acknowledgements(manifest: dict, paths: dict[str, str], languages: list[dict
         targets = [info["target"] for info, language in zip(languages, manifest["languages"])
                    if language["source"] == name and info["target"] in patched]
         for target in targets:
-            out.append(f"- Modified: Grammars/{patched[target]['file']} ({patched[target]['upstream']})\n")
+            out.append(f"- Modified: {PACKAGE}/{patched[target]['file']} ({patched[target]['upstream']})\n")
         out.append("\n```text\n" + read_text(license_path(source, paths[name])).strip() + "\n```\n")
     for notice in manifest.get("notices", []):
         check_license(notice["name"], notice["license"], notice["licensePath"])
@@ -579,24 +582,24 @@ def tree_files(root: str) -> set[str]:
 def differences(stage: str) -> list[str]:
     diffs = []
     for rel in GENERATED:
-        new, old = os.path.join(stage, rel), os.path.join(GRAMMARS, rel)
+        new, old = os.path.join(stage, rel), os.path.join(ROOT, rel)
         new_files = tree_files(new) if os.path.exists(new) else set()
         old_files = tree_files(old) if os.path.exists(old) else set()
         for f in sorted(new_files | old_files):
             label = os.path.join(rel, f) if f else rel
             if f not in old_files:
-                diffs.append(f"missing from the repository: Grammars/{label}")
+                diffs.append(f"missing from the repository: {label}")
             elif f not in new_files:
-                diffs.append(f"not produced by the script: Grammars/{label}")
+                diffs.append(f"not produced by the script: {label}")
             elif not filecmp.cmp(os.path.join(new, f) if f else new, os.path.join(old, f) if f else old,
                                  shallow=False):
-                diffs.append(f"differs: Grammars/{label}")
+                diffs.append(f"differs: {label}")
     return diffs
 
 
 def install(stage: str) -> None:
     for rel in GENERATED:
-        src, dst = os.path.join(stage, rel), os.path.join(GRAMMARS, rel)
+        src, dst = os.path.join(stage, rel), os.path.join(ROOT, rel)
         if os.path.isdir(dst):
             shutil.rmtree(dst)
         elif os.path.exists(dst):
@@ -611,7 +614,7 @@ def install(stage: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true",
-                        help="regenerate into a temporary folder and fail if Grammars/ differs")
+                        help="regenerate into a temporary folder and fail if the committed files differ")
     parser.add_argument("--offline", action="store_true", help="use only sources already in the cache")
     parser.add_argument("--cache", default=DEFAULT_CACHE, help=f"fetch cache (default: {DEFAULT_CACHE})")
     args = parser.parse_args()
@@ -622,32 +625,33 @@ def main() -> int:
     # Stage outside the repository, so `git apply` treats paths as plain files.
     with tempfile.TemporaryDirectory(prefix="vendor-grammars-") as stage:
         log("Staging")
-        core = stage_core(manifest, paths, stage)
+        package = os.path.join(stage, PACKAGE)
+        core = stage_core(manifest, paths, package)
         languages = []
         for language in manifest["languages"]:
             source = manifest["sourcesByName"][language["source"]]
-            languages.append(stage_language(language, source, paths[source["name"]], stage, core))
+            languages.append(stage_language(language, source, paths[source["name"]], package, core))
             stage_queries(language, paths, manifest, stage)
-        apply_patches(manifest, stage)
-        write_text(os.path.join(stage, "Package.swift"), package_swift(languages))
-        write_text(os.path.join(stage, "Tests", "GrammarsTests", "Languages.swift"), languages_swift(languages))
-        write_text(os.path.join(stage, "Acknowledgements.md"), acknowledgements(manifest, paths, languages))
+        apply_patches(manifest, package)
+        write_text(os.path.join(package, "Package.swift"), package_swift(languages))
+        write_text(os.path.join(package, "Tests", "GrammarsTests", "Languages.swift"), languages_swift(languages))
+        write_text(os.path.join(package, "Acknowledgements.md"), acknowledgements(manifest, paths, languages))
 
         diffs = differences(stage)
         if args.check:
             if diffs:
-                log(f"Grammars/ does not match the manifest ({len(diffs)} differences):")
+                log(f"The committed files do not match the manifest ({len(diffs)} differences):")
                 for line in diffs[:50]:
                     log(f"  {line}")
                 if len(diffs) > 50:
                     log(f"  … and {len(diffs) - 50} more")
                 return 1
-            log(f"Grammars/ matches the manifest: core and {len(languages)} grammars.")
+            log(f"The committed files match the manifest: core and {len(languages)} grammars.")
             return 0
         install(stage)
         log(f"Vendored core {manifest['sourcesByName'][manifest['core']]['tag']} and {len(languages)} grammars "
             f"({len(diffs)} files changed).")
-        log("Next: swift test --package-path Grammars")
+        log(f"Next: swift test --package-path {PACKAGE}")
     return 0
 
 
