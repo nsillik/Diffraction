@@ -84,6 +84,8 @@ enum RepositoryWatcher {
 
   /// Watchers whose FSEvents stream is running. For tests of shutdown.
   static let activeStreams = Atomic<Int>(0)
+  /// Filter workers that are running, each of which may be waiting on git. For tests of shutdown.
+  static let activeWorkers = Atomic<Int>(0)
 
   /// Sorts raw event paths into working-tree paths and relevant git paths, dropping the rest.
   ///
@@ -133,16 +135,19 @@ enum RepositoryWatcher {
   /// - Parameters:
   ///   - ignoring: Which of the given paths git ignores, or nil if it could not tell. Directories end in `/`.
   ///   - tracksFilesUnder: Whether git tracks any file under a directory, which then is never cached as ignored.
+  ///   - cacheChanged: Called with the ignored-directory cache whenever it changes. For tests.
   static func changes(
     in repository: Repository,
     latency: TimeInterval = 0.01,
     ignoring: @escaping @Sendable ([String]) async -> Set<String>?,
-    tracksFilesUnder: @escaping @Sendable (String) async -> Bool
+    tracksFilesUnder: @escaping @Sendable (String) async -> Bool,
+    cacheChanged: (@Sendable (Set<String>) -> Void)? = nil
   ) -> AsyncStream<RepositoryChange> {
     AsyncStream { continuation in
       let queue = DispatchQueue(label: "dev.diffraction.watcher")
       let filter = ChangeFilter(
-        repository: repository, continuation: continuation, ignoring: ignoring, tracksFilesUnder: tracksFilesUnder)
+        repository: repository, continuation: continuation, ignoring: ignoring, tracksFilesUnder: tracksFilesUnder,
+        cacheChanged: cacheChanged)
       let handler = EventHandler { paths, flags in filter.receive(paths: paths, flags: flags) }
       let roots = Array(Set([repository.topLevel, repository.gitDirectory, repository.commonDirectory]))
       guard let stream = handler.start(roots: roots, latency: latency, queue: queue) else {
@@ -183,18 +188,21 @@ enum RepositoryWatcher {
     private let continuation: AsyncStream<RepositoryChange>.Continuation
     private let ignoring: @Sendable ([String]) async -> Set<String>?
     private let tracksFilesUnder: @Sendable (String) async -> Bool
+    private let cacheChanged: (@Sendable (Set<String>) -> Void)?
     private let state = Mutex(State())
 
     init(
       repository: Repository,
       continuation: AsyncStream<RepositoryChange>.Continuation,
       ignoring: @escaping @Sendable ([String]) async -> Set<String>?,
-      tracksFilesUnder: @escaping @Sendable (String) async -> Bool
+      tracksFilesUnder: @escaping @Sendable (String) async -> Bool,
+      cacheChanged: (@Sendable (Set<String>) -> Void)? = nil
     ) {
       self.repository = repository
       self.continuation = continuation
       self.ignoring = ignoring
       self.tracksFilesUnder = tracksFilesUnder
+      self.cacheChanged = cacheChanged
     }
 
     func receive(paths: [String], flags: [FSEventStreamEventFlags]) {
@@ -217,6 +225,7 @@ enum RepositoryWatcher {
         if rulesChanged || git.contains(where: { $0 == ".git/index" || $0 == ".git/HEAD" }) {
           state.ignoredDirectories.removeAll()
           state.cacheGeneration += 1
+          cacheChanged?([])
         }
         var added = false
         for path in workingTree where !state.pathSet.contains(path) {
@@ -241,7 +250,10 @@ enum RepositoryWatcher {
         }
         guard added else { return }
         if state.firstTime == nil { state.firstTime = time }
-        if state.worker == nil { state.worker = Task { await self.drain() } }
+        if state.worker == nil {
+          RepositoryWatcher.activeWorkers.add(1, ordering: .relaxed)
+          state.worker = Task { await self.drain() }
+        }
       }
     }
 
@@ -262,6 +274,8 @@ enum RepositoryWatcher {
 
     /// Filters and reports pending batches until none are left.
     private func drain() async {
+      // Counted from when the worker is created, under the lock, until it returns.
+      defer { RepositoryWatcher.activeWorkers.subtract(1, ordering: .relaxed) }
       while !Task.isCancelled {
         let batch = state.withLock { state -> Batch? in
           guard let time = state.firstTime, !state.stopped else {
@@ -314,7 +328,9 @@ enum RepositoryWatcher {
       if !newlyIgnored.isEmpty {
         let cached = newlyIgnored
         state.withLock { state in
-          if state.cacheGeneration == generation { state.ignoredDirectories.formUnion(cached) }
+          guard state.cacheGeneration == generation else { return }
+          state.ignoredDirectories.formUnion(cached)
+          cacheChanged?(state.ignoredDirectories)
         }
       }
       return paths.filter { path in

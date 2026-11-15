@@ -4,85 +4,163 @@ import Testing
 
 @testable import Git
 
-@Suite struct RefreshPipelineTests {
-  /// Records each job's start, and returns the previous document with its generation bumped.
-  final class Jobs: Sendable {
-    let starts = Mutex<[ContinuousClock.Instant]>([])
-    let duration: Duration
+// These tests never guess how long something takes. They wait on state the code exposes: a call
+// waiting, a change pending, a job started, a gate the test opens, or a watcher that has proved it is
+// live. Time limits only bound how long a failing test runs.
 
-    init(duration: Duration = .zero) {
-      self.duration = duration
+/// Waits until `condition` holds. Records an issue if it does not hold within the limit.
+func eventually(
+  _ what: String,
+  within limit: Duration = .seconds(60),
+  sourceLocation: SourceLocation = #_sourceLocation,
+  _ condition: () async -> Bool
+) async {
+  let deadline = ContinuousClock.now + limit
+  while !(await condition()) {
+    if ContinuousClock.now >= deadline {
+      Issue.record("Timed out waiting until \(what)", sourceLocation: sourceLocation)
+      return
     }
+    try? await Task.sleep(for: .milliseconds(5))
+  }
+}
 
-    func run(_ previous: DiffDocument) async throws -> DocumentUpdate {
-      starts.withLock { $0.append(.now) }
-      try await Task.sleep(for: duration)
-      var next = previous
-      next.generation += 1
-      return DocumentUpdate(
-        document: next,
-        mapping: RowMapping(fromGeneration: previous.generation, toGeneration: next.generation, fates: []))
-    }
-
-    var count: Int { starts.withLock { $0.count } }
+/// Holds jobs until the test opens it.
+final class Gate: Sendable {
+  private struct State {
+    var isOpen = false
+    var waiters: [CheckedContinuation<Void, Never>] = []
   }
 
+  private let state = Mutex(State())
+
+  func open() {
+    let waiters = state.withLock { state in
+      state.isOpen = true
+      defer { state.waiters = [] }
+      return state.waiters
+    }
+    for waiter in waiters { waiter.resume() }
+  }
+
+  func wait() async {
+    await withCheckedContinuation { continuation in
+      let isOpen = state.withLock { state in
+        if !state.isOpen { state.waiters.append(continuation) }
+        return state.isOpen
+      }
+      if isOpen { continuation.resume() }
+    }
+  }
+}
+
+struct Failure: Error {}
+
+/// Jobs that behave as each test scripts them, recording when each one starts.
+final class ScriptedJobs: Sendable {
+  enum Behaviour: Sendable {
+    case succeed
+    case fail
+    /// Waits at the gate, then succeeds.
+    case block(Gate)
+    /// Waits at the gate, then fails, as a job that a file caught mid-write breaks.
+    case blockThenFail(Gate)
+    /// Waits until cancelled, then fails with its own error, as git killed by a signal does.
+    case failWhenCancelled
+  }
+
+  let behaviours = Mutex<[Behaviour]>([])
+  let starts = Mutex<[ContinuousClock.Instant]>([])
+
+  init(_ behaviours: [Behaviour] = []) {
+    self.behaviours.withLock { $0 = behaviours }
+  }
+
+  func run(_ previous: DiffDocument) async throws -> DocumentUpdate {
+    starts.withLock { $0.append(.now) }
+    let behaviour = behaviours.withLock { $0.isEmpty ? .succeed : $0.removeFirst() }
+    switch behaviour {
+    case .succeed: break
+    case .fail: throw Failure()
+    case let .block(gate): await gate.wait()
+    case let .blockThenFail(gate):
+      await gate.wait()
+      throw Failure()
+    case .failWhenCancelled:
+      try? await Task.sleep(for: .seconds(3_600))
+      throw Failure()
+    }
+    var next = previous
+    next.generation += 1
+    return DocumentUpdate(
+      document: next,
+      mapping: RowMapping(fromGeneration: previous.generation, toGeneration: next.generation, fates: []))
+  }
+
+  var count: Int { starts.withLock { $0.count } }
+}
+
+@Suite(.timeLimit(.minutes(1))) struct RefreshPipelineTests {
   let document = SampleDiff.document
 
-  @Test func waitsForAChangeThenDelaysFromTheFirstEvent() async throws {
+  func refresher(
+    _ jobs: ScriptedJobs, delay: Duration = .milliseconds(20)
+  ) -> (LiveDocumentRefresher, AsyncStream<RepositoryChange>.Continuation) {
     let (changes, continuation) = AsyncStream.makeStream(of: RepositoryChange.self)
-    let jobs = Jobs()
-    let refresher = LiveDocumentRefresher(changes: changes, delay: .milliseconds(200)) { try await jobs.run($0) }
+    return (LiveDocumentRefresher(changes: changes, delay: delay) { try await jobs.run($0) }, continuation)
+  }
+
+  @Test func waitsForAChangeThenDelaysFromTheFirstEvent() async throws {
+    let jobs = ScriptedJobs()
+    let (refresher, changes) = refresher(jobs, delay: .milliseconds(200))
 
     let waiting = Task { try await refresher.next(after: document) }
-    try await Task.sleep(for: .milliseconds(100))
+    await eventually("the call waits for a change") { await refresher.isWaitingForChange }
     #expect(jobs.count == 0)
 
     let first = ContinuousClock.now
-    continuation.yield(RepositoryChange(time: first, paths: ["a"]))
-    // A steady stream of writes does not postpone the job.
-    for _ in 0..<5 {
-      try await Task.sleep(for: .milliseconds(50))
-      continuation.yield(RepositoryChange(time: .now, paths: ["a"]))
+    changes.yield(RepositoryChange(time: first, paths: ["a"]))
+    // Writes keep coming until the job starts. A delay timed from the last event would never start it,
+    // and the test's time limit would fail it.
+    while jobs.count == 0 {
+      changes.yield(RepositoryChange(time: .now, paths: ["a"]))
+      try await Task.sleep(for: .milliseconds(20))
     }
     let update = try await waiting.value
 
     #expect(update.document.generation == document.generation + 1)
     let start = try #require(jobs.starts.withLock { $0.first })
     #expect(start - first >= .milliseconds(200))
-    #expect(start - first < .milliseconds(450))
   }
 
   @Test func changesDuringAJobStartTheNextJobAtOnce() async throws {
-    let (changes, continuation) = AsyncStream.makeStream(of: RepositoryChange.self)
-    let jobs = Jobs(duration: .milliseconds(300))
-    let refresher = LiveDocumentRefresher(changes: changes, delay: .milliseconds(50)) { try await jobs.run($0) }
+    let gate = Gate()
+    let jobs = ScriptedJobs([.block(gate)])
+    let (refresher, changes) = refresher(jobs)
 
-    continuation.yield(RepositoryChange(time: .now, paths: ["a"]))
+    changes.yield(RepositoryChange(time: .now, paths: ["a"]))
     let firstJob = Task { try await refresher.next(after: document) }
-    try await Task.sleep(for: .milliseconds(150))
+    await eventually("the first job starts") { jobs.count == 1 }
     // Arrives while the first job runs. It neither cancels it nor starts a second one.
-    continuation.yield(RepositoryChange(time: .now, paths: ["b"]))
-    try await Task.sleep(for: .milliseconds(50))
+    changes.yield(RepositoryChange(time: .now, paths: ["b"]))
+    await eventually("the change is pending") { await refresher.hasPendingChange }
     #expect(jobs.count == 1)
+    gate.open()
     let first = try await firstJob.value
 
-    let asked = ContinuousClock.now
+    // No new change is sent: the pending one starts the next job.
     let second = try await refresher.next(after: first.document)
 
     #expect(second.document.generation == document.generation + 2)
-    let start = try #require(jobs.starts.withLock { $0.last })
-    #expect(start - asked < .milliseconds(100))
     #expect(jobs.count == 2)
   }
 
   @Test func cancellingTheWaitingTaskStopsIt() async throws {
-    let (changes, _) = AsyncStream.makeStream(of: RepositoryChange.self)
-    let jobs = Jobs()
-    let refresher = LiveDocumentRefresher(changes: changes) { try await jobs.run($0) }
+    let jobs = ScriptedJobs()
+    let (refresher, _) = refresher(jobs)
 
     let waiting = Task { try await refresher.next(after: document) }
-    try await Task.sleep(for: .milliseconds(50))
+    await eventually("the call waits for a change") { await refresher.isWaitingForChange }
     waiting.cancel()
 
     await #expect(throws: CancellationError.self) { try await waiting.value }
@@ -90,12 +168,11 @@ import Testing
   }
 
   @Test func endOfChangesEndsTheRefresher() async throws {
-    let (changes, continuation) = AsyncStream.makeStream(of: RepositoryChange.self)
-    let refresher = LiveDocumentRefresher(changes: changes) { try await Jobs().run($0) }
+    let (refresher, changes) = refresher(ScriptedJobs())
 
     let waiting = Task { try await refresher.next(after: document) }
-    try await Task.sleep(for: .milliseconds(50))
-    continuation.finish()
+    await eventually("the call waits for a change") { await refresher.isWaitingForChange }
+    changes.finish()
 
     // A distinct error, so a window can tell "the watcher stopped" from "I was closed".
     await #expect(throws: RefreshError.watcherStopped) { try await waiting.value }
@@ -126,49 +203,14 @@ import Testing
 }
 
 /// The four contract rules in ``DocumentRefresher``.
-@Suite struct RefreshContractTests {
-  struct Failure: Error {}
-
-  /// A job that can be told to fail once, or to wait until cancelled.
-  final class ScriptedJobs: Sendable {
-    enum Behaviour: Sendable {
-      case succeed, fail, hang
-      /// Fails after a while, as a job that a mid-write file breaks.
-      case failSlowly
-      /// Waits, then fails with git's own error when cancelled, as git killed by a signal does.
-      case hangThenFail
-    }
-    let behaviours = Mutex<[Behaviour]>([])
-    let runs = Mutex(0)
-
-    func run(_ previous: DiffDocument) async throws -> DocumentUpdate {
-      runs.withLock { $0 += 1 }
-      let behaviour = behaviours.withLock { $0.isEmpty ? .succeed : $0.removeFirst() }
-      switch behaviour {
-      case .fail: throw Failure()
-      case .hang: try await Task.sleep(for: .seconds(60))
-      case .failSlowly:
-        try await Task.sleep(for: .milliseconds(200))
-        throw Failure()
-      case .hangThenFail:
-        try? await Task.sleep(for: .seconds(60))
-        throw Failure()
-      case .succeed: break
-      }
-      var next = previous
-      next.generation += 1
-      return DocumentUpdate(
-        document: next, mapping: RowMapping(fromGeneration: previous.generation, toGeneration: next.generation, fates: []))
-    }
-
-    var count: Int { runs.withLock { $0 } }
-  }
-
+@Suite(.timeLimit(.minutes(1))) struct RefreshContractTests {
   let document = SampleDiff.document
 
-  func refresher(_ jobs: ScriptedJobs) -> (LiveDocumentRefresher, AsyncStream<RepositoryChange>.Continuation) {
+  func refresher(
+    _ jobs: ScriptedJobs, delay: Duration = .milliseconds(20)
+  ) -> (LiveDocumentRefresher, AsyncStream<RepositoryChange>.Continuation) {
     let (changes, continuation) = AsyncStream.makeStream(of: RepositoryChange.self)
-    return (LiveDocumentRefresher(changes: changes, delay: .milliseconds(20)) { try await jobs.run($0) }, continuation)
+    return (LiveDocumentRefresher(changes: changes, delay: delay) { try await jobs.run($0) }, continuation)
   }
 
   /// Rule 1: a change made before the first call is not lost.
@@ -176,7 +218,7 @@ import Testing
     let jobs = ScriptedJobs()
     let (refresher, changes) = refresher(jobs)
     changes.yield(RepositoryChange(time: .now, paths: ["a"]))
-    try await Task.sleep(for: .milliseconds(50))
+    await eventually("the change is pending") { await refresher.hasPendingChange }
 
     let update = try await refresher.next(after: document)
 
@@ -186,8 +228,7 @@ import Testing
   /// Rule 2: a job that fails is retried once; an error that persists is thrown once, and the next call
   /// waits for the next change.
   @Test func errorsAreThrownOnceThenTheNextCallWaits() async throws {
-    let jobs = ScriptedJobs()
-    jobs.behaviours.withLock { $0 = [.fail, .fail] }
+    let jobs = ScriptedJobs([.fail, .fail])
     let (refresher, changes) = refresher(jobs)
     changes.yield(RepositoryChange(time: .now, paths: ["a"]))
 
@@ -195,7 +236,7 @@ import Testing
     #expect(jobs.count == 2)
 
     let waiting = Task { try await refresher.next(after: document) }
-    try await Task.sleep(for: .milliseconds(200))
+    await eventually("the next call waits for a change") { await refresher.isWaitingForChange }
     #expect(jobs.count == 2)
     changes.yield(RepositoryChange(time: .now, paths: ["b"]))
     _ = try await waiting.value
@@ -204,8 +245,7 @@ import Testing
 
   /// A transient failure, such as git reading a file mid-write, is retried before the window sees it.
   @Test func aTransientFailureIsRetried() async throws {
-    let jobs = ScriptedJobs()
-    jobs.behaviours.withLock { $0 = [.fail] }
+    let jobs = ScriptedJobs([.fail])
     let (refresher, changes) = refresher(jobs)
     changes.yield(RepositoryChange(time: .now, paths: ["a"]))
 
@@ -217,17 +257,19 @@ import Testing
 
   /// A job that fails while changes arrive runs again after them, without spending the retry.
   @Test func aFailureWithNewChangesRunsAgain() async throws {
-    let jobs = ScriptedJobs()
-    jobs.behaviours.withLock { $0 = [.failSlowly, .fail] }
+    let gate = Gate()
+    let jobs = ScriptedJobs([.blockThenFail(gate), .fail])
     let (refresher, changes) = refresher(jobs)
     changes.yield(RepositoryChange(time: .now, paths: ["a"]))
     let call = Task { try await refresher.next(after: document) }
-    try await Task.sleep(for: .milliseconds(100))
+    await eventually("the first job starts") { jobs.count == 1 }
     changes.yield(RepositoryChange(time: .now, paths: ["a"]))
+    await eventually("the new change is pending") { await refresher.hasPendingChange }
+    gate.open()
 
     let update = try await call.value
 
-    // The slow failure saw new changes, so it ran again; that run failed alone, so it was retried.
+    // The first failure saw a new change, so it ran again. That run failed alone, so it was retried.
     #expect(update.document.generation == document.generation + 1)
     #expect(jobs.count == 3)
   }
@@ -235,33 +277,36 @@ import Testing
   /// Rule 3: cancelling a call during the delay keeps the change pending.
   @Test func cancellingDuringTheDelayKeepsTheChange() async throws {
     let jobs = ScriptedJobs()
-    let (changes, continuation) = AsyncStream.makeStream(of: RepositoryChange.self)
-    let refresher = LiveDocumentRefresher(changes: changes, delay: .milliseconds(300)) { try await jobs.run($0) }
-    continuation.yield(RepositoryChange(time: .now, paths: ["a"]))
+    // A delay no test outlasts: the call is cancelled before or during it, never after.
+    let (refresher, changes) = refresher(jobs, delay: .seconds(3_600))
+    changes.yield(RepositoryChange(time: .now, paths: ["a"]))
+    await eventually("the change is pending") { await refresher.hasPendingChange }
     let first = Task { try await refresher.next(after: document) }
-    try await Task.sleep(for: .milliseconds(100))
     first.cancel()
     await #expect(throws: CancellationError.self) { try await first.value }
+    #expect(jobs.count == 0)
+    #expect(await refresher.hasPendingChange)
 
+    await refresher.setDelay(.milliseconds(10))
     let update = try await refresher.next(after: document)
 
     #expect(update.document.generation == document.generation + 1)
     #expect(jobs.count == 1)
   }
 
-  /// Rule 3: a job cancelled part way runs again on the next call.
+  /// Rule 3: a job cancelled part way runs again on the next call, and the cancelled call throws
+  /// `CancellationError`, not the job's own failure.
   @Test func cancellingDuringAJobRunsItAgain() async throws {
-    let jobs = ScriptedJobs()
-    jobs.behaviours.withLock { $0 = [.hangThenFail] }
+    let jobs = ScriptedJobs([.failWhenCancelled])
     let (refresher, changes) = refresher(jobs)
     changes.yield(RepositoryChange(time: .now, paths: ["a"]))
     let first = Task { try await refresher.next(after: document) }
-    try await Task.sleep(for: .milliseconds(150))
-    #expect(jobs.count == 1)
+    await eventually("the job starts") { jobs.count == 1 }
     first.cancel()
-    // Not the job's own failure: git killed by the cancellation is not the caller's concern.
     await #expect(throws: CancellationError.self) { try await first.value }
+    #expect(jobs.count == 1)
 
+    // No new change is sent: the cancelled job's change is still pending.
     let update = try await refresher.next(after: document)
 
     #expect(update.document.generation == document.generation + 1)
@@ -273,11 +318,12 @@ import Testing
     let jobs = ScriptedJobs()
     let (refresher, changes) = refresher(jobs)
     let first = Task { try await refresher.next(after: document) }
-    try await Task.sleep(for: .milliseconds(50))
+    await eventually("the first call waits") { await refresher.isWaitingForChange }
     first.cancel()
     let second = Task { try await refresher.next(after: document) }
     await #expect(throws: CancellationError.self) { try await first.value }
-    try await Task.sleep(for: .milliseconds(50))
+    // The first call has ended, so only the second can be waiting now.
+    await eventually("the second call waits") { await refresher.isWaitingForChange }
     changes.yield(RepositoryChange(time: .now, paths: ["a"]))
 
     let update = try await second.value
@@ -308,7 +354,8 @@ import Testing
     }
 
     let call = Task { try await refresher.next(after: document) }
-    try await Task.sleep(for: .milliseconds(100))
+    // A waiting call has already kept its document's untracked files.
+    await eventually("the call waits for a change") { await refresher.isWaitingForChange }
     for index in 0..<3 {
       let junk = Array(repeating: UInt8(ascii: "x"), count: 15_000 + index)
       cache.insert(FileContent(id: GitHash.blobID(junk), utf8: junk))
@@ -342,7 +389,7 @@ import Testing
   }
 }
 
-@Suite struct RefreshErrorTests {
+@Suite(.timeLimit(.minutes(1))) struct RefreshErrorTests {
   @Test func aMovedRepositoryEndsRefreshing() async throws {
     let (changes, continuation) = AsyncStream.makeStream(of: RepositoryChange.self)
     let refresher = LiveDocumentRefresher(changes: changes) { _ in
@@ -350,14 +397,210 @@ import Testing
       throw CancellationError()
     }
     continuation.yield(RepositoryChange(time: .now, paths: [], kind: .rootChanged))
-    try await Task.sleep(for: .milliseconds(50))
+    await eventually("the change is recorded") { await refresher.hasPendingChange }
 
     await #expect(throws: RefreshError.repositoryMoved) { try await refresher.next(after: SampleDiff.document) }
   }
 }
 
-/// The real pipeline with a writer that never stops: the reader still gets updates.
-@Suite(.serialized) struct ContinuousWriterTests {
+/// Tests with real FSEvents. They share the watcher's global counters, so they run one at a time.
+@Suite(.serialized, .timeLimit(.minutes(1))) struct RepositoryWatcherTests {
+  /// What a real watcher reported and asked, collected on one task so waiting never cancels the stream.
+  final class Watch: Sendable {
+    let changes = Mutex<[RepositoryChange]>([])
+    let ignoringCalls = Mutex(0)
+    /// Directories asked about, and whether git tracks files under them.
+    let tracked = Mutex<[String: Bool]>([:])
+    let cache = Mutex<Set<String>>([])
+    private let task = Mutex<Task<Void, Never>?>(nil)
+
+    func collect(_ stream: AsyncStream<RepositoryChange>) {
+      task.withLock {
+        $0 = Task { [self] in
+          for await change in stream { changes.withLock { $0.append(change) } }
+        }
+      }
+    }
+
+    func stop() { task.withLock { $0?.cancel() } }
+
+    /// Waits until a reported change matches. Returns its paths, or nil after the limit.
+    func wait(within limit: Duration, for matches: @Sendable ([String]) -> Bool) async -> [String]? {
+      let deadline = ContinuousClock.now + limit
+      while ContinuousClock.now < deadline {
+        if let found = changes.withLock({ $0.map(\.paths).first(where: matches) }) { return found }
+        try? await Task.sleep(for: .milliseconds(10))
+      }
+      return nil
+    }
+
+    func clear() {
+      changes.withLock { $0.removeAll() }
+      ignoringCalls.withLock { $0 = 0 }
+    }
+
+    var allPaths: [String] { changes.withLock { $0.flatMap(\.paths) } }
+  }
+
+  func watchStream(_ repo: TestRepository, _ watch: Watch) async throws -> AsyncStream<RepositoryChange> {
+    let repository = try await repo.locate()
+    let git = repo.git
+    return RepositoryWatcher.changes(
+      in: repository,
+      ignoring: { paths in
+        watch.ignoringCalls.withLock { $0 += 1 }
+        return await git.ignored(paths, in: repository)
+      },
+      tracksFilesUnder: { directory in
+        let tracks = await git.tracksFiles(under: directory, in: repository)
+        watch.tracked.withLock { $0[directory] = tracks }
+        return tracks
+      },
+      cacheChanged: { cache in watch.cache.withLock { $0 = cache } })
+  }
+
+  /// Starts a watcher and waits until it has reported a probe file, so it is known to be live.
+  func watch(_ repo: TestRepository) async throws -> Watch {
+    let watch = Watch()
+    watch.collect(try await watchStream(repo, watch))
+    try await waitUntilLive(repo, watch)
+    return watch
+  }
+
+  /// FSEvents starts asynchronously. Writing a probe until it is reported proves events now arrive.
+  func waitUntilLive(_ repo: TestRepository, _ watch: Watch) async throws {
+    for attempt in 1...120 {
+      try repo.write("watch-probe.txt", "\(attempt)\n")
+      if await watch.wait(within: .milliseconds(500), for: { $0.contains("watch-probe.txt") }) != nil {
+        watch.clear()
+        return
+      }
+    }
+    Issue.record("The watcher never reported its probe")
+  }
+
+  @Test func reportsWorkingTreeAndRefChangesButNotIgnoredFiles() async throws {
+    let repo = try await TestRepository()
+    try repo.write(".gitignore", "*.log\n")
+    try repo.write("a.txt", "a\n")
+    try await repo.commitAll()
+    let watch = try await watch(repo)
+    defer { watch.stop() }
+
+    try repo.write("ignored.log", "noise\n")
+    try repo.write("a.txt", "changed\n")
+    #expect(await watch.wait(within: .seconds(30)) { $0.contains("a.txt") } != nil)
+    // The ignored write came first, so had it been reported, it would be in by now.
+    #expect(!watch.allPaths.contains("ignored.log"))
+
+    watch.clear()
+    try await repo.run("commit", "-q", "-am", "next")
+    #expect(await watch.wait(within: .seconds(30)) { $0.contains { $0.hasPrefix(".git/refs/") } } != nil)
+    #expect(
+      !watch.allPaths.contains { $0.hasPrefix(".git/objects") || $0.hasPrefix(".git/logs") || $0.hasSuffix(".lock") })
+  }
+
+  /// A refresher released by its window stops its FSEvents stream and its filter work. Every git process
+  /// the filter starts is awaited by its worker, which kills and reaps it when cancelled, so no worker left
+  /// means no process left.
+  @Test func shutdownLeavesNothingRunning() async throws {
+    let repo = try await TestRepository()
+    try repo.write("a.txt", "a\n")
+    try await repo.commitAll()
+    let baselineStreams = RepositoryWatcher.activeStreams.load(ordering: .relaxed)
+    let baselineWorkers = RepositoryWatcher.activeWorkers.load(ordering: .relaxed)
+    do {
+      let repository = try await repo.locate()
+      let git = repo.git
+      let changes = try await watchStream(repo, Watch())
+      #expect(RepositoryWatcher.activeStreams.load(ordering: .relaxed) == baselineStreams + 1)
+      let refresher = LiveDocumentRefresher(changes: changes) { previous in
+        try await git.update(from: previous, in: repository, cache: ContentCache())
+      }
+      let document = try await repo.load()
+      // Keep writing until a refresh arrives, which also proves the stream was live.
+      let path = repo.path + "/a.txt"
+      let writer = Task.detached {
+        var count = 0
+        while !Task.isCancelled {
+          count += 1
+          try? Data("\(count)\n".utf8).write(to: URL(fileURLWithPath: path))
+          try? await Task.sleep(for: .milliseconds(50))
+        }
+      }
+      _ = try await refresher.next(after: document)
+      writer.cancel()
+      _ = await writer.value
+    }
+    await eventually("the stream and its workers stop") {
+      RepositoryWatcher.activeStreams.load(ordering: .relaxed) == baselineStreams
+        && RepositoryWatcher.activeWorkers.load(ordering: .relaxed) == baselineWorkers
+    }
+  }
+
+  /// A flood of ignored files must not hold back a real change, and must cost few git calls.
+  @Test func ignoredFloodDoesNotBlockRealChanges() async throws {
+    let repo = try await TestRepository()
+    try repo.write(".gitignore", "node_modules/\n")
+    try repo.write("a.txt", "a\n")
+    try await repo.commitAll()
+    let watch = try await watch(repo)
+    defer { watch.stop() }
+
+    for index in 0..<20_000 { try repo.write("node_modules/p\(index % 50)/f\(index).js", "x") }
+    try repo.write("a.txt", "changed\n")
+
+    #expect(await watch.wait(within: .seconds(30)) { $0.contains("a.txt") } != nil)
+    #expect(!watch.allPaths.contains { $0.hasPrefix("node_modules/") })
+    #expect(watch.ignoringCalls.withLock { $0 } < 30)
+  }
+
+  /// A tracked file inside an ignored directory is still reported, because that directory is never cached.
+  @Test func trackedFilesInIgnoredDirectoriesStillCount() async throws {
+    let repo = try await TestRepository()
+    try repo.write(".gitignore", "vendor/\n")
+    try repo.write("vendor/kept.js", "a\n")
+    try await repo.run("add", "-f", "vendor/kept.js")
+    try await repo.commitAll()
+    let watch = try await watch(repo)
+    defer { watch.stop() }
+
+    let idle = RepositoryWatcher.activeWorkers.load(ordering: .relaxed)
+    try repo.write("vendor/noise.js", "x")
+    // git does not call a directory with tracked files ignored, and if it did, the tracked-file check would
+    // keep it out of the cache. Either way, once the batch is filtered, vendor/ is not cached.
+    await eventually("the batch is filtered") {
+      watch.ignoringCalls.withLock { $0 } > 0 && RepositoryWatcher.activeWorkers.load(ordering: .relaxed) <= idle
+    }
+    #expect(!watch.cache.withLock { $0.contains("vendor/") })
+    try repo.write("vendor/kept.js", "b\n")
+
+    #expect(await watch.wait(within: .seconds(30)) { $0.contains("vendor/kept.js") } != nil)
+  }
+
+  /// A file under a cached ignored directory that becomes tracked is reported once the index changes.
+  @Test func filesThatBecomeTrackedUnderIgnoredDirectoriesCount() async throws {
+    let repo = try await TestRepository()
+    try repo.write(".gitignore", "vendor/\n")
+    try repo.write("a.txt", "a\n")
+    try await repo.commitAll()
+    let watch = try await watch(repo)
+    defer { watch.stop() }
+
+    try repo.write("vendor/lib.js", "one\n")
+    await eventually("vendor/ is cached as ignored") { watch.cache.withLock { $0.contains("vendor/") } }
+    try await repo.run("add", "-f", "vendor/lib.js")
+    // The index event clears the cache before it is reported.
+    #expect(await watch.wait(within: .seconds(30)) { $0.contains(".git/index") } != nil)
+    #expect(watch.cache.withLock { $0.isEmpty })
+    watch.clear()
+    try repo.write("vendor/lib.js", "two\n")
+
+    #expect(await watch.wait(within: .seconds(30)) { $0.contains("vendor/lib.js") } != nil)
+  }
+
+  /// The real pipeline with a writer that never stops: the reader still gets updates, so the time limit
+  /// is never reached.
   @Test func aNeverStoppingWriterDoesNotStarveTheReader() async throws {
     let repo = try await TestRepository()
     try repo.write("a.txt", "0\n")
@@ -365,10 +608,7 @@ import Testing
     let repository = try await repo.locate()
     let git = repo.git
     let cache = ContentCache()
-    let changes = RepositoryWatcher.changes(
-      in: repository, ignoring: { await git.ignored($0, in: repository) },
-      tracksFilesUnder: { await git.tracksFiles(under: $0, in: repository) })
-    let refresher = LiveDocumentRefresher(changes: changes) { previous in
+    let refresher = LiveDocumentRefresher(changes: try await watchStream(repo, Watch())) { previous in
       try await git.update(from: previous, in: repository, cache: cache)
     }
     var document = try await repo.load(cache: cache)
@@ -384,162 +624,13 @@ import Testing
     }
     defer { writer.cancel() }
 
-    let start = ContinuousClock.now
     for _ in 0..<5 {
       let update = try await refresher.next(after: document)
       #expect(update.mapping.fromGeneration == document.generation)
       document = update.document
     }
-    writer.cancel()
 
     #expect(document.generation == 5)
-    #expect(start.duration(to: .now) < .seconds(10))
-  }
-}
-
-@Suite(.serialized) struct RepositoryWatcherTests {
-  /// Collects changes from a real FSEvents watcher on one task, so waiting never cancels the stream.
-  final class Collector: Sendable {
-    final class Received: Sendable {
-      let changes = Mutex<[RepositoryChange]>([])
-    }
-
-    let received = Received()
-    let task: Task<Void, Never>
-
-    init(_ stream: AsyncStream<RepositoryChange>) {
-      let received = received
-      task = Task {
-        for await change in stream { received.changes.withLock { $0.append(change) } }
-      }
-    }
-
-    deinit { task.cancel() }
-
-    /// Waits until a received change matches, or the time limit passes. Returns the matching paths.
-    func wait(within limit: Duration, for matches: @Sendable ([String]) -> Bool) async -> [String]? {
-      let deadline = ContinuousClock.now + limit
-      while ContinuousClock.now < deadline {
-        if let found = received.changes.withLock({ $0.map(\.paths).first(where: matches) }) { return found }
-        try? await Task.sleep(for: .milliseconds(25))
-      }
-      return nil
-    }
-
-    func clear() { received.changes.withLock { $0.removeAll() } }
-  }
-
-  func watch(_ repo: TestRepository) async throws -> Collector {
-    let repository = try await repo.locate()
-    let git = repo.git
-    let collector = Collector(
-      RepositoryWatcher.changes(
-        in: repository, ignoring: { await git.ignored($0, in: repository) },
-        tracksFilesUnder: { await git.tracksFiles(under: $0, in: repository) }))
-    // FSEvents needs a moment before it reports events.
-    try await Task.sleep(for: .milliseconds(300))
-    return collector
-  }
-
-  @Test func reportsWorkingTreeAndRefChangesButNotIgnoredFiles() async throws {
-    let repo = try await TestRepository()
-    try repo.write(".gitignore", "*.log\n")
-    try repo.write("a.txt", "a\n")
-    try await repo.commitAll()
-    let collector = try await watch(repo)
-
-    try repo.write("ignored.log", "noise\n")
-    let unexpected = await collector.wait(within: .milliseconds(700)) { _ in true }
-    #expect(unexpected == nil)
-
-    try repo.write("a.txt", "changed\n")
-    #expect(await collector.wait(within: .seconds(5)) { $0.contains("a.txt") } != nil)
-
-    collector.clear()
-    try await repo.run("commit", "-q", "-am", "next")
-    let git = await collector.wait(within: .seconds(5)) { $0.contains { $0.hasPrefix(".git/refs/") } }
-    #expect(git != nil)
-    let all = collector.received.changes.withLock { $0.flatMap(\.paths) }
-    #expect(!all.contains { $0.hasPrefix(".git/objects") || $0.hasPrefix(".git/logs") || $0.hasSuffix(".lock") })
-  }
-
-  /// A refresher released by its window stops its FSEvents stream and its filter work.
-  @Test func shutdownLeavesNothingRunning() async throws {
-    let repo = try await TestRepository()
-    try repo.write("a.txt", "a\n")
-    try await repo.commitAll()
-    let baseline = RepositoryWatcher.activeStreams.load(ordering: .relaxed)
-    do {
-      let repository = try await repo.locate()
-      let git = repo.git
-      let changes = RepositoryWatcher.changes(
-        in: repository, ignoring: { await git.ignored($0, in: repository) },
-        tracksFilesUnder: { await git.tracksFiles(under: $0, in: repository) })
-      #expect(RepositoryWatcher.activeStreams.load(ordering: .relaxed) == baseline + 1)
-      let refresher = LiveDocumentRefresher(changes: changes) { previous in
-        try await git.update(from: previous, in: repository, cache: ContentCache())
-      }
-      let document = try await repo.load()
-      try repo.write("a.txt", "b\n")
-      _ = try await refresher.next(after: document)
-    }
-    let deadline = ContinuousClock.now + .seconds(3)
-    while RepositoryWatcher.activeStreams.load(ordering: .relaxed) != baseline, ContinuousClock.now < deadline {
-      try await Task.sleep(for: .milliseconds(20))
-    }
-    #expect(RepositoryWatcher.activeStreams.load(ordering: .relaxed) == baseline)
-    #expect(childProcesses().isEmpty, "Left running: \(childProcesses())")
-  }
-
-  /// This process's children, by pid.
-  func childProcesses() -> [pid_t] {
-    var pids = [pid_t](repeating: 0, count: 256)
-    let count = proc_listchildpids(getpid(), &pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
-    return count > 0 ? Array(pids.prefix(Int(count))) : []
-  }
-
-  /// A flood of ignored files must not hold back a real change, and must cost few git calls.
-  @Test func ignoredFloodDoesNotBlockRealChanges() async throws {
-    let repo = try await TestRepository()
-    try repo.write(".gitignore", "node_modules/\n")
-    try repo.write("a.txt", "a\n")
-    try await repo.commitAll()
-    let repository = try await repo.locate()
-    let git = repo.git
-    let calls = Mutex(0)
-    let collector = Collector(
-      RepositoryWatcher.changes(
-        in: repository,
-        ignoring: { paths in
-          calls.withLock { $0 += 1 }
-          return await git.ignored(paths, in: repository)
-        },
-        tracksFilesUnder: { await git.tracksFiles(under: $0, in: repository) }))
-    try await Task.sleep(for: .milliseconds(300))
-
-    for index in 0..<20_000 { try repo.write("node_modules/p\(index % 50)/f\(index).js", "x") }
-    try repo.write("a.txt", "changed\n")
-
-    #expect(await collector.wait(within: .seconds(10)) { $0.contains("a.txt") } != nil)
-    let all = collector.received.changes.withLock { $0.flatMap(\.paths) }
-    #expect(!all.contains { $0.hasPrefix("node_modules/") })
-    #expect(calls.withLock { $0 } < 30)
-  }
-
-  /// A tracked file inside an ignored directory is still reported, because that directory is never cached.
-  @Test func trackedFilesInIgnoredDirectoriesStillCount() async throws {
-    let repo = try await TestRepository()
-    try repo.write(".gitignore", "vendor/\n")
-    try repo.write("vendor/kept.js", "a\n")
-    try await repo.run("add", "-f", "vendor/kept.js")
-    try await repo.commitAll()
-    let collector = try await watch(repo)
-
-    try repo.write("vendor/noise.js", "x")
-    try await Task.sleep(for: .milliseconds(500))
-    try repo.write("vendor/kept.js", "b\n")
-
-    #expect(await collector.wait(within: .seconds(5)) { $0.contains("vendor/kept.js") } != nil)
   }
 
   @Test func rescansAndMovedRootsAreReported() async throws {
@@ -558,25 +649,6 @@ import Testing
     filter.receive(paths: ["/r"], flags: [FSEventStreamEventFlags(kFSEventStreamEventFlagRootChanged)])
     #expect(await iterator.next()?.kind == .rootChanged)
     filter.stop()
-  }
-
-  /// A file under a cached ignored directory that becomes tracked is reported once the index changes.
-  @Test func filesThatBecomeTrackedUnderIgnoredDirectoriesCount() async throws {
-    let repo = try await TestRepository()
-    try repo.write(".gitignore", "vendor/\n")
-    try repo.write("a.txt", "a\n")
-    try await repo.commitAll()
-    let collector = try await watch(repo)
-
-    try repo.write("vendor/lib.js", "one\n")
-    // Long enough for vendor/ to be asked about and cached as ignored.
-    try await Task.sleep(for: .milliseconds(700))
-    try await repo.run("add", "-f", "vendor/lib.js")
-    try await Task.sleep(for: .milliseconds(700))
-    collector.clear()
-    try repo.write("vendor/lib.js", "two\n")
-
-    #expect(await collector.wait(within: .seconds(5)) { $0.contains("vendor/lib.js") } != nil)
   }
 
   @Test func classifiesLinkedWorktreePaths() {
