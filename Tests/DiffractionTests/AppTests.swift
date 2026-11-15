@@ -3,6 +3,7 @@ import Dependencies
 import DiffViewer
 import Foundation
 import Git
+import Highlighting
 import ReviewStore
 import Testing
 
@@ -102,6 +103,7 @@ import Testing
     let calls = LockIsolated(0)
     await withDependencies {
       $0.git = gitClient()
+      $0.refresh = RefreshClient.previewValue
       $0.diff = DiffClient(
         document: { _, comparison, _ in
           calls.withValue { $0 += 1 }
@@ -112,7 +114,7 @@ import Testing
     } operation: {
       let model = ComparisonWindowModel(repositoryPath: "/work/project/Sources", comparison: .workingTree)
 
-      await model.task()
+      await model.load()
 
       #expect(model.content == .loaded)
       #expect(calls.value == 1)
@@ -143,10 +145,11 @@ import Testing
           return SampleDiff.document(following: following)
         },
         content: { _, _ in throw CancellationError() })
+      $0.refresh = RefreshClient.previewValue
     } operation: {
       let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
 
-      await model.task()
+      await model.load()
 
       #expect(model.content == .loaded)
       #expect(threads.value == ["locate": false, "document": false])
@@ -156,10 +159,11 @@ import Testing
   @Test func theSidebarAndTheDiffFollowEachOther() async {
     await withDependencies {
       $0.git = gitClient()
+      $0.refresh = RefreshClient.previewValue
       $0.diff = DiffClient(document: { _, _, _ in SampleDiff.document }, content: { _, _ in throw CancellationError() })
     } operation: {
       let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
-      await model.task()
+      await model.load()
       let files = SampleDiff.document.files
       #expect(model.selectedFilePath == files[0].path)
 
@@ -177,6 +181,7 @@ import Testing
     let followed = LockIsolated<[Int?]>([])
     await withDependencies {
       $0.git = gitClient()
+      $0.refresh = RefreshClient.previewValue
       $0.diff = DiffClient(
         document: { _, _, following in
           followed.withValue { $0.append(following?.generation) }
@@ -185,7 +190,7 @@ import Testing
         content: { _, _ in throw CancellationError() })
     } operation: {
       let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
-      await model.task()
+      await model.load()
       let diff = model.diff
       let firstRows = model.diff?.document.nextRowID
 
@@ -203,13 +208,14 @@ import Testing
   @Test func comparisonsTheClientCannotBuildAreNotSupportedYet() async {
     await withDependencies {
       $0.git = gitClient()
+      $0.refresh = RefreshClient.previewValue
       $0.diff = DiffClient(
         document: { _, comparison, _ in throw GitError.unsupportedComparison(comparison) },
         content: { _, _ in throw CancellationError() })
     } operation: {
       let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .pullRequest(3))
 
-      await model.task()
+      await model.load()
 
       #expect(model.content == .unsupported(.pullRequest(3)))
       #expect(model.subtitle == "Pull Request #3")
@@ -220,13 +226,14 @@ import Testing
   @Test func aFailedLoadShowsTheError() async {
     await withDependencies {
       $0.git = gitClient()
+      $0.refresh = RefreshClient.previewValue
       $0.diff = DiffClient(
         document: { _, _, _ in throw GitError.commandFailed(arguments: ["diff-index"], status: 128, message: "bad object") },
         content: { _, _ in throw CancellationError() })
     } operation: {
       let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
 
-      await model.task()
+      await model.load()
 
       #expect(model.content == .failed("git diff-index failed with status 128: bad object"))
     }
@@ -234,13 +241,14 @@ import Testing
 
   @Test func missingGitShowsAnErrorNamingIt() async {
     await withDependencies {
+      $0.refresh = RefreshClient.previewValue
       $0.git = GitClient(
         locateRepository: { _ in throw GitError.tool(.notFound(.git, searched: ["/usr/bin"])) },
         changedFiles: { _, _ in [] })
     } operation: {
       let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
 
-      await model.task()
+      await model.load()
 
       #expect(model.content == .failed("git was not found. Install it, or set its path in Diffraction's settings."))
     }
@@ -252,6 +260,145 @@ import Testing
     #expect(!model.isInspectorPresented)
     model.inspectorButtonTapped()
     #expect(model.isInspectorPresented)
+  }
+}
+
+/// A refresher that returns scripted results, then waits until cancelled.
+actor ScriptedRefresher: DocumentRefresher {
+  typealias Step = @Sendable (DiffDocument) throws -> DocumentUpdate
+  private var steps: [Step]
+  private(set) var askedAfter: [Int] = []
+
+  init(_ steps: [Step]) {
+    self.steps = steps
+  }
+
+  func next(after document: DiffDocument) async throws -> DocumentUpdate {
+    askedAfter.append(document.generation)
+    guard !steps.isEmpty else {
+      try await Task.sleep(for: .seconds(1_000))
+      throw CancellationError()
+    }
+    return try steps.removeFirst()(document)
+  }
+}
+
+@MainActor
+@Suite struct LiveRefreshTests {
+  let repository = Repository(
+    topLevel: "/work/project", gitDirectory: "/work/project/.git", commonDirectory: "/work/project/.git",
+    head: .branch("main", commit: "abc"), disablesFSMonitor: true)
+
+  /// The next sample document, in which only one file's rows are new; every other row keeps its id.
+  nonisolated static func update(changing changed: Int, after previous: DiffDocument, fromGeneration: Int? = nil) -> DocumentUpdate {
+    var next = SampleDiff.document(following: previous)
+    var fates: [RowFate] = []
+    for index in previous.rows.indices {
+      if previous.rows[index].fileIndex == changed {
+        fates.append(.changed(index))
+      } else {
+        next.rows[index].id = previous.rows[index].id
+        fates.append(.same(index))
+      }
+    }
+    let links = [FileLink?](repeating: nil, count: previous.files.count)
+    return DocumentUpdate(
+      document: next,
+      mapping: RowMapping(
+        fromGeneration: fromGeneration ?? previous.generation, toGeneration: next.generation, fates: fates,
+        oldLinks: links, newLinks: links))
+  }
+
+  func run(
+    _ refresher: ScriptedRefresher, clock: any Clock<Duration> = ImmediateClock(),
+    calls: LockIsolated<[String]> = LockIsolated([]),
+    _ body: (ComparisonWindowModel) async -> Void
+  ) async {
+    let repository = repository
+    await withDependencies {
+      $0.git = GitClient(locateRepository: { _ in repository }, changedFiles: { _, _ in [] })
+      $0.diff = DiffClient(
+        document: { _, _, following in
+          calls.withValue { $0.append("document") }
+          return SampleDiff.document(following: following)
+        },
+        content: { _, _ in throw CancellationError() })
+      $0.highlighter = .preview
+      $0.refresh = RefreshClient { _, _ in
+        calls.withValue { $0.append("refresher") }
+        return refresher
+      }
+      $0.continuousClock = clock
+    } operation: {
+      let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
+      let task = Task { await model.task() }
+      await body(model)
+      task.cancel()
+      await task.value
+    }
+  }
+
+  func eventually(_ condition: () -> Bool) async {
+    for _ in 0..<300 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
+  }
+
+  @Test func theRefresherExistsBeforeTheFirstDocumentLoads() async {
+    let calls = LockIsolated<[String]>([])
+    await run(ScriptedRefresher([]), calls: calls) { model in
+      await eventually { model.content == .loaded }
+    }
+    #expect(calls.value == ["refresher", "document"])
+  }
+
+  @Test func updatesAreAppliedAndTheChangedFileIsMarked() async {
+    let clock = TestClock()
+    let file = 3
+    let refresher = ScriptedRefresher([{ Self.update(changing: file, after: $0) }])
+    await run(refresher, clock: clock) { model in
+      await eventually { model.diff?.document.generation == 1 }
+      #expect(model.diff?.document.generation == 1)
+      let path = SampleDiff.document.files[file].path
+      #expect(model.sidebar.updatedFiles.keys.sorted() == [path])
+
+      await clock.advance(by: ComparisonWindowModel.updateMarkDuration)
+      await eventually { model.sidebar.updatedFiles.isEmpty }
+      #expect(model.sidebar.updatedFiles.isEmpty)
+    }
+    #expect(await refresher.askedAfter == [0, 1])
+  }
+
+  @Test func aStaleUpdateIsRefusedAndTheLoopGoesOn() async {
+    let refresher = ScriptedRefresher([
+      { Self.update(changing: 0, after: $0, fromGeneration: 9) },
+      { Self.update(changing: 0, after: $0) },
+    ])
+    await run(refresher) { model in
+      await eventually { model.diff?.document.generation == 1 }
+      #expect(model.diff?.document.generation == 1)
+    }
+    #expect(await refresher.askedAfter == [0, 0, 1])
+  }
+
+  @Test func aFailedJobIsSkippedAndTheNextChangeApplies() async {
+    struct GitFailed: Error {}
+    let refresher = ScriptedRefresher([
+      { _ in throw GitFailed() },
+      { Self.update(changing: 0, after: $0) },
+    ])
+    await run(refresher) { model in
+      await eventually { model.diff?.document.generation == 1 }
+      #expect(model.diff?.document.generation == 1)
+      #expect(model.liveUpdatesProblem == nil)
+    }
+  }
+
+  @Test func aRefresherThatStopsForGoodIsReported() async {
+    let refresher = ScriptedRefresher([{ _ in throw RefreshError.repositoryMoved }])
+    await run(refresher) { model in
+      await eventually { model.liveUpdatesProblem != nil }
+      #expect(model.liveUpdatesProblem == "The repository was moved or deleted.")
+    }
+    #expect(await refresher.askedAfter == [0])
   }
 }
 
