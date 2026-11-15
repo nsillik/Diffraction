@@ -11,6 +11,8 @@ import PackageDescription
 let package = Package(
   name: "DiffractionDependencies",
   dependencies: [
-    .package(url: "https://github.com/pointfreeco/swift-dependencies", exact: "1.17.2")
+    .package(url: "https://github.com/pointfreeco/swift-dependencies", exact: "1.17.2"),
+    // Tree-sitter core and grammars, vendored as C (see docs/tech-stack.md, "Syntax highlighting").
+    .package(path: "../Packages/Grammars"),
   ]
 )

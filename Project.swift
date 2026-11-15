@@ -23,6 +23,7 @@ let mainActorByDefault: SettingsDictionary = ["SWIFT_DEFAULT_ACTOR_ISOLATION": "
 func framework(
   _ name: String,
   dependencies: [TargetDependency],
+  resources: ResourceFileElements? = nil,
   settings: SettingsDictionary = [:]
 ) -> Target {
   .target(
@@ -32,6 +33,7 @@ func framework(
     bundleId: "dev.diffraction.\(name)",
     deploymentTargets: macOS,
     sources: ["Sources/\(name)/**"],
+    resources: resources,
     dependencies: dependencies,
     settings: .settings(base: settings)
   )
@@ -59,7 +61,23 @@ let project = Project(
   targets: [
     framework("Git", dependencies: [.external(name: "Dependencies")]),
     framework("ReviewStore", dependencies: [.target(name: "Git"), .external(name: "Dependencies")]),
-    framework("DiffViewer", dependencies: [], settings: mainActorByDefault),
+    // Highlighting stays nonisolated, because it runs on worker threads. The CLI never links it.
+    framework(
+      "Highlighting",
+      dependencies: [
+        .target(name: "Git"),
+        .external(name: "Dependencies"),
+        // C only, from the local Grammars package (see docs/tech-stack.md, "Syntax highlighting").
+        .external(name: "CTreeSitter"),
+        .external(name: "Grammars"),
+      ],
+      resources: [.folderReference(path: "Sources/Highlighting/Queries")]
+    ),
+    framework(
+      "DiffViewer",
+      dependencies: [.target(name: "Git"), .target(name: "Highlighting"), .external(name: "Dependencies")],
+      settings: mainActorByDefault
+    ),
     .target(
       // The target name must differ from the app's by more than case, because build paths collide on
       // a case-insensitive disk. PRODUCT_NAME makes the binary `diffraction`.
@@ -129,6 +147,7 @@ let project = Project(
     ),
     tests("Git", testing: "Git"),
     tests("ReviewStore", testing: "ReviewStore"),
+    tests("Highlighting", testing: "Highlighting"),
     // Hosted by the app, which skips its bare-launch open panel under tests.
     .target(
       name: "DiffractionTests",
@@ -145,7 +164,7 @@ let project = Project(
     .scheme(
       name: "Diffraction",
       buildAction: .buildAction(targets: ["Diffraction", "DiffractionCLI"]),
-      testAction: .targets(["GitTests", "ReviewStoreTests", "DiffractionTests"]),
+      testAction: .targets(["GitTests", "ReviewStoreTests", "HighlightingTests", "DiffractionTests"]),
       runAction: .runAction(executable: "Diffraction")
     ),
     .scheme(
