@@ -41,9 +41,8 @@ extension Git {
       return ResolvedComparison(comparison: comparison, base: base, head: comparison == .staged ? .index : .workingTree)
 
     case let .revision(revision):
-      if let dots = revision.range(of: "...") {
-        let left = String(revision[..<dots.lowerBound]).nonEmpty ?? "HEAD"
-        let right = String(revision[dots.upperBound...]).nonEmpty ?? "HEAD"
+      switch RevisionForm(revision) {
+      case let .mergeBase(left, right):
         async let leftResult = commit(left, in: repository)
         async let rightResult = commit(right, in: repository)
         let leftCommit: ObjectID
@@ -59,10 +58,7 @@ extension Git {
         }
         return ResolvedComparison(
           comparison: comparison, base: .mergeBase(id, of: left, right), head: .commit(rightCommit))
-      }
-      if let dots = revision.range(of: "..") {
-        let left = String(revision[..<dots.lowerBound]).nonEmpty ?? "HEAD"
-        let right = String(revision[dots.upperBound...]).nonEmpty ?? "HEAD"
+      case let .range(left, right):
         async let leftResult = commit(left, in: repository)
         async let rightResult = commit(right, in: repository)
         let leftCommit: ObjectID
@@ -73,6 +69,8 @@ extension Git {
           throw Git.typed(error)
         }
         return ResolvedComparison(comparison: comparison, base: .commit(leftCommit), head: .commit(rightCommit))
+      case .commit:
+        break
       }
       let head = try await commit(revision, in: repository)
       let parent = try await run(
@@ -88,6 +86,20 @@ extension Git {
     case .pullRequest:
       throw .unsupportedComparison(comparison)
     }
+  }
+
+  /// The sides of a revision that name no commit, or none. One `rev-parse` per side, which writes nothing.
+  /// The CLI checks this before it hands a revision to the app.
+  public func unresolvedSides(of revision: String, in repository: Repository) async throws(GitError) -> [String] {
+    var unresolved: [String] = []
+    for side in RevisionForm(revision).sides {
+      do {
+        _ = try await commit(side, in: repository)
+      } catch .unknownRevision {
+        unresolved.append(side)
+      }
+    }
+    return unresolved
   }
 
   func commit(_ revision: String, in repository: Repository) async throws(GitError) -> ObjectID {
@@ -753,6 +765,36 @@ public enum PathOrder {
       return left.localizedStandardCompare(right) == .orderedAscending
     }
     return lhs.localizedStandardCompare(rhs) == .orderedAscending
+  }
+}
+
+/// How a revision reads, in the order `resolve` reads it: `a...b` before `a..b`. An empty side is HEAD.
+public enum RevisionForm: Equatable, Sendable {
+  /// One commit, against its first parent.
+  case commit(String)
+  /// `a..b`: b against a.
+  case range(String, String)
+  /// `a...b`: b against the merge base of a and b.
+  case mergeBase(String, String)
+
+  public init(_ revision: String) {
+    if let dots = revision.range(of: "...") {
+      self = .mergeBase(
+        String(revision[..<dots.lowerBound]).nonEmpty ?? "HEAD", String(revision[dots.upperBound...]).nonEmpty ?? "HEAD")
+    } else if let dots = revision.range(of: "..") {
+      self = .range(
+        String(revision[..<dots.lowerBound]).nonEmpty ?? "HEAD", String(revision[dots.upperBound...]).nonEmpty ?? "HEAD")
+    } else {
+      self = .commit(revision)
+    }
+  }
+
+  /// The revisions that must each name a commit.
+  public var sides: [String] {
+    switch self {
+    case let .commit(side): [side]
+    case let .range(left, right), let .mergeBase(left, right): [left, right]
+    }
   }
 }
 

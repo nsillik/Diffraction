@@ -7,26 +7,6 @@ import ReviewStore
 ///
 /// The CLI links Git and ReviewStore, never DiffViewer, and works when the app is not running.
 
-let usage = """
-  Usage: diffraction [path]
-         diffraction --version
-         diffraction --help
-
-  Opens the git repository containing path (default: the current directory) in Diffraction,
-  showing the working tree against HEAD. Diffraction starts if it is not running.
-
-  These subcommands are reserved and arrive in later milestones:
-    review, thread, reply, addressed, mcp, setup
-  To open a folder with one of those names, write it as a path, such as ./review.
-  """
-
-/// Subcommands planned in docs/agentic-features.md. A bare word with one of these names is never a path.
-let reservedSubcommands: Set<String> = [
-  "review", "thread", "reply", "addressed", "mcp", "setup",
-  // Run by git, never by hand; see LFSPointerFilter.
-  LFSPointerFilter.subcommand,
-]
-
 enum ExitCode: Int32 {
   case success = 0
   case failure = 1
@@ -75,13 +55,33 @@ func printVersion() {
   print("diffraction \(version) (\(build))")
 }
 
-func openRepository(at path: String) async {
+func openRepository(at path: String, comparison: Comparison, guessedRevision: Bool) async {
   let tools = await ToolsClient.processEnvironment(overrides: { [:] }).environment()
+  let git: Git
   let repository: Repository
   do {
-    repository = try await Git(tools: tools).locateRepository(at: path)
+    git = try Git(tools: tools)
+    repository = try await git.locateRepository(at: path)
   } catch {
     fail(error.errorDescription ?? "\(error)")
+  }
+
+  // Check the revision here, so a typo fails in the terminal with a non-zero status rather than only in the
+  // window. This is one rev-parse per side, which writes nothing; the app resolves the revision again.
+  if case let .revision(revision) = comparison {
+    let unresolved: [String]
+    do {
+      unresolved = try await git.unresolvedSides(of: revision, in: repository)
+    } catch {
+      fail(error.errorDescription ?? "\(error)")
+    }
+    if !unresolved.isEmpty {
+      if guessedRevision {
+        fail("\(revision) is neither a file or folder nor a revision in \(repository.name).")
+      }
+      let names = unresolved.map { "“\($0)”" }.joined(separator: " and ")
+      fail("\(names) \(unresolved.count == 1 ? "does" : "do") not name a commit in \(repository.name).")
+    }
   }
 
   // The token tells the app that the user ran this command, so it opens without asking for trust.
@@ -92,7 +92,7 @@ func openRepository(at path: String) async {
     fail(error.errorDescription ?? "\(error)")
   }
   let url = DiffractionURL.url(
-    for: DiffRequest(repositoryPath: repository.topLevel, comparison: .workingTree, handoffToken: token))
+    for: DiffRequest(repositoryPath: repository.topLevel, comparison: comparison, handoffToken: token))
 
   guard let app = diffractionApp() else {
     fail("Diffraction.app was not found. Run the copy of diffraction inside Diffraction.app/Contents/Helpers.")
@@ -106,37 +106,34 @@ func openRepository(at path: String) async {
   }
 }
 
-var arguments = Array(CommandLine.arguments.dropFirst())
-var path: String?
-while let argument = arguments.first {
-  arguments.removeFirst()
-  switch argument {
-  case LFSPointerFilter.subcommand where path == nil && arguments.isEmpty && isatty(STDIN_FILENO) == 0:
-    // Hidden: git runs this as its LFS clean filter during working-tree diffs (see LFSPointerFilter).
-    do {
-      try LFSPointerFilter.serve()
-      exit(ExitCode.success.rawValue)
-    } catch {
-      fail("lfs-pointer-filter: \(error)")
-    }
-  case "-h", "--help", "help":
-    print(usage)
+let arguments = Array(CommandLine.arguments.dropFirst())
+
+// Hidden: git runs this as its LFS clean filter during working-tree diffs (see LFSPointerFilter). By hand,
+// from a terminal, the word is reserved instead.
+if arguments == [LFSPointerFilter.subcommand], isatty(STDIN_FILENO) == 0 {
+  do {
+    try LFSPointerFilter.serve()
     exit(ExitCode.success.rawValue)
-  case "-v", "--version":
-    printVersion()
-    exit(ExitCode.success.rawValue)
-  case "--":
-    guard path == nil, arguments.count <= 1 else { fail("Expected at most one path.\n\n\(usage)", code: .usage) }
-    path = arguments.first
-    arguments.removeAll()
-  case let option where option.hasPrefix("-"):
-    fail("Unknown option \(option).\n\n\(usage)", code: .usage)
-  case let word where path == nil && reservedSubcommands.contains(word):
-    fail("`diffraction \(word)` is not available yet. To open a folder named \(word), use ./\(word).")
-  default:
-    guard path == nil else { fail("Expected at most one path.\n\n\(usage)", code: .usage) }
-    path = argument
+  } catch {
+    fail("lfs-pointer-filter: \(error)")
   }
 }
 
-await openRepository(at: path ?? FileManager.default.currentDirectoryPath)
+let command: LaunchCommand
+do {
+  command = try LaunchArguments.parse(arguments) { FileManager.default.fileExists(atPath: $0) }
+} catch .reservedSubcommand(let word) {
+  fail(LaunchArgumentsError.reservedSubcommand(word).errorDescription ?? "")
+} catch {
+  fail("\(error.errorDescription ?? "\(error)")\n\n\(LaunchArguments.usage)", code: .usage)
+}
+
+switch command {
+case .help:
+  print(LaunchArguments.usage)
+case .version:
+  printVersion()
+case let .open(path, comparison, guessedRevision):
+  // The revision is passed to the app as it is, after a check that each side names a commit.
+  await openRepository(at: path, comparison: comparison, guessedRevision: guessedRevision)
+}
