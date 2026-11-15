@@ -16,6 +16,7 @@ struct DiffractionApp: App {
     prepareDependencies {
       // Launched from Finder or the Dock, the app has a minimal PATH, so tools are found through the login shell.
       $0.tools = .loginShell(overrides: { ToolOverrides.current() })
+      SampleLaunch.current?.prepare(&$0)
     }
   }
 
@@ -68,6 +69,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   private func offerToOpenRepositoryIfIdle() {
     guard !receivedURL && coordinator.windows.isEmpty else { return }
+    if let sample = SampleLaunch.current {
+      logger.info("Bare launch with a sample document; opening it")
+      coordinator.openSampleWindow(path: sample.windowPath)
+      return
+    }
     logger.info("Bare launch; offering to open a repository")
     coordinator.openRepositoryMenuItemSelected()
   }
@@ -124,5 +130,21 @@ struct DiffractionCommands: Commands {
       Divider()
     }
     SidebarCommands()
+    CommandMenu("Navigate") {
+      let diff = coordinator.keyWindowModel?.diff
+      Button("Next Change") { diff?.nextChange() }
+        .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+        .disabled(diff?.canGoToNextChange != true)
+      Button("Previous Change") { diff?.previousChange() }
+        .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+        .disabled(diff?.canGoToPreviousChange != true)
+      Divider()
+      Button("Next File") { diff?.nextFile() }
+        .keyboardShortcut(.downArrow, modifiers: [.command, .control])
+        .disabled(diff?.canGoToNextFile != true)
+      Button("Previous File") { diff?.previousFile() }
+        .keyboardShortcut(.upArrow, modifiers: [.command, .control])
+        .disabled(diff?.canGoToPreviousFile != true)
+    }
   }
 }

@@ -7,10 +7,13 @@ struct ComparisonWindowView: View {
 
   var body: some View {
     NavigationSplitView {
-      SidebarView(model: model.sidebar, content: model.content)
-        .navigationSplitViewColumnWidth(min: 200, ideal: 260, max: 420)
+      SidebarView(
+        model: model.sidebar, content: model.content,
+        selection: Binding(get: { model.selectedFilePath }, set: { model.sidebarFileSelected($0) })
+      )
+      .navigationSplitViewColumnWidth(min: 200, ideal: 260, max: 420)
     } detail: {
-      DiffPlaceholderView(model: model)
+      DiffDetailView(model: model)
     }
     .inspector(isPresented: $model.isInspectorPresented) {
       InspectorPlaceholderView()
@@ -19,13 +22,29 @@ struct ComparisonWindowView: View {
     .navigationTitle(model.title)
     .navigationSubtitle(model.subtitle)
     .toolbar {
+      ToolbarItemGroup(placement: .principal) {
+        Button {
+          model.diff?.previousChange()
+        } label: {
+          Label("Previous Change", systemImage: "chevron.up")
+        }
+        .help("Go to the previous change")
+        .disabled(model.diff?.canGoToPreviousChange != true)
+        Button {
+          model.diff?.nextChange()
+        } label: {
+          Label("Next Change", systemImage: "chevron.down")
+        }
+        .help("Go to the next change")
+        .disabled(model.diff?.canGoToNextChange != true)
+      }
       ToolbarItem(placement: .primaryAction) {
         Button {
           Task { await model.reloadButtonTapped() }
         } label: {
           Label("Reload", systemImage: "arrow.clockwise")
         }
-        .help("Reload the changed files")
+        .help("Reload the diff")
       }
       ToolbarItem(placement: .primaryAction) {
         Button {
@@ -43,10 +62,10 @@ struct ComparisonWindowView: View {
 struct SidebarView: View {
   let model: SidebarModel
   let content: ComparisonWindowModel.Content
+  @Binding var selection: String?
 
   var body: some View {
-    @Bindable var model = model
-    List(selection: $model.selection) {
+    List(selection: $selection) {
       ForEach(model.groups) { group in
         Section(model.title(for: group)) {
           ForEach(group.files) { file in
@@ -132,16 +151,24 @@ extension ChangedFile.Status {
   }
 }
 
-struct DiffPlaceholderView: View {
+/// The diff, or what stands in for it while loading or after a failure.
+struct DiffDetailView: View {
   let model: ComparisonWindowModel
 
   var body: some View {
     switch model.content {
     case .loading:
-      ProgressView()
+      ProgressView("Loading Diff…")
         .controlSize(.small)
     case .loaded:
-      DiffPlaceholder(fileCount: model.sidebar.files.count)
+      if let diff = model.diff, !diff.document.files.isEmpty {
+        // The diff runs under the toolbar, which insets it and draws the scroll edge effect.
+        DiffView(model: diff)
+          .ignoresSafeArea(edges: .top)
+      } else {
+        ContentUnavailableView(
+          "No Changes", systemImage: "checkmark.circle", description: Text("Both sides of this comparison match."))
+      }
     case .unsupported:
       ContentUnavailableView(
         "Not Yet Supported",
@@ -150,7 +177,7 @@ struct DiffPlaceholderView: View {
       )
     case let .failed(message):
       ContentUnavailableView {
-        Label("Could Not Open Repository", systemImage: "exclamationmark.triangle")
+        Label("Could Not Load the Diff", systemImage: "exclamationmark.triangle")
       } description: {
         Text(message)
       } actions: {

@@ -85,6 +85,14 @@ final class WindowCoordinator {
     }
   }
 
+  /// Opens a window for the sample document, which needs no repository or trust (see ``SampleLaunch``).
+  func openSampleWindow(path: String) {
+    openWindow(path: path, comparison: .workingTree)
+    if DevelopmentDriver.script != nil, let window = windows.last?.window {
+      Task { await DevelopmentDriver.run(in: window) }
+    }
+  }
+
   func openRepositoryMenuItemSelected() {
     let panel = NSOpenPanel()
     panel.canChooseDirectories = true

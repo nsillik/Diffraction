@@ -1,0 +1,319 @@
+import AppKit
+import DiffViewer
+import OSLog
+
+private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: "driver")
+
+/// Drives the first window with real events, for screenshots and checks without UI scripting.
+///
+/// Pass `-DiffractionDrive "<steps>"` with a sample launch (see ``SampleLaunch``). Steps are separated by
+/// `;` and run in order once the window has loaded. Events go through `NSWindow.sendEvent(_:)`, so they
+/// take the same path as typing and clicking: key bindings, the responder chain, and hit-testing.
+///
+/// | Step | Does |
+/// |---|---|
+/// | `type:jjk` | Types each character. |
+/// | `key:down`, `key:shift-down`, `key:left`, `key:esc`, `key:cmd-c`, `key:opt-cmd-down` | Presses a key. |
+/// | `click:x,y` | Clicks at a point in the window's content, from its top left, in points. |
+/// | `drag:x1,y1,x2,y2` | Drags between two points. |
+/// | `scroll:dx,dy` | Scrolls by points, like a trackpad. |
+/// | `menu:Title` | Chooses the menu item with that title. |
+/// | `appearance:dark`, `appearance:light`, `appearance:dark-contrast`, `appearance:light-contrast` | Sets the app's appearance. |
+/// | `wait:0.5` | Waits that many seconds. |
+/// | `shot:/path.png` | Captures the window with `screencapture`. |
+/// | `ax:/path.txt` | Writes the window's accessibility tree, as assistive apps would read it. |
+/// | `quit` | Quits. |
+@MainActor
+enum DevelopmentDriver {
+  static let script: String? = {
+    let arguments = ProcessInfo.processInfo.arguments
+    guard let index = arguments.firstIndex(of: "-DiffractionDrive"), arguments.indices.contains(index + 1) else {
+      return nil
+    }
+    return arguments[index + 1]
+  }()
+
+  static func run(in window: NSWindow) async {
+    guard let script else { return }
+    // Screenshots should show an active window, so a driven run takes focus once.
+    NSApp.activate()
+    window.makeKeyAndOrderFront(nil)
+    // Let the document load and the first frame draw.
+    try? await Task.sleep(for: .seconds(1))
+    for step in script.split(separator: ";").map({ $0.trimmingCharacters(in: .whitespaces) }) where !step.isEmpty {
+      logger.info("Step: \(step, privacy: .public)")
+      let parts = step.split(separator: ":", maxSplits: 1).map(String.init)
+      let argument = parts.count > 1 ? parts[1] : ""
+      switch parts[0] {
+      case "type":
+        for character in argument {
+          let lower = String(character).lowercased()
+          let flags: NSEvent.ModifierFlags = lower == String(character) ? [] : .shift
+          key(String(character), code: letterCodes[lower] ?? 0, flags: flags, in: window)
+        }
+      case "key": press(argument, in: window)
+      case "click":
+        let point = numbers(argument)
+        click(at: CGPoint(x: point[0], y: point[1]), in: window)
+      case "drag":
+        let values = numbers(argument)
+        drag(from: CGPoint(x: values[0], y: values[1]), to: CGPoint(x: values[2], y: values[3]), in: window)
+      case "scroll":
+        let values = numbers(argument)
+        scroll(dx: values[0], dy: values[1], in: window)
+      case "menu": chooseMenuItem(argument)
+      case "appearance": setAppearance(argument)
+      case "wait": try? await Task.sleep(for: .seconds(Double(argument) ?? 0.5))
+      case "shot": capture(window, to: argument)
+      case "ax": writeAccessibilityTree(of: window, to: argument)
+      case "quit": NSApp.terminate(nil)
+      default: logger.error("Unknown step \(step, privacy: .public)")
+      }
+      // Let layout, drawing, and any async work settle between steps.
+      try? await Task.sleep(for: .milliseconds(150))
+    }
+  }
+
+  private static func numbers(_ text: String) -> [CGFloat] {
+    text.split(separator: ",").map { CGFloat(Double($0.trimmingCharacters(in: .whitespaces)) ?? 0) }
+  }
+
+  // MARK: Keys
+
+  /// US layout key codes, because the text input system reads the key code, not the characters.
+  private static let letterCodes: [String: UInt16] = [
+    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13,
+    "e": 14, "r": 15, "y": 16, "t": 17, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45,
+    "m": 46, " ": 49,
+  ]
+
+  private static let keyCodes: [String: (code: UInt16, character: String)] = [
+    "down": (125, String(UnicodeScalar(NSDownArrowFunctionKey)!)),
+    "up": (126, String(UnicodeScalar(NSUpArrowFunctionKey)!)),
+    "left": (123, String(UnicodeScalar(NSLeftArrowFunctionKey)!)),
+    "right": (124, String(UnicodeScalar(NSRightArrowFunctionKey)!)),
+    "esc": (53, "\u{1B}"),
+    "space": (49, " "),
+    "c": (8, "c"),
+  ]
+
+  private static func press(_ name: String, in window: NSWindow) {
+    var flags: NSEvent.ModifierFlags = []
+    var parts = name.split(separator: "-").map(String.init)
+    let key = parts.removeLast()
+    for modifier in parts {
+      switch modifier {
+      case "shift": flags.insert(.shift)
+      case "cmd": flags.insert(.command)
+      case "opt": flags.insert(.option)
+      case "ctrl": flags.insert(.control)
+      default: break
+      }
+    }
+    if ["down", "up", "left", "right"].contains(key) { flags.formUnion([.numericPad, .function]) }
+    guard let entry = keyCodes[key] else { return }
+    // Key equivalents go to the menu first, as they do when typed.
+    if flags.contains(.command) || flags.contains(.control) {
+      if let event = keyEvent(entry.character, code: entry.code, flags: flags, in: window),
+        NSApp.mainMenu?.performKeyEquivalent(with: event) == true
+      {
+        return
+      }
+    }
+    self.key(entry.character, code: entry.code, flags: flags, in: window)
+  }
+
+  private static func keyEvent(_ characters: String, code: UInt16, flags: NSEvent.ModifierFlags, in window: NSWindow)
+    -> NSEvent?
+  {
+    NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+      windowNumber: window.windowNumber, context: nil, characters: characters,
+      charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)
+  }
+
+  private static func key(_ characters: String, code: UInt16, flags: NSEvent.ModifierFlags = [], in window: NSWindow) {
+    guard let event = keyEvent(characters, code: code, flags: flags, in: window) else { return }
+    // A window that is not key drops key events, so they go straight to the first responder then.
+    if NSApp.isActive && window.isKeyWindow {
+      window.sendEvent(event)
+    } else {
+      window.firstResponder?.keyDown(with: event)
+    }
+  }
+
+  // MARK: Mouse
+
+  private static func windowPoint(_ point: CGPoint, in window: NSWindow) -> CGPoint {
+    let height = window.contentView?.bounds.height ?? 0
+    return CGPoint(x: point.x, y: height - point.y)
+  }
+
+  private static func mouseEvent(_ type: NSEvent.EventType, at point: CGPoint, in window: NSWindow, clicks: Int = 1)
+    -> NSEvent?
+  {
+    NSEvent.mouseEvent(
+      with: type, location: windowPoint(point, in: window), modifierFlags: [],
+      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+      clickCount: clicks, pressure: type == .leftMouseUp ? 0 : 1)
+  }
+
+  private static func click(at point: CGPoint, in window: NSWindow) {
+    // The view tracks the drag by reading events from the queue, so the release is queued first.
+    if let up = mouseEvent(.leftMouseUp, at: point, in: window) { NSApp.postEvent(up, atStart: false) }
+    if let down = mouseEvent(.leftMouseDown, at: point, in: window) { send(down, in: window) }
+  }
+
+  private static func drag(from start: CGPoint, to end: CGPoint, in window: NSWindow) {
+    let steps = 8
+    for step in 1...steps {
+      let t = CGFloat(step) / CGFloat(steps)
+      let point = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
+      if let event = mouseEvent(.leftMouseDragged, at: point, in: window) { NSApp.postEvent(event, atStart: false) }
+    }
+    if let up = mouseEvent(.leftMouseUp, at: end, in: window) { NSApp.postEvent(up, atStart: false) }
+    if let down = mouseEvent(.leftMouseDown, at: start, in: window) { send(down, in: window) }
+  }
+
+  /// A window of an inactive app treats a mouse-down as the click that activates it, so then the event
+  /// goes straight to the view under it.
+  private static func send(_ event: NSEvent, in window: NSWindow) {
+    if NSApp.isActive && window.isKeyWindow {
+      window.sendEvent(event)
+    } else if let view = window.contentView?.hitTest(event.locationInWindow) {
+      view.mouseDown(with: event)
+    }
+  }
+
+  private static func scroll(dx: CGFloat, dy: CGFloat, in window: NSWindow) {
+    guard
+      let cgEvent = CGEvent(
+        scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(dy), wheel2: Int32(dx), wheel3: 0)
+    else { return }
+    let frame = window.frame
+    let screenHeight = window.screen?.frame.height ?? 0
+    cgEvent.location = CGPoint(x: frame.midX + 150, y: screenHeight - frame.midY)
+    guard let event = NSEvent(cgEvent: cgEvent) else { return }
+    window.sendEvent(event)
+  }
+
+  // MARK: Menus and appearance
+
+  private static func chooseMenuItem(_ title: String) {
+    func find(_ menu: NSMenu) -> (NSMenu, Int)? {
+      for (index, item) in menu.items.enumerated() {
+        if item.title == title { return (menu, index) }
+        if let submenu = item.submenu, let found = find(submenu) { return found }
+      }
+      return nil
+    }
+    guard let menu = NSApp.mainMenu, let (owner, index) = find(menu) else {
+      logger.error("No menu item \(title, privacy: .public)")
+      return
+    }
+    owner.update()
+    owner.performActionForItem(at: index)
+  }
+
+  /// High-contrast appearances cannot be created by name, so the contrast variants force the diff's
+  /// increased-contrast palette instead. The rest of the window keeps the standard appearance.
+  private static func setAppearance(_ name: String) {
+    NSApp.appearance = NSAppearance(named: name.hasPrefix("dark") ? .darkAqua : .aqua)
+    DiffScrollView.increasedContrastOverride = name.hasSuffix("contrast") ? true : nil
+  }
+
+  // MARK: Output
+
+  private static func capture(_ window: NSWindow, to path: String) {
+    window.displayIfNeeded()
+    CATransaction.flush()
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    process.arguments = ["-o", "-x", "-l", String(window.windowNumber), path]
+    do {
+      try process.run()
+      process.waitUntilExit()
+    } catch {
+      logger.error("screencapture failed: \(error.localizedDescription, privacy: .public)")
+    }
+  }
+
+  /// Walks the accessibility tree from the window, depth first, through the same methods the
+  /// accessibility server calls, and writes one line per element.
+  private static func writeAccessibilityTree(of window: NSWindow, to path: String) {
+    var lines: [String] = []
+    func describe(_ element: Any, depth: Int) {
+      guard depth < 40, let node = AccessibilityNode(element) else { return }
+      if node.isElement || depth < 2 {
+        let focused = node.isFocused ? " [focused]" : ""
+        lines.append(
+          String(repeating: "  ", count: depth) + "\(node.role) label=\"\(node.label)\" value=\"\(node.value)\"\(focused)")
+      }
+      for child in node.children { describe(child, depth: depth + 1) }
+    }
+    lines.append("First responder: \(window.firstResponder.map { String(describing: type(of: $0)) } ?? "none")")
+    describe(window, depth: 0)
+    // SwiftUI's own elements are not views, so the walk above stops at the hosting view. The diff is
+    // walked from its scroll view too.
+    if let diff = window.contentView?.firstDescendant(of: DiffScrollView.self)?.documentView {
+      lines.append("Diff subtree:")
+      describe(diff, depth: 1)
+    }
+    if let focused = window.firstResponder?.accessibilityFocusedUIElement, let node = AccessibilityNode(focused) {
+      lines.append("Focused element: \(node.role) \(node.value)")
+    }
+    try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+  }
+}
+
+/// What the accessibility tree dump reads from windows, views, and elements.
+@MainActor
+private struct AccessibilityNode {
+  var role: String
+  var label: String
+  var value: String
+  var isFocused: Bool
+  var isElement: Bool
+  var children: [Any]
+
+  init?(_ element: Any) {
+    if let view = element as? NSView {
+      self.init(
+        role: view.accessibilityRole(), label: view.accessibilityLabel(), value: view.accessibilityValue(),
+        isFocused: view.isAccessibilityFocused(), isElement: view.isAccessibilityElement(),
+        children: view.accessibilityChildren())
+    } else if let element = element as? NSAccessibilityElement {
+      self.init(
+        role: element.accessibilityRole(), label: element.accessibilityLabel(), value: element.accessibilityValue(),
+        isFocused: element.isAccessibilityFocused(), isElement: element.isAccessibilityElement(),
+        children: element.accessibilityChildren())
+    } else if let window = element as? NSWindow {
+      self.init(
+        role: window.accessibilityRole(), label: window.accessibilityLabel(), value: window.accessibilityValue(),
+        isFocused: window.isAccessibilityFocused(), isElement: window.isAccessibilityElement(),
+        children: window.accessibilityChildren())
+    } else {
+      return nil
+    }
+  }
+
+  private init(
+    role: NSAccessibility.Role?, label: String?, value: Any?, isFocused: Bool, isElement: Bool, children: [Any]?
+  ) {
+    self.role = role?.rawValue ?? "?"
+    self.label = label ?? ""
+    self.value = value.map { "\($0)" } ?? ""
+    self.isFocused = isFocused
+    self.isElement = isElement
+    self.children = children ?? []
+  }
+}
+
+extension NSView {
+  func firstDescendant<View: NSView>(of type: View.Type) -> View? {
+    for subview in subviews {
+      if let match = subview as? View ?? subview.firstDescendant(of: type) { return match }
+    }
+    return nil
+  }
+}
