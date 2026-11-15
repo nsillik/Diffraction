@@ -35,6 +35,8 @@ The project is managed by Tuist, which is installed and pinned through mise.
 - The CLI links the Git and review store modules, and never the diff viewer.
 - The app has one observable model per window, with child models for the sidebar, the diff document, and the review.
 - Testing strategy is decided per module.
+- Git module tests run real git against repositories that each test creates in a temporary folder, with the user's and system config ignored.
+- App tests are hosted by the app, which skips its bare-launch open panel under tests.
 
 ## Diff view
 
@@ -222,6 +224,11 @@ The parser and model must handle these cases:
 - Git processes are not waited on with `Process.waitUntilExit()`, which added about 135 ms to every call in a spike on macOS 27. The module reads output to the end and then reaps the child.
 - Diff commands also pass `--full-index`, so each file's blob ids are complete.
 - Every git call sets `GIT_OPTIONAL_LOCKS=0`. Without it, `git status` rewrites the index and can lock out the agent's `git add` or `git commit`.
+- Porcelain `git diff` ignores `GIT_OPTIONAL_LOCKS`. With stat-dirty files it takes the index lock and rewrites the index, verified on git 2.54.
+- Working-tree comparisons therefore use `diff-index`, which never writes the index.
+- `diff-index` reports a stat-dirty file as modified with a null object id. Such files are hashed with `hash-object`, which writes nothing, and dropped if unchanged.
+- Plumbing ignores `diff.renames`, so the module reads it and passes `-M`, `-C`, or `--no-renames`.
+- Inherited variables that redirect git, such as `GIT_DIR` and `GIT_CONFIG_PARAMETERS`, are removed from its environment.
 - "Respects the user's config" means credentials, `diff.algorithm`, rename settings, and `.gitattributes`. It does not extend to output format.
 - File events are debounced.
 - Events under `.git` are ignored, except `HEAD`, `refs/`, `packed-refs`, and `index`.
@@ -237,6 +244,9 @@ An app launched from Finder or the Dock gets a minimal `PATH` (`/usr/bin:/bin:/u
 - The user can override each path in settings.
 - A missing tool shows an error that names the tool, not "no sessions" or "PR not found".
 - Tool resolution is part of milestone 0.
+- The app runs the login shell as an interactive login shell, so `PATH` set in `.zshrc` counts.
+- The shell prints `PATH` between markers, because startup files can print text. It has five seconds.
+- The CLI searches its own `PATH` instead, because it runs in the user's shell.
 
 ## MCP server
 
@@ -324,8 +334,40 @@ The single `rev` parameter lets the CLI pass its argument straight through.
 - URLs only open and navigate. No URL sends a review or changes data, because any web page can invoke a URL scheme.
 - Opening a repo is not free of side effects, because git loads the repo's own config.
 - A URL that names a repo the app has not opened before asks the user to confirm first.
+- The app records each repo the user has opened, by its path with symlinks resolved.
+- No git command runs in a repo until it is trusted.
+- `diffraction .` from the user's own terminal does not ask, because the CLI proves the request came from the user (see [CLI handoff](#cli-handoff)).
+- A folder chosen in the app's open panel is trusted, because the user chose it.
 - `core.fsmonitor` is honoured only as the built-in daemon (`true`). A command path is overridden with `-c core.fsmonitor=false`.
 - The pinned diff flags already disable `diff.external` and textconv commands.
+
+## CLI install
+
+- The CLI ships inside the app bundle at `Diffraction.app/Contents/Helpers/diffraction`.
+- It cannot sit in `Contents/MacOS`, because the disk is case-insensitive and the app's executable is `Diffraction`.
+- The app menu has "Install Command Line Tool…", which links `~/.local/bin/diffraction` to the bundled CLI.
+- `~/.local/bin` needs no administrator rights, and Claude Code's own installer puts `claude` there.
+- The link follows the app, so updating the app updates the CLI.
+- The installer never replaces a file that is not a link.
+- If `~/.local/bin` is not on the login shell's `PATH`, the app shows the line to add to a shell profile.
+- Development builds use the same link, made by hand (see the README).
+- The CLI opens the app bundle that contains it, so a development CLI never opens an installed copy.
+
+## CLI handoff
+
+The CLI proves to the app that the user ran it, so a repo opened from the terminal needs no confirmation.
+
+1. The CLI resolves the repo's top level with git, running in the user's own shell.
+2. It writes a token file into `~/Library/Application Support/Diffraction/Handoff/`, a folder only the user can write.
+3. The file is named by 32 random bytes and holds the repo path and the time.
+4. The CLI passes the token in the URL's `handoff` parameter.
+5. The app accepts the token only if the file exists, is the user's own regular file, names the same repo, and is under two minutes old.
+6. The app deletes the file whether or not it accepts it, so each token works once.
+
+- A web page can invoke the URL scheme but cannot create files in Application Support.
+- Any process running as the user could forge a token, but such a process can already run git itself.
+- A forged or reused token falls back to the confirmation prompt.
+- Checking the URL event's sender process was set aside. It relies on how Launch Services relays events, and ad hoc signed development builds have no stable signature to check.
 
 ## Open questions
 
@@ -346,7 +388,7 @@ The single `rev` parameter lets the CLI pass its argument straight through.
 - **External-change refresh**: confirm the exact API for telling the database library that another process wrote, and choose between Darwin `notify_post` and `DistributedNotificationCenter`.
 - **Transaction kind**: confirm that SQLiteData's default write transaction is immediate, or set it.
 - **Older schema seen by the CLI**: after an app update, the CLI can be newer than the database until the app runs; decide whether the CLI launches the app to migrate or refuses to write.
-- **CLI install**: decide where the CLI binary lives and how it gets on `PATH`; milestone 0 depends on it.
-- **Testing**: choose the Git module's test approach before milestone 1, such as scripted fixture repos.
+- **Filter drivers**: `.gitattributes` filters, such as Git LFS, run a configured command when git hashes a working-tree file; decide whether trust confirmation is enough protection.
+- **Bundle identifier**: `dev.diffraction.Diffraction` is a placeholder; choose the real one before Developer ID signing.
 - **macOS 26 testing**: development and the spike ran on macOS 27; set up a macOS 26 machine or VM.
 - **Updates**: an update mechanism is needed before distributing to other people.
