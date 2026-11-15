@@ -503,6 +503,20 @@ The single `rev` parameter lets the CLI pass its argument straight through.
 - A command path in `core.fsmonitor` is overridden the same way, so the repository's config never names a command for git to run.
 - The pinned diff flags already disable `diff.external` and textconv commands.
 
+## CLI arguments
+
+The CLI takes `[path] [revision]`, `--rev <revision>`, and `--staged`.
+
+- With no revision, the CLI opens the working tree against HEAD.
+- A revision uses git's own syntax: a commit, `a..b`, or `a...b`, as in [diff model](diff-model.md#types).
+- The revision is passed to the app unchanged, in the URL's `rev` parameter. The CLI resolves only the repository's top level, which the handoff needs.
+- One bare word that names an existing file or folder is a path. Any other bare word is a revision, opened in the current directory.
+- `--rev` gives a revision with the same name as a file or folder. `--` gives a path that does not exist or looks like a revision.
+- `--staged` cannot be combined with a revision.
+- A revision that begins with `-`, is empty, or has control characters is rejected, as the URL parser rejects it.
+- The reserved subcommands stay reserved as a first word. As a second word, they are revisions.
+- Parsing lives in the review store module (`LaunchArguments`), so it is unit-tested.
+
 ## CLI install
 
 - The CLI ships inside the app bundle at `Diffraction.app/Contents/Helpers/diffraction`.

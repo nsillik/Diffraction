@@ -69,7 +69,20 @@ build/DerivedData/Build/Products/Debug/Diffraction.app/Contents/Helpers/diffract
 ```
 
 The CLI opens the app that contains it, and launches it if needed.
-Running it again for the same repository focuses the existing window.
+Running it again for the same repository and comparison focuses the existing window.
+
+The CLI also opens commits, ranges, and staged changes, in git's own revision syntax:
+
+```sh
+diffraction main..feature        # feature against main
+diffraction main...feature       # feature against its merge base with main
+diffraction HEAD~1               # one commit against its parent
+diffraction ../other a1b2c3d     # a commit in another repository
+diffraction --staged             # the index against HEAD
+diffraction --rev main           # a revision named like a file or folder here
+```
+
+Run `diffraction --help` for the details.
 
 ## Run against a sample document
 
