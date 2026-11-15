@@ -8,6 +8,9 @@ import Synchronization
 /// Each worker owns one ``Highlighter``, so its parser and query cursor are reused across files. Results
 /// stream back as each file finishes. Cancelling the task that iterates the stream cancels the workers, and
 /// a file in progress stops at Tree-sitter's next progress callback.
+///
+/// Workers run on ``HighlightExecutor``, never on Swift's cooperative pool, and yield after each file. Every
+/// call shares the executor's threads, so streams that run at once take turns instead of adding threads.
 enum HighlightPool {
   /// One worker per performance core. Efficiency cores made the first file arrive 13 to 28 ms later in the
   /// spike, without making the whole changeset faster.
@@ -25,7 +28,8 @@ enum HighlightPool {
     width: Int = defaultWidth,
     options: HighlightOptions = HighlightOptions(),
     registry: LanguageRegistry = .shared,
-    cache: HighlightCache? = nil
+    cache: HighlightCache? = nil,
+    executor: HighlightExecutor = .shared
   ) -> AsyncStream<HighlightResult> {
     let (stream, continuation) = AsyncStream<HighlightResult>.makeStream()
 
@@ -48,17 +52,20 @@ enum HighlightPool {
     let next = JobCounter()
     let task = Task.detached(priority: .userInitiated) { [jobs, requestCount] in
       await withTaskGroup(of: Void.self) { group in
-        for _ in 0..<max(1, min(width, jobs.count)) {
-          group.addTask {
+        for _ in 0..<max(1, min(width, executor.threadCount, jobs.count)) {
+          group.addTask(executorPreference: executor) {
             let highlighter = Highlighter(registry: registry)
             while !Task.isCancelled {
               let index = next.take()
               guard index < jobs.count else { return }
+              // A file runs without suspending, so the thread's CPU clock covers exactly its work.
               guard let result = highlighter.result(for: jobs[index], options: options) else { return }
               cache?.store(result)
               for _ in 0..<requestCount[result.key, default: 1] {
                 continuation.yield(result)
               }
+              // Let workers of other streams have the thread before the next file.
+              await Task.yield()
             }
           }
         }

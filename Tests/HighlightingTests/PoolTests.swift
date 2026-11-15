@@ -1,5 +1,6 @@
 import Foundation
 import Git
+import Synchronization
 import Testing
 
 @testable import Highlighting
@@ -68,23 +69,64 @@ import Testing
     #expect(await collect(HighlightPool.run([], width: 4)).isEmpty)
   }
 
+  /// Work that keeps a pool busy: each file runs to a 250 ms CPU limit.
+  func hostileRequests(_ count: Int, tag: String) -> [HighlightRequest] {
+    (0..<count).map { HighlightRequest(content: content(String(repeating: "[", count: 300_000) + "\(tag)\($0)"), language: .javascript) }
+  }
+
   @Test func cancellingTheConsumerStopsTheWorkers() async throws {
+    // A private executor, so other tests running at the same time cannot keep its threads busy.
+    let executor = HighlightExecutor(threadCount: 4, name: "Test cancel")
     var options = HighlightOptions()
     options.cpuLimit = nil
-    let hostile = String(repeating: "[", count: 300_000)
-    let requests = (0..<32).map { HighlightRequest(content: content(hostile + "\($0)"), language: .javascript) }
+    let requests = hostileRequests(32, tag: "cancel")
     let consumer = Task {
       var count = 0
-      for await _ in HighlightPool.run(requests, width: 4, options: options) { count += 1 }
+      for await _ in HighlightPool.run(requests, width: 4, options: options, executor: executor) { count += 1 }
       return count
     }
-    try await Task.sleep(for: .milliseconds(100))
-    let clock = ContinuousClock()
-    let start = clock.now
+    // Wait until the workers are running.
+    while executor.runningJobs < 4 { try await Task.sleep(for: .milliseconds(5)) }
     consumer.cancel()
-    let finished = await consumer.value
-    #expect(finished < requests.count)
-    #expect(clock.now - start < .seconds(2))
+    #expect(await consumer.value < requests.count)
+    // Each worker stops at its file's next progress callback, then its thread goes idle.
+    for _ in 0..<500 where executor.runningJobs > 0 { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(executor.runningJobs == 0)
+    let settled = executor.completedJobs
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(executor.completedJobs == settled, "workers kept running after cancellation")
+  }
+
+  /// Workers used to run on Swift's cooperative pool without suspending, so two streams held every
+  /// `.userInitiated` cooperative thread and an unrelated task waited 24 seconds. They now run on
+  /// ``HighlightExecutor``.
+  @Test(.timeLimit(.minutes(1)))
+  func twoStreamsDoNotDelayUserInitiatedTasks() async throws {
+    var limited = HighlightOptions()
+    limited.cpuLimit = .milliseconds(250)
+    let options = limited
+    let width = HighlightPool.defaultWidth
+    let batches = (0..<2).map { hostileRequests(width * 3, tag: "s\($0)") }
+    let delivered = Mutex([0, 0])
+    let streams = batches.enumerated().map { index, requests in
+      Task(priority: .userInitiated) {
+        for await _ in HighlightPool.run(requests, width: width, options: options) {
+          delivered.withLock { $0[index] += 1 }
+        }
+      }
+    }
+    defer { streams.forEach { $0.cancel() } }
+    // Each stream has finished a file, so both streams' workers are busy.
+    while delivered.withLock({ $0.contains(0) }) {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    let clock = ContinuousClock()
+    for _ in 0..<5 {
+      let start = clock.now
+      let started = await Task.detached(priority: .userInitiated) { clock.now }.value
+      #expect(started - start < .milliseconds(500), "a .userInitiated task waited \(started - start)")
+      try await Task.sleep(for: .milliseconds(20))
+    }
   }
 
   @Test func theLiveDependencyHighlights() async throws {
