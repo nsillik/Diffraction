@@ -94,5 +94,5 @@ New sides are rebuilt from the base plus the patch, and the tests check them aga
 
 - Highlighting is a first-party target, because Tuist adds `-suppress-warnings` to external packages, which conflicts with warnings as errors.
 - The Grammars package holds only C, compiled with warnings off.
-- Until the vendoring script fills it, the package is a placeholder with the same two products.
+- `scripts/vendor-grammars.py` generates the package, and the query files in `Sources/Highlighting/Queries`.
 - The CLI never links Highlighting, DiffViewer, or Grammars.

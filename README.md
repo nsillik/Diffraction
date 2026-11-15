@@ -97,7 +97,7 @@ export PATH="$HOME/.local/bin:$PATH"
 | `Sources/ReviewStore` | The `diffraction://` URL format and CLI handoff tokens. The database arrives in milestone 2. |
 | `Sources/Highlighting` | Syntax highlighting results and the highlighter. No UI. |
 | `Sources/DiffViewer` | UI only. A placeholder until milestone 1. |
-| `Packages/Grammars` | Tree-sitter core and grammars as C. A placeholder until the vendoring script fills it. |
+| `Packages/Grammars` | Tree-sitter core and grammars, vendored as C by `scripts/vendor-grammars.py` (see [its README](Packages/Grammars/README.md)). |
 | `Sources/App` | The SwiftUI app: windows, the trust prompt, and settings. |
 | `Sources/CLI` | The `diffraction` command. It links Git and ReviewStore, never DiffViewer. |
 | `Tests/` | Unit tests for each module, plus app tests hosted by the app. |
