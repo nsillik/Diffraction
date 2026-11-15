@@ -57,6 +57,8 @@ public struct LineMap: Sendable {
     self.init(from: LineHashes(previous), to: LineHashes(current))
   }
 
+  /// Exact means the same bytes, carriage return included: hashes only find candidates, and equal hashes
+  /// are confirmed byte by byte, so a hash collision can never keep stale text.
   init(from a: LineHashes, to b: LineHashes) {
     self.init(previous: a.count, current: b.count, identity: false)
     var matches = LineDiff.matches(a.normalized, b.normalized)
@@ -67,11 +69,11 @@ public struct LineMap: Sendable {
     for (i, _) in matches { matchedA[i] = true }
     for k in matches.indices {
       let (i, j) = matches[k]
-      guard a.raw[i] != b.raw[j] else { continue }
+      guard !a.sameBytes(i, as: b, j) else { continue }
       for offset in [-1, 1, -2, 2] {
         let candidate = i + offset
         guard candidate >= 0, candidate < a.count, !matchedA[candidate], a.normalized[candidate] == a.normalized[i],
-          a.raw[candidate] == b.raw[j]
+          a.sameBytes(candidate, as: b, j)
         else { continue }
         if abs(offset) == 2 {
           let middle = i + offset / 2
@@ -109,7 +111,7 @@ public struct LineMap: Sendable {
     }
     for (i, j) in matches {
       gap(until: i, j)
-      kinds[i] = a.raw[i] == b.raw[j] ? 0 : 1
+      kinds[i] = a.sameBytes(i, as: b, j) ? 0 : 1
       targets[i] = Int32(j + 1)
       sources[j] = Int32(i + 1)
       lastA = i
@@ -140,13 +142,17 @@ public struct LineMap: Sendable {
   }
 }
 
-/// Per-line hashes of one file version: of the exact bytes, and with all whitespace removed.
+/// Per-line hashes of one file version: of the exact bytes, carriage return included, and with all
+/// whitespace removed.
 struct LineHashes {
   var raw: [UInt64]
   var normalized: [UInt64]
+  /// The text the hashes came from, to confirm that equal hashes mean equal bytes.
+  let content: FileContent?
   var count: Int { raw.count }
 
   init(_ content: FileContent) {
+    self.content = content
     raw = []
     normalized = []
     raw.reserveCapacity(content.lineCount)
@@ -154,7 +160,7 @@ struct LineHashes {
     for line in stride(from: 1, through: content.lineCount, by: 1) {
       var exact: UInt64 = 0xcbf2_9ce4_8422_2325
       var loose: UInt64 = 0xcbf2_9ce4_8422_2325
-      for byte in content.lineBytes(line) {
+      for byte in content.lineBytes(line, keepingCarriageReturn: true) {
         exact = (exact ^ UInt64(byte)) &* 0x100_0000_01b3
         if byte != 0x20, byte != 0x09, byte != 0x0D, byte != 0x0B, byte != 0x0C {
           loose = (loose ^ UInt64(byte)) &* 0x100_0000_01b3
@@ -168,58 +174,74 @@ struct LineHashes {
   init(raw: [UInt64], normalized: [UInt64]) {
     self.raw = raw
     self.normalized = normalized
+    self.content = nil
+  }
+
+  /// Whether line `i` (0-based) has exactly the bytes of line `j` of `other`.
+  func sameBytes(_ i: Int, as other: LineHashes, _ j: Int) -> Bool {
+    guard raw[i] == other.raw[j] else { return false }
+    guard let content, let otherContent = other.content else { return true }
+    return content.lineBytes(i + 1, keepingCarriageReturn: true)
+      == otherContent.lineBytes(j + 1, keepingCarriageReturn: true)
   }
 }
 
 /// Line diff on hashes: patience anchors on lines unique to both ranges, Myers inside the gaps.
 enum LineDiff {
-  /// A gap whose edit distance exceeds this is treated as a full replacement.
-  static let maximumEditDistance = 4_000
+  /// A gap whose edit distance exceeds this is treated as a full replacement. The trace takes about
+  /// D² integers, so 1,000 bounds it near 8 MB.
+  static let maximumEditDistance = 1_000
 
   /// Matched index pairs, 0-based, in increasing order.
+  ///
+  /// Iterative, with an explicit stack, so adversarial input cannot recurse deeply.
   static func matches(_ a: [UInt64], _ b: [UInt64]) -> [(Int, Int)] {
+    enum Work {
+      case range(Int, Int, Int, Int)
+      case match(Int, Int)
+    }
     var output: [(Int, Int)] = []
     output.reserveCapacity(min(a.count, b.count))
-    run(a, b, 0, a.count, 0, b.count, &output)
-    return output
-  }
-
-  private static func run(
-    _ a: [UInt64], _ b: [UInt64], _ startA: Int, _ endA: Int, _ startB: Int, _ endB: Int,
-    _ output: inout [(Int, Int)]
-  ) {
-    var startA = startA
-    var startB = startB
-    var endA = endA
-    var endB = endB
-    while startA < endA, startB < endB, a[startA] == b[startB] {
-      output.append((startA, startB))
-      startA += 1
-      startB += 1
-    }
-    var suffix = 0
-    while endA > startA, endB > startB, a[endA - 1] == b[endB - 1] {
-      endA -= 1
-      endB -= 1
-      suffix += 1
-    }
-    if startA < endA, startB < endB {
+    var stack: [Work] = [.range(0, a.count, 0, b.count)]
+    while let work = stack.popLast() {
+      guard case var .range(startA, endA, startB, endB) = work else {
+        if case let .match(i, j) = work { output.append((i, j)) }
+        continue
+      }
+      while startA < endA, startB < endB, a[startA] == b[startB] {
+        output.append((startA, startB))
+        startA += 1
+        startB += 1
+      }
+      var suffix = 0
+      while endA > startA, endB > startB, a[endA - 1] == b[endB - 1] {
+        endA -= 1
+        endB -= 1
+        suffix += 1
+      }
+      // Pushed in reverse, so they come off the stack in order.
+      for offset in stride(from: suffix - 1, through: 0, by: -1) { stack.append(.match(endA + offset, endB + offset)) }
+      guard startA < endA, startB < endB else { continue }
       let anchors = uniqueAnchors(a, b, startA, endA, startB, endB)
       if anchors.isEmpty {
-        myers(a, b, startA, endA, startB, endB, &output)
-      } else {
-        var lastA = startA
-        var lastB = startB
-        for (i, j) in anchors {
-          run(a, b, lastA, i, lastB, j, &output)
-          output.append((i, j))
-          lastA = i + 1
-          lastB = j + 1
-        }
-        run(a, b, lastA, endA, lastB, endB, &output)
+        var gap: [(Int, Int)] = []
+        myers(a, b, startA, endA, startB, endB, &gap)
+        for pair in gap.reversed() { stack.append(.match(pair.0, pair.1)) }
+        continue
       }
+      var pieces: [Work] = []
+      var lastA = startA
+      var lastB = startB
+      for (i, j) in anchors {
+        pieces.append(.range(lastA, i, lastB, j))
+        pieces.append(.match(i, j))
+        lastA = i + 1
+        lastB = j + 1
+      }
+      pieces.append(.range(lastA, endA, lastB, endB))
+      stack += pieces.reversed()
     }
-    for offset in 0..<suffix { output.append((endA + offset, endB + offset)) }
+    return output
   }
 
   /// Lines that occur once in each range, reduced to the longest increasing run by position in `b`.

@@ -4,8 +4,9 @@ import Synchronization
 
 /// The refresh pipeline: waits for changes, then builds the next document and maps its rows.
 ///
-/// The rules come from docs/tech-stack.md, "Row identity and live refresh". The window drives it by
-/// calling ``next(after:)`` once per update, which keeps one job running at a time.
+/// It follows every rule of ``DocumentRefresher``. It watches from the moment it is created, so a window
+/// creates it before loading its first document. Each job loads the next document following the previous
+/// one, which resolves `HEAD` again.
 public actor LiveDocumentRefresher: DocumentRefresher {
   /// How long after the first change of a burst a job starts.
   public let delay: Duration
@@ -13,7 +14,8 @@ public actor LiveDocumentRefresher: DocumentRefresher {
   /// When the first change not yet covered by a job arrived. Non-nil means a job is due.
   private var firstPending: ContinuousClock.Instant?
   private var streamEnded = false
-  private var waiter: CheckedContinuation<Void, any Error>?
+  private var waiter: Waiter?
+  private var nextWaiterID = 0
   private let consumer = ConsumerTask()
 
   public init(
@@ -37,48 +39,70 @@ public actor LiveDocumentRefresher: DocumentRefresher {
   }
 
   public func next(after document: DiffDocument) async throws -> DocumentUpdate {
-    precondition(waiter == nil, "Only one caller may wait for the next document")
+    // A second caller replaces the first, whose wait ends. SwiftUI's `.task` can restart before the
+    // cancelled call has finished unwinding.
+    cancelWaiter(nil)
     if firstPending == nil {
       if streamEnded { throw CancellationError() }
       try await waitForChange()
     }
     guard let first = firstPending else { throw CancellationError() }
-    // Timed from the first change, so a stream of writes cannot postpone the job forever.
+    // Timed from the first change, so a stream of writes cannot postpone the job forever. Cancelling
+    // here leaves the change pending.
     try await Task.sleep(until: first + delay, clock: .continuous)
     // Changes from here on are not covered by this job, and make the next call start at once.
     firstPending = nil
-    return try await update(document)
+    do {
+      return try await update(document)
+    } catch {
+      // A cancelled job is run again by the next call. Any other error is thrown once, and the next call
+      // waits for the next change (or starts at once if one arrived during this job).
+      if error is CancellationError || Task.isCancelled {
+        firstPending = min(firstPending ?? first, first)
+      }
+      throw error
+    }
   }
 
   private func record(_ change: RepositoryChange) {
     if firstPending == nil { firstPending = change.time }
-    waiter?.resume()
+    waiter?.continuation.resume()
     waiter = nil
   }
 
   private func endOfChanges() {
     streamEnded = true
-    waiter?.resume(throwing: CancellationError())
+    waiter?.continuation.resume(throwing: CancellationError())
     waiter = nil
   }
 
   private func waitForChange() async throws {
+    nextWaiterID += 1
+    let id = nextWaiterID
     try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
         if Task.isCancelled {
           continuation.resume(throwing: CancellationError())
         } else {
-          waiter = continuation
+          waiter = Waiter(id: id, continuation: continuation)
         }
       }
     } onCancel: {
-      Task { await self.cancelWaiter() }
+      Task { await self.cancelWaiter(id) }
     }
   }
 
-  private func cancelWaiter() {
-    waiter?.resume(throwing: CancellationError())
-    waiter = nil
+  /// Ends a wait with a cancellation error: the one with this id, or whichever is waiting when nil.
+  /// Pending changes are untouched.
+  private func cancelWaiter(_ id: Int?) {
+    guard let waiter, id == nil || waiter.id == id else { return }
+    waiter.continuation.resume(throwing: CancellationError())
+    self.waiter = nil
+  }
+
+  private struct Waiter {
+    var id: Int
+    var continuation: CheckedContinuation<Void, any Error>
   }
 
   /// Holds the task that reads changes, so the refresher can stop it when released.
@@ -103,8 +127,7 @@ extension Git {
     cache: ContentCache
   ) async throws -> DocumentUpdate {
     let next = try await loadDocument(
-      previous.comparison.comparison, in: repository, generation: previous.generation + 1,
-      firstRowID: previous.nextRowID, cache: cache)
+      previous.comparison.comparison, in: repository, following: previous, cache: cache)
     return try await RowMatcher.match(previous: previous, current: next) { document, file, side in
       // A side that cannot be read is not mapped, so its rows count as changed or gone.
       try? await self.content(

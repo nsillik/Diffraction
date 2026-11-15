@@ -124,6 +124,143 @@ import Testing
   }
 }
 
+/// The four contract rules in ``DocumentRefresher``.
+@Suite struct RefreshContractTests {
+  struct Failure: Error {}
+
+  /// A job that can be told to fail once, or to wait until cancelled.
+  final class ScriptedJobs: Sendable {
+    enum Behaviour: Sendable { case succeed, fail, hang }
+    let behaviours = Mutex<[Behaviour]>([])
+    let runs = Mutex(0)
+
+    func run(_ previous: DiffDocument) async throws -> DocumentUpdate {
+      runs.withLock { $0 += 1 }
+      let behaviour = behaviours.withLock { $0.isEmpty ? .succeed : $0.removeFirst() }
+      switch behaviour {
+      case .fail: throw Failure()
+      case .hang: try await Task.sleep(for: .seconds(60))
+      case .succeed: break
+      }
+      var next = previous
+      next.generation += 1
+      return DocumentUpdate(
+        document: next, mapping: RowMapping(fromGeneration: previous.generation, toGeneration: next.generation, fates: []))
+    }
+
+    var count: Int { runs.withLock { $0 } }
+  }
+
+  let document = SampleDiff.document
+
+  func refresher(_ jobs: ScriptedJobs) -> (LiveDocumentRefresher, AsyncStream<RepositoryChange>.Continuation) {
+    let (changes, continuation) = AsyncStream.makeStream(of: RepositoryChange.self)
+    return (LiveDocumentRefresher(changes: changes, delay: .milliseconds(20)) { try await jobs.run($0) }, continuation)
+  }
+
+  /// Rule 1: a change made before the first call is not lost.
+  @Test func changesBeforeTheFirstCallCount() async throws {
+    let jobs = ScriptedJobs()
+    let (refresher, changes) = refresher(jobs)
+    changes.yield(RepositoryChange(time: .now, paths: ["a"]))
+    try await Task.sleep(for: .milliseconds(50))
+
+    let update = try await refresher.next(after: document)
+
+    #expect(update.document.generation == document.generation + 1)
+  }
+
+  /// Rule 2: an error is thrown once, and the next call waits for the next change.
+  @Test func errorsAreThrownOnceThenTheNextCallWaits() async throws {
+    let jobs = ScriptedJobs()
+    jobs.behaviours.withLock { $0 = [.fail] }
+    let (refresher, changes) = refresher(jobs)
+    changes.yield(RepositoryChange(time: .now, paths: ["a"]))
+
+    await #expect(throws: Failure.self) { try await refresher.next(after: document) }
+
+    let waiting = Task { try await refresher.next(after: document) }
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(jobs.count == 1)
+    changes.yield(RepositoryChange(time: .now, paths: ["b"]))
+    _ = try await waiting.value
+    #expect(jobs.count == 2)
+  }
+
+  /// Rule 3: cancelling a call during the delay keeps the change pending.
+  @Test func cancellingDuringTheDelayKeepsTheChange() async throws {
+    let jobs = ScriptedJobs()
+    let (changes, continuation) = AsyncStream.makeStream(of: RepositoryChange.self)
+    let refresher = LiveDocumentRefresher(changes: changes, delay: .milliseconds(300)) { try await jobs.run($0) }
+    continuation.yield(RepositoryChange(time: .now, paths: ["a"]))
+    let first = Task { try await refresher.next(after: document) }
+    try await Task.sleep(for: .milliseconds(100))
+    first.cancel()
+    await #expect(throws: CancellationError.self) { try await first.value }
+
+    let update = try await refresher.next(after: document)
+
+    #expect(update.document.generation == document.generation + 1)
+    #expect(jobs.count == 1)
+  }
+
+  /// Rule 3: a job cancelled part way runs again on the next call.
+  @Test func cancellingDuringAJobRunsItAgain() async throws {
+    let jobs = ScriptedJobs()
+    jobs.behaviours.withLock { $0 = [.hang] }
+    let (refresher, changes) = refresher(jobs)
+    changes.yield(RepositoryChange(time: .now, paths: ["a"]))
+    let first = Task { try await refresher.next(after: document) }
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(jobs.count == 1)
+    first.cancel()
+    _ = try? await first.value
+
+    let update = try await refresher.next(after: document)
+
+    #expect(update.document.generation == document.generation + 1)
+    #expect(jobs.count == 2)
+  }
+
+  /// Rule 3: a restart, as SwiftUI's `.task` does, ends the old wait and keeps the refresher working.
+  @Test func aNewCallReplacesACancelledWait() async throws {
+    let jobs = ScriptedJobs()
+    let (refresher, changes) = refresher(jobs)
+    let first = Task { try await refresher.next(after: document) }
+    try await Task.sleep(for: .milliseconds(50))
+    first.cancel()
+    let second = Task { try await refresher.next(after: document) }
+    await #expect(throws: CancellationError.self) { try await first.value }
+    try await Task.sleep(for: .milliseconds(50))
+    changes.yield(RepositoryChange(time: .now, paths: ["a"]))
+
+    let update = try await second.value
+
+    #expect(update.document.generation == document.generation + 1)
+    #expect(jobs.count == 1)
+  }
+
+  /// Rule 4: each job resolves HEAD again, so a commit moves the base.
+  @Test func eachJobResolvesHeadAgain() async throws {
+    let repo = try await TestRepository()
+    try repo.write("a.txt", (1...20).map { "line \($0)" }.joined(separator: "\n") + "\n")
+    try await repo.commitAll()
+    try repo.write("a.txt", (1...20).map { $0 == 5 ? "edited 5" : "line \($0)" }.joined(separator: "\n") + "\n")
+    try repo.write("b.txt", "new\n")
+    let cache = ContentCache()
+    let previous = try await repo.load(cache: cache)
+    try await repo.run("add", "a.txt")
+    try await repo.run("commit", "-q", "-m", "move the base")
+
+    let update = try await repo.refresh(previous, cache: cache)
+
+    let head = try await repo.run("rev-parse", "HEAD")
+    #expect(update.document.comparison.base == .commit(ObjectID(head)))
+    #expect(update.document.file("a.txt") == nil)
+    #expect(update.fates(of: "b.txt", previous: previous).allSatisfy { $0.isSame })
+  }
+}
+
 @Suite(.serialized) struct RepositoryWatcherTests {
   /// Collects changes from a real FSEvents watcher on one task, so waiting never cancels the stream.
   final class Collector: Sendable {

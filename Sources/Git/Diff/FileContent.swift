@@ -43,14 +43,15 @@ public struct FileContent: Equatable, Sendable {
   /// Whether the last line ends with a newline. Empty content counts as ending with one.
   public var endsWithNewline: Bool { bytes.last.map { $0 == 0x0A } ?? true }
 
-  /// A line's bytes without its line ending. CRLF and LF lines read the same.
+  /// A line's bytes without its line ending. CRLF and LF lines read the same, unless
+  /// `keepingCarriageReturn` is true, which keeps a CR before the newline.
   @inlinable
-  public func lineBytes(_ number: Int) -> ArraySlice<UInt8> {
+  public func lineBytes(_ number: Int, keepingCarriageReturn: Bool = false) -> ArraySlice<UInt8> {
     precondition(number >= 1 && number <= lineCount, "Line \(number) is outside 1...\(lineCount)")
     let start = Int(lineStarts[number - 1])
     var end = Int(lineStarts[number])
     if end > start, bytes[end - 1] == 0x0A { end -= 1 }
-    if end > start, bytes[end - 1] == 0x0D { end -= 1 }
+    if !keepingCarriageReturn, end > start, bytes[end - 1] == 0x0D { end -= 1 }
     return bytes[start..<end]
   }
 

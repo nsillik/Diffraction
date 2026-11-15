@@ -68,7 +68,7 @@ extension TestRepository {
     sourceLocation: SourceLocation = #_sourceLocation
   ) async throws -> DocumentUpdate {
     let repository = try await locate()
-    let update = try await expectGitDirectoryUnchanged(sourceLocation: sourceLocation) {
+    let update = try await expectRepositoryUnchanged(sourceLocation: sourceLocation) {
       try await git.update(from: previous, in: repository, cache: cache)
     }
     let git = self.git
