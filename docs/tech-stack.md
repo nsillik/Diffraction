@@ -105,6 +105,24 @@ The code is in `Sources/DiffViewer`.
 - DiffViewer is a static framework. The linker drops an object file nothing references, with the Objective-C overrides in it, so `NSView` overrides live in files that are referenced.
 - Accessibility exposes each visible line side as static text, each header as a view, and the cursor as the focused element. The per-side `NSAccessibilityNavigableStaticText` is still to build.
 
+One benchmark run on 2026-11-15 measured the built view at 100,015 diff lines in 85 files, against the spike's custom view at 100,000.
+
+| At 100,000 lines | Milestone 1 | Spike |
+|---|---|---|
+| First frame, with placeholders | 69 ms | 23 ms, with text |
+| Visible text and colours ready | 114 ms | Not measured |
+| Slow scroll p50 / p95, frames over budget (of about 600) | 2.9 / 6.4 ms, 5 | 2.8 / 6.4 ms, 8 |
+| Fast scroll p50 / p95, frames over budget | 4.3 / 7.2 ms, 16 | 4.0 / 8.7 ms, 39 |
+| Horizontal fling at 400 points per frame, p50, frames over budget | 0.06 ms, 0 | 13 ms, almost all |
+| Jump, three frames, p50 | 39 ms | 18 ms |
+| Memory after scrolling | 155 MB | 97 MB |
+
+- The run used `-DiffractionBenchmark` on a Release build, on the same M4 Max as the spike, with macOS 27.
+- Text loads asynchronously, so a jump draws placeholders and then redraws when the text arrives. The spike's rows carried their text, so its jumps drew once.
+- Memory includes about 95 MB the app holds before the diff exists, measured at 94 MB in the same run.
+- The run predates a fix that stops a second full draw of the first frame.
+- Other agents were building on the same machine, so the run is indicative only. Repeat runs were not possible.
+
 The colours are four fixed palettes: light, dark, and an increased-contrast variant of each.
 
 - Text, line numbers, and every syntax colour reach 4.5:1 on each background they are drawn on, and 7:1 with increased contrast. A test checks every pair.

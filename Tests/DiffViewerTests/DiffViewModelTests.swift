@@ -36,7 +36,7 @@ import Testing
     let view = RecordingView()
     let model = withDependencies {
       $0.diff = DiffClient(
-        document: { _, _ in Fixture.document },
+        document: { _, _, _ in Fixture.document },
         content: { _, request in
           let blob = request.file.side(request.side)!.blob!
           requests.withValue { $0.append("\(request.file.path) \(request.side)") }

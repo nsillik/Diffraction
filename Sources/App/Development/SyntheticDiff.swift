@@ -15,7 +15,7 @@ nonisolated struct SyntheticDiff: Sendable {
   var client: DiffClient {
     let built: @Sendable () -> Built = { [lines, longLines] in Self.build(lines: lines, longLines: longLines) }
     return DiffClient(
-      document: { _, _ in built().document },
+      document: { _, _, following in built().document(following: following) },
       content: { _, request in
         guard let blob = request.file.side(request.side)?.blob, let content = built().contents[blob] else {
           throw DiffClientError.noContent(path: request.file.path, side: request.side)
@@ -25,9 +25,30 @@ nonisolated struct SyntheticDiff: Sendable {
   }
 
   struct Built: Sendable {
-    var document: DiffDocument
+    var files: [File]
     var contents: [ObjectID: FileContent]
+
+    struct File: Sendable {
+      var status: ChangedFile.Status
+      var old: FileSide?
+      var new: FileSide?
+      var hunks: [DiffDocumentBuilder.PatchHunk]
+    }
+
+    /// The document, continuing the generation and row ids of the window's previous one.
+    func document(following previous: DiffDocument?) -> DiffDocument {
+      var builder = DiffDocumentBuilder(
+        comparison: SyntheticDiff.comparison, generation: previous.map { $0.generation + 1 } ?? 0,
+        firstRowID: previous?.nextRowID ?? RowID(0))
+      for file in files {
+        builder.appendTextFile(status: file.status, old: file.old, new: file.new, hunks: file.hunks)
+      }
+      return builder.build()
+    }
   }
+
+  static let comparison = ResolvedComparison(
+    comparison: .workingTree, base: .commit(ObjectID(String(repeating: "0", count: 40))), head: .workingTree)
 
   private static let cache = Mutex<[String: Built]>([:])
 
@@ -41,9 +62,7 @@ nonisolated struct SyntheticDiff: Sendable {
 
   private static func generate(lines target: Int, longLines: Bool) -> Built {
     var random = SplitMix64(seed: 7)
-    var builder = DiffDocumentBuilder(
-      comparison: ResolvedComparison(
-        comparison: .workingTree, base: .commit(ObjectID(String(repeating: "0", count: 40))), head: .workingTree))
+    var files: [Built.File] = []
     var contents: [ObjectID: FileContent] = [:]
     var nextBlob: UInt64 = 1
     func store(_ lines: [String]) -> FileContent {
@@ -77,22 +96,21 @@ nonisolated struct SyntheticDiff: Sendable {
       random = file.random
       let new = store(file.new)
       if isAdded {
-        builder.appendTextFile(
-          status: .added, old: nil,
-          new: FileSide(path: path, mode: .regular, blob: new.id, lineCount: new.lineCount),
-          hunks: file.hunks)
+        files.append(
+          Built.File(
+            status: .added, old: nil,
+            new: FileSide(path: path, mode: .regular, blob: new.id, lineCount: new.lineCount), hunks: file.hunks))
       } else {
         let old = store(file.old)
-        builder.appendTextFile(
-          status: .modified,
-          old: FileSide(path: path, mode: .regular, blob: old.id, lineCount: old.lineCount),
-          new: FileSide(path: path, mode: .regular, blob: new.id, lineCount: new.lineCount),
-          hunks: file.hunks)
+        files.append(
+          Built.File(
+            status: .modified, old: FileSide(path: path, mode: .regular, blob: old.id, lineCount: old.lineCount),
+            new: FileSide(path: path, mode: .regular, blob: new.id, lineCount: new.lineCount), hunks: file.hunks))
       }
       total += file.diffLines
       fileNumber += 1
     }
-    return Built(document: builder.build(), contents: contents)
+    return Built(files: files, contents: contents)
   }
 }
 

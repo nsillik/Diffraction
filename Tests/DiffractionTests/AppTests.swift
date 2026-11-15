@@ -103,7 +103,7 @@ import Testing
     await withDependencies {
       $0.git = gitClient()
       $0.diff = DiffClient(
-        document: { _, comparison in
+        document: { _, comparison, _ in
           calls.withValue { $0 += 1 }
           #expect(comparison == .workingTree)
           return SampleDiff.document
@@ -130,7 +130,7 @@ import Testing
   @Test func theSidebarAndTheDiffFollowEachOther() async {
     await withDependencies {
       $0.git = gitClient()
-      $0.diff = DiffClient(document: { _, _ in SampleDiff.document }, content: { _, _ in throw CancellationError() })
+      $0.diff = DiffClient(document: { _, _, _ in SampleDiff.document }, content: { _, _ in throw CancellationError() })
     } operation: {
       let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
       await model.task()
@@ -147,18 +147,29 @@ import Testing
     }
   }
 
-  @Test func reloadingKeepsTheDiffModel() async {
+  @Test func reloadingFollowsTheDocumentOnScreen() async {
+    let followed = LockIsolated<[Int?]>([])
     await withDependencies {
       $0.git = gitClient()
-      $0.diff = DiffClient(document: { _, _ in SampleDiff.document }, content: { _, _ in throw CancellationError() })
+      $0.diff = DiffClient(
+        document: { _, _, following in
+          followed.withValue { $0.append(following?.generation) }
+          return SampleDiff.document(following: following)
+        },
+        content: { _, _ in throw CancellationError() })
     } operation: {
       let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
       await model.task()
       let diff = model.diff
+      let firstRows = model.diff?.document.nextRowID
 
       await model.reloadButtonTapped()
 
+      // The second document continues the first, so its generation and row ids are new.
+      #expect(followed.value == [nil, 0])
       #expect(model.diff === diff)
+      #expect(model.diff?.document.generation == 1)
+      #expect(model.diff?.document.rows.first?.id == firstRows)
       #expect(model.content == .loaded)
     }
   }
@@ -167,7 +178,7 @@ import Testing
     await withDependencies {
       $0.git = gitClient()
       $0.diff = DiffClient(
-        document: { _, comparison in throw GitError.unsupportedComparison(comparison) },
+        document: { _, comparison, _ in throw GitError.unsupportedComparison(comparison) },
         content: { _, _ in throw CancellationError() })
     } operation: {
       let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .pullRequest(3))
@@ -184,7 +195,7 @@ import Testing
     await withDependencies {
       $0.git = gitClient()
       $0.diff = DiffClient(
-        document: { _, _ in throw GitError.commandFailed(arguments: ["diff-index"], status: 128, message: "bad object") },
+        document: { _, _, _ in throw GitError.commandFailed(arguments: ["diff-index"], status: 128, message: "bad object") },
         content: { _, _ in throw CancellationError() })
     } operation: {
       let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)

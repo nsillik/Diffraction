@@ -6,7 +6,8 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 
 /// Drives the first window with real events, for screenshots and checks without UI scripting.
 ///
-/// Pass `-DiffractionDrive "<steps>"` with a sample launch (see ``SampleLaunch``). Steps are separated by
+/// Pass `-DiffractionDrive "<steps>"` as launch arguments. The first window to open is driven, whether it
+/// shows a sample (see ``SampleLaunch``) or a repository opened through the CLI. Steps are separated by
 /// `;` and run in order once the window has loaded. Events go through `NSWindow.sendEvent(_:)`, so they
 /// take the same path as typing and clicking: key bindings, the responder chain, and hit-testing.
 ///

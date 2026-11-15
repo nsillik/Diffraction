@@ -338,6 +338,7 @@ final class DiffDocumentView: NSView {
       let new = file.new?.blob?.short ?? "none"
       return "Submodule changed from \(old) to \(new)."
     case .unavailable: return "Content not available locally, and not fetched."
+    case .unmerged: return "Unresolved merge conflict. Resolve it to see the staged change."
     case .text: return ""
     }
   }

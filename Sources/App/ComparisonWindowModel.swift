@@ -80,7 +80,8 @@ final class ComparisonWindowModel {
     do {
       let repository = try await git.locateRepository(repositoryPath)
       self.repository = repository
-      let document = try await diffClient.document(repository, comparison)
+      // A later document follows the one on screen, so generations and row ids never repeat in a window.
+      let document = try await diffClient.document(repository, comparison, diff?.document)
       if let diff, diff.repository == repository, diff.document.comparison.comparison == document.comparison.comparison {
         diff.replaceDocument(document)
       } else {

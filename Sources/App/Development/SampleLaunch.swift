@@ -60,7 +60,7 @@ nonisolated enum SampleLaunch: Equatable, Sendable {
     @Dependency(\.git) var git
     do {
       let repository = try await git.locateRepository("/Benchmark")
-      let document = try await diff.document(repository, .workingTree)
+      let document = try await diff.document(repository, .workingTree, nil)
       let results = await DiffViewBenchmark.run(document: document, repository: repository)
       let data = try JSONSerialization.data(withJSONObject: results, options: [.prettyPrinted, .sortedKeys])
       try data.write(to: URL(fileURLWithPath: path))
