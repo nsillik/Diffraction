@@ -22,7 +22,9 @@ import Testing
     try repo.write("build/output.o", "binary\n")
 
     let repository = try await repo.locate()
-    let files = try await repo.git.changedFiles(in: repository, comparison: .workingTree)
+    let files = try await repo.expectGitDirectoryUnchanged {
+      try await repo.git.changedFiles(in: repository, comparison: .workingTree)
+    }
 
     #expect(
       files == [
@@ -39,7 +41,10 @@ import Testing
     try repo.write("a.txt", "a\n")
     try await repo.commitAll()
 
-    let files = try await repo.git.changedFiles(in: try await repo.locate(), comparison: .workingTree)
+    let repository = try await repo.locate()
+    let files = try await repo.expectGitDirectoryUnchanged {
+      try await repo.git.changedFiles(in: repository, comparison: .workingTree)
+    }
 
     #expect(files.isEmpty)
   }
@@ -50,7 +55,10 @@ import Testing
     try await repo.run("add", "staged.txt")
     try repo.write("untracked.txt", "u\n")
 
-    let files = try await repo.git.changedFiles(in: try await repo.locate(), comparison: .workingTree)
+    let repository = try await repo.locate()
+    let files = try await repo.expectGitDirectoryUnchanged {
+      try await repo.git.changedFiles(in: repository, comparison: .workingTree)
+    }
 
     #expect(
       files == [
@@ -70,7 +78,10 @@ import Testing
     let index = repo.path + "/.git/index"
     let before = try Data(contentsOf: URL(fileURLWithPath: index))
 
-    let files = try await repo.git.changedFiles(in: try await repo.locate(), comparison: .workingTree)
+    let repository = try await repo.locate()
+    let files = try await repo.expectGitDirectoryUnchanged {
+      try await repo.git.changedFiles(in: repository, comparison: .workingTree)
+    }
 
     #expect(files.isEmpty)
     #expect(try Data(contentsOf: URL(fileURLWithPath: index)) == before)
@@ -84,7 +95,9 @@ import Testing
     try await repo.run("mv", "old.txt", "new.txt")
 
     let repository = try await repo.locate()
-    let files = try await repo.git.changedFiles(in: repository, comparison: .workingTree)
+    let files = try await repo.expectGitDirectoryUnchanged {
+      try await repo.git.changedFiles(in: repository, comparison: .workingTree)
+    }
 
     #expect(repository.renameDetection == .off)
     #expect(files == [ChangedFile(path: "new.txt", status: .added), ChangedFile(path: "old.txt", status: .deleted)])
@@ -102,7 +115,10 @@ import Testing
         [.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: repo.path + "/" + name)
     }
 
-    let files = try await repo.git.changedFiles(in: try await repo.locate(), comparison: .workingTree)
+    let repository = try await repo.locate()
+    let files = try await repo.expectGitDirectoryUnchanged {
+      try await repo.git.changedFiles(in: repository, comparison: .workingTree)
+    }
 
     #expect(files == [ChangedFile(path: "b.txt", status: .modified)])
   }
@@ -111,7 +127,10 @@ import Testing
     let repo = try await TestRepository()
     try repo.write("line\nbreak.txt", "x\n")
 
-    let files = try await repo.git.changedFiles(in: try await repo.locate(), comparison: .workingTree)
+    let repository = try await repo.locate()
+    let files = try await repo.expectGitDirectoryUnchanged {
+      try await repo.git.changedFiles(in: repository, comparison: .workingTree)
+    }
 
     #expect(files == [ChangedFile(path: "line\nbreak.txt", status: .untracked)])
   }

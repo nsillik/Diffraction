@@ -3,8 +3,7 @@ import Foundation
 
 /// Loads diff documents and file content. The seam between the Git module and the diff viewer.
 ///
-/// Both calls run off the main actor. The live value arrives with the Git module's diff work in
-/// milestone 1. Previews get ``sample``, and tests must set what they use.
+/// Both calls run off the main actor. Previews get ``sample``, and tests must set what they use.
 public struct DiffClient: Sendable {
   /// Resolves a comparison and builds its document.
   public var document: @Sendable (_ repository: Repository, _ comparison: Comparison) async throws -> DiffDocument
@@ -45,12 +44,22 @@ public enum DiffClientError: Error, Equatable, Sendable, LocalizedError {
 }
 
 extension DiffClient: DependencyKey {
+  /// Runs git through the resolved tools. Content is cached by blob id across documents and windows.
   public static var liveValue: DiffClient {
-    DiffClient(
-      document: unimplemented("DiffClient.document", throwing: DiffClientUnimplemented()),
-      content: unimplemented("DiffClient.content", throwing: DiffClientUnimplemented())
+    let cache = sharedCache
+    return DiffClient(
+      document: { repository, comparison in
+        @Dependency(\.tools) var tools
+        return try await Git(tools: tools.environment()).loadDocument(comparison, in: repository, cache: cache)
+      },
+      content: { repository, request in
+        @Dependency(\.tools) var tools
+        return try await Git(tools: tools.environment()).content(request, in: repository, cache: cache)
+      }
     )
   }
+
+  private static let sharedCache = ContentCache()
 
   public static var previewValue: DiffClient { .sample }
 

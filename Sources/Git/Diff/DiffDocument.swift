@@ -170,13 +170,23 @@ public struct DiffFile: Hashable, Sendable, Identifiable {
   public var content: Content
   /// This file's rows in ``DiffDocument/rows``, starting with its header.
   public var rows: Range<Int>
+  /// The hunks as git printed them, kept so the Git module can rebuild the new side lazily.
+  public var patch: PatchText?
 
-  public init(status: ChangedFile.Status, old: FileSide?, new: FileSide?, content: Content, rows: Range<Int>) {
+  public init(
+    status: ChangedFile.Status,
+    old: FileSide?,
+    new: FileSide?,
+    content: Content,
+    rows: Range<Int>,
+    patch: PatchText? = nil
+  ) {
     self.status = status
     self.old = old
     self.new = new
     self.content = content
     self.rows = rows
+    self.patch = patch
   }
 
   /// The path to show: the new path, or the old one for deletions. Unique within a document.
@@ -217,6 +227,22 @@ public struct DiffFile: Hashable, Sendable, Identifiable {
     /// Content missing from a partial clone. It is never fetched.
     case unavailable
   }
+}
+
+/// A file's hunk text as git printed it. Only the Git module reads it.
+public struct PatchText: Hashable, Sendable {
+  /// From the first `@@` to the end of the file's section of the patch.
+  let hunks: [UInt8]
+  /// Whether the new side is rebuilt from nothing, as for a type change, rather than from the old side.
+  let fromEmptyBase: Bool
+
+  init(hunks: [UInt8], fromEmptyBase: Bool = false) {
+    self.hunks = hunks
+    self.fromEmptyBase = fromEmptyBase
+  }
+
+  /// Bytes held, for memory accounting.
+  public var byteCount: Int { hunks.count }
 }
 
 /// One side of one file: where it lives and what it holds.
