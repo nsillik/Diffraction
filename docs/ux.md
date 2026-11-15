@@ -98,6 +98,7 @@ Shift-arrow extends a range in standard mode.
 
 - The cursor sits on one side of one row, because a comment anchors to one side.
 - It stops on lines, collapsed rows, and notices, and skips file headers and filler.
+- On the new side, `j` and `k` move past a wholly deleted file, whose new side is all filler, to the next file; this is intended.
 - Collapsed rows and notices span both sides, and the cursor keeps its side across them.
 - `j` and `k`, or the up and down arrows, move it one stop.
 - `h` and `l`, or the left and right arrows, switch sides on the same row.
