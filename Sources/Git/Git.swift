@@ -8,11 +8,20 @@ public struct Git: Sendable {
   public var pathVariable: String
   /// Extra environment variables, applied last. Tests use this to isolate git from the user's config.
   public var additionalEnvironment: [String: String]
+  /// The CLI that serves ``LFSPointerFilter``. Working-tree commands fail rather than run the real LFS
+  /// filter, which writes into `.git/lfs`, when this is nil and a file needs it.
+  public var lfsPointerFilter: String?
 
-  public init(executable: String, pathVariable: String, additionalEnvironment: [String: String] = [:]) {
+  public init(
+    executable: String,
+    pathVariable: String,
+    additionalEnvironment: [String: String] = [:],
+    lfsPointerFilter: String? = LFSPointerFilter.defaultExecutable()
+  ) {
     self.executable = executable
     self.pathVariable = pathVariable
     self.additionalEnvironment = additionalEnvironment
+    self.lfsPointerFilter = lfsPointerFilter
   }
 
   /// A git that uses the resolved `git` tool, or an error that names it.
@@ -24,6 +33,9 @@ public struct Git: Sendable {
       throw .tool(error)
     }
   }
+
+  /// The values of `diff.algorithm` that are passed on. Anything else is ignored.
+  static let diffAlgorithms: Set<String> = ["myers", "default", "minimal", "patience", "histogram"]
 
   /// Output-format flags for every diff command.
   public static let diffFlags = [
@@ -47,6 +59,8 @@ public struct Git: Sendable {
     environment["PATH"] = pathVariable
     // Without this, `git status` and `git diff` rewrite the index and can lock out the agent's `git add`.
     environment["GIT_OPTIONAL_LOCKS"] = "0"
+    // Content missing from a partial clone is shown as unavailable, never fetched.
+    environment["GIT_NO_LAZY_FETCH"] = "1"
     environment["GIT_TERMINAL_PROMPT"] = "0"
     environment["GIT_PAGER"] = "cat"
     environment["LC_ALL"] = "C"
@@ -58,14 +72,18 @@ public struct Git: Sendable {
   ///
   /// When `disablesFSMonitor` is true, `-c core.fsmonitor=false` stops a repository's config from naming
   /// a command for git to run.
-  public func run(_ arguments: [String], in directory: String, disablesFSMonitor: Bool = true) async throws(GitError)
-    -> SubprocessOutput
-  {
+  public func run(
+    _ arguments: [String],
+    in directory: String,
+    disablesFSMonitor: Bool = true,
+    stopWhen: (@Sendable (_ newOutput: Data) -> Bool)? = nil
+  ) async throws(GitError) -> SubprocessOutput {
     var fullArguments = ["-C", directory, "--no-pager"]
     if disablesFSMonitor { fullArguments += ["-c", "core.fsmonitor=false"] }
     fullArguments += arguments
     do {
-      return try await Subprocess.run(executable: executable, arguments: fullArguments, environment: environment)
+      return try await Subprocess.run(
+        executable: executable, arguments: fullArguments, environment: environment, stopWhen: stopWhen)
     } catch let SubprocessError.launchFailed(executable, code) {
       throw .launchFailed("git could not be started from \(executable): \(String(cString: strerror(code)))")
     } catch {
@@ -84,9 +102,12 @@ public struct Git: Sendable {
     return result.standardOutput
   }
 
-  /// Runs git in a repository, honouring its fsmonitor decision.
+  /// Runs git in a repository's top level, without the fsmonitor daemon.
+  ///
+  /// Listing changes and loading documents never use the daemon, because each query creates and deletes a
+  /// cookie file under `.git` (see docs/tech-stack.md, "Running git").
   public func output(_ arguments: [String], in repository: Repository) async throws(GitError) -> Data {
-    try await output(arguments, in: repository.topLevel, disablesFSMonitor: repository.disablesFSMonitor)
+    try await output(arguments, in: repository.topLevel, disablesFSMonitor: true)
   }
 }
 
@@ -121,13 +142,17 @@ extension Git {
       ["config", "--type=bool", "--get", "core.fsmonitor"], in: topLevel, disablesFSMonitor: false)
     // Plumbing ignores `diff.renames`, so it is read and passed on explicitly.
     async let renamesResult = run(["config", "--get", "diff.renames"], in: topLevel)
+    async let algorithmResult = run(["config", "--get", "diff.algorithm"], in: topLevel)
 
     let branch: SubprocessOutput
     let commit: SubprocessOutput
     let fsmonitor: SubprocessOutput
     let renames: SubprocessOutput
+    let algorithm: SubprocessOutput
     do {
-      (branch, commit, fsmonitor, renames) = try await (branchResult, commitResult, fsmonitorResult, renamesResult)
+      (branch, commit, fsmonitor, renames, algorithm) = try await (
+        branchResult, commitResult, fsmonitorResult, renamesResult, algorithmResult
+      )
     } catch {
       throw Git.typed(error)
     }
@@ -152,7 +177,10 @@ extension Git {
       commonDirectory: paths[2],
       head: head,
       disablesFSMonitor: !honoursFSMonitor,
-      renameDetection: RenameDetection(configValue: renames.status == 0 ? Git.lines(renames.standardOutput).first : nil)
+      renameDetection: RenameDetection(configValue: renames.status == 0 ? Git.lines(renames.standardOutput).first : nil),
+      diffAlgorithm: algorithm.status == 0
+        ? Git.lines(algorithm.standardOutput).first.flatMap { Git.diffAlgorithms.contains($0.lowercased()) ? $0.lowercased() : nil }
+        : nil
     )
   }
 
@@ -190,20 +218,12 @@ extension Git {
   /// `diff-index` never writes the index, but reports a stat-dirty file as modified with a null object id.
   /// Those files are hashed with `hash-object`, which also writes nothing, and dropped if unchanged.
   func workingTreeChanges(in repository: Repository) async throws(GitError) -> [ChangedFile] {
-    let base: String
-    if let commit = repository.head.commit {
-      base = commit
-    } else {
-      // No commits yet: compare against the empty tree, in the repository's own hash format.
-      let emptyTree = try await output(["hash-object", "-t", "tree", "/dev/null"], in: repository)
-      guard let tree = Git.lines(emptyTree).first else {
-        throw .unexpectedOutput(arguments: ["hash-object", "-t", "tree", "/dev/null"])
-      }
-      base = tree
-    }
-
+    // HEAD, or the empty tree when there are no commits yet.
+    let base = try await resolve(.workingTree, in: repository).base.id.rawValue
+    let lfs = await lfsHandling(in: repository)
     let diffArguments =
-      ["diff-index", "--raw", "-z", "--no-abbrev"] + repository.renameDetection.flags + Git.diffFlags + [base, "--"]
+      workingTreeConfiguration(lfs) + ["diff-index", "--raw", "-z", "--no-abbrev"] + repository.renameDetection.flags
+      + Git.diffFlags + [base, "--"]
     async let tracked = output(diffArguments, in: repository)
     async let untracked = output(["ls-files", "-z", "--others", "--exclude-standard"], in: repository)
 
@@ -215,14 +235,15 @@ extension Git {
       throw Git.typed(error)
     }
     let entries = try Git.parseRaw(trackedOutput, arguments: diffArguments)
-    let unchanged = try await statDirtyButUnchanged(entries, in: repository)
+    let unchanged = await statDirtyButUnchanged(entries, in: repository, lfs: lfs)
     var files = entries.filter { !unchanged.contains($0.file.path) }.map(\.file)
     files += Git.nullSeparated(untrackedOutput).map { ChangedFile(path: $0, status: .untracked) }
     return files.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
   }
 
-  /// Paths that `diff-index` reported only because their stat information changed.
-  func statDirtyButUnchanged(_ entries: [RawEntry], in repository: Repository) async throws(GitError) -> Set<String> {
+  /// Paths that `diff-index` reported only because their stat information changed. A file that cannot be
+  /// hashed, such as an LFS file without the pointer filter, counts as changed.
+  func statDirtyButUnchanged(_ entries: [RawEntry], in repository: Repository, lfs: LFSHandling) async -> Set<String> {
     let candidates = entries.filter { entry in
       entry.file.status == .modified && entry.destinationIsWorkingTree
         && entry.sourceMode == entry.destinationMode && RawEntry.regularFileModes.contains(entry.sourceMode)
@@ -231,9 +252,11 @@ extension Git {
     // Paths go on the command line, in chunks well under the argument limit.
     for start in stride(from: 0, to: candidates.count, by: 500) {
       let chunk = candidates[start..<min(start + 500, candidates.count)]
-      let arguments = ["hash-object", "--"] + chunk.map(\.file.path)
-      let ids = Git.lines(try await output(arguments, in: repository))
-      guard ids.count == chunk.count else { throw .unexpectedOutput(arguments: ["hash-object"]) }
+      // Filters apply, so the hash matches the index. The LFS filter is the pointer-only one.
+      let arguments = workingTreeConfiguration(lfs) + ["hash-object", "--"] + chunk.map(\.file.path)
+      guard let output = try? await output(arguments, in: repository) else { continue }
+      let ids = Git.lines(output)
+      guard ids.count == chunk.count else { continue }
       for (entry, id) in zip(chunk, ids) where id == entry.sourceID {
         unchanged.insert(entry.file.path)
       }

@@ -199,7 +199,7 @@ The component works as follows.
 - A pool of workers, one per performance core, highlights visible files first, then nearby files, then the rest.
 - The output for a file is an immutable value holding colour runs per line, which the view reads as rows are drawn.
 - A row drawn before its colours arrive is drawn uncoloured, then redrawn.
-- Results are cached by blob id and language. Working-tree new sides use the blob id git reports, and untracked files are hashed with `git hash-object`.
+- Results are cached by blob id and language. Working-tree new sides use the blob id git reports, and untracked files are hashed in process.
 - Syntax trees are discarded after highlighting, because a tree costs 17 to 72 times the size of its text.
 - Every refresh reparses changed files in full. Incremental reparsing saves under a millisecond on a typical file.
 - Each file has a time limit of one second of CPU time, after which it is shown uncoloured. Several grammars take tens of seconds on hostile input.
@@ -219,7 +219,8 @@ The spike ran on macOS 27 on a machine shared with other spikes, and did not dra
 The types, identity rules, and threading rules are in [diff model](diff-model.md).
 
 - The model loads both full versions of each file, lazily, as files near the viewport.
-- Committed versions come from `git cat-file --batch`. Working-tree versions come from the file system.
+- Committed versions come from `git cat-file`. Working-tree new sides are rebuilt from the base and the patch, and untracked files come from the file system.
+- A document load reads base blobs through one long-lived `git cat-file --batch-command`, which needs git 2.36 or later.
 - Tree-sitter highlights full files, not hunk text, so multi-line strings and comments colour correctly.
 - Expanding context reads the same full files.
 - Highlighting and word-level highlights run off the main thread, ahead of the viewport.
@@ -245,10 +246,15 @@ The parser and model must handle these cases:
 - Every git call sets `GIT_OPTIONAL_LOCKS=0`. Without it, `git status` rewrites the index and can lock out the agent's `git add` or `git commit`.
 - Porcelain `git diff` ignores `GIT_OPTIONAL_LOCKS`. With stat-dirty files it takes the index lock and rewrites the index, verified on git 2.54.
 - Working-tree comparisons therefore use `diff-index`, which never writes the index.
-- `diff-index` reports a stat-dirty file as modified with a null object id. Such files are hashed with `hash-object`, which writes nothing, and dropped if unchanged.
+- `diff-index --raw` reports a stat-dirty file as modified with a null object id. The sidebar's listing hashes such files with `hash-object`, which writes nothing, and drops them if unchanged.
+- `diff-index -p` hashes stat-dirty files itself and leaves out unchanged ones, verified on git 2.54.
+- Plumbing also ignores `diff.algorithm`, so the module reads it and passes `--diff-algorithm`.
 - Plumbing ignores `diff.renames`, so the module reads it and passes `-M`, `-C`, or `--no-renames`.
 - Every command that writes an index passes `-c core.hooksPath=/dev/null`, so a `post-index-change` hook never runs.
 - Working-tree comparisons replace the Git LFS process filter with a pointer-only filter. With the real filter, `diff-index -p` and `hash-object --path` write files into the repo's `.git/lfs`.
+- The pointer-only filter is `diffraction lfs-pointer-filter`, a hidden mode of the CLI.
+- The app points git at the CLI inside its own bundle, and the CLI points git at itself. No helper or interpreter is needed, and the code is signed with the app.
+- Without the CLI, the LFS filter is replaced with one that fails, so git reports an error instead of writing.
 - Every git call sets `GIT_NO_LAZY_FETCH=1`. Content missing from a partial clone is shown as not available locally, and is never fetched.
 - Reading a split index updates the timestamp of its shared index file. This is accepted, because git offers no way to avoid it.
 - Inherited variables that redirect git, such as `GIT_DIR` and `GIT_CONFIG_PARAMETERS`, are removed from its environment.
@@ -362,7 +368,9 @@ The single `rev` parameter lets the CLI pass its argument straight through.
 - No git command runs in a repo until it is trusted.
 - `diffraction .` from the user's own terminal does not ask, because the CLI proves the request came from the user (see [CLI handoff](#cli-handoff)).
 - A folder chosen in the app's open panel is trusted, because the user chose it.
-- `core.fsmonitor` is honoured only as the built-in daemon (`true`). A command path is overridden with `-c core.fsmonitor=false`.
+- `core.fsmonitor` is never used for listing changes or loading documents. Those commands pass `-c core.fsmonitor=false`.
+- The built-in daemon creates and deletes a cookie file under `.git` on every query, which would break the rule that a load writes nothing. `diff-index` is fast enough without it.
+- A command path in `core.fsmonitor` is overridden the same way, so the repository's config never names a command for git to run.
 - The pinned diff flags already disable `diff.external` and textconv commands.
 
 ## CLI install
@@ -416,4 +424,3 @@ The CLI proves to the app that the user ran it, so a repo opened from the termin
 - **Bundle identifier**: `dev.diffraction.Diffraction` is a placeholder; choose the real one before Developer ID signing.
 - **macOS 26 testing**: development and the spike ran on macOS 27; set up a macOS 26 machine or VM.
 - **Updates**: an update mechanism is needed before distributing to other people.
-- **fsmonitor daemon**: honouring the built-in daemon creates a cookie file in `.git` per query; decide whether the viewer disables it.

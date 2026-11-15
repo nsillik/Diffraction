@@ -21,7 +21,11 @@ let usage = """
   """
 
 /// Subcommands planned in docs/agentic-features.md. A bare word with one of these names is never a path.
-let reservedSubcommands: Set<String> = ["review", "thread", "reply", "addressed", "mcp", "setup"]
+let reservedSubcommands: Set<String> = [
+  "review", "thread", "reply", "addressed", "mcp", "setup",
+  // Run by git, never by hand; see LFSPointerFilter.
+  LFSPointerFilter.subcommand,
+]
 
 enum ExitCode: Int32 {
   case success = 0
@@ -107,6 +111,14 @@ var path: String?
 while let argument = arguments.first {
   arguments.removeFirst()
   switch argument {
+  case LFSPointerFilter.subcommand where path == nil && arguments.isEmpty && isatty(STDIN_FILENO) == 0:
+    // Hidden: git runs this as its LFS clean filter during working-tree diffs (see LFSPointerFilter).
+    do {
+      try LFSPointerFilter.serve()
+      exit(ExitCode.success.rawValue)
+    } catch {
+      fail("lfs-pointer-filter: \(error)")
+    }
   case "-h", "--help", "help":
     print(usage)
     exit(ExitCode.success.rawValue)

@@ -54,7 +54,8 @@ public struct DiffDocumentBuilder: Sendable {
     status: ChangedFile.Status,
     old: FileSide?,
     new: FileSide?,
-    hunks patchHunks: [PatchHunk]
+    hunks patchHunks: [PatchHunk],
+    patch: PatchText? = nil
   ) {
     let fileIndex = files.count
     let firstRow = rows.count
@@ -119,7 +120,8 @@ public struct DiffDocumentBuilder: Sendable {
     }
 
     files.append(
-      DiffFile(status: status, old: old, new: new, content: .text(hunks: hunks), rows: firstRow..<rows.count))
+      DiffFile(
+        status: status, old: old, new: new, content: .text(hunks: hunks), rows: firstRow..<rows.count, patch: patch))
   }
 
   /// Appends a file shown without text rows: a header and a notice.

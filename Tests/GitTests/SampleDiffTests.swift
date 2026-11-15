@@ -84,7 +84,7 @@ import Testing
       topLevel: "/tmp/sample", gitDirectory: "/tmp/sample/.git", commonDirectory: "/tmp/sample/.git",
       head: .branch("main", commit: SampleDiff.baseCommit.rawValue), disablesFSMonitor: true)
     let client = DiffClient.sample
-    let document = try await client.document(repository, .workingTree)
+    let document = try await client.document(repository, .workingTree, nil)
     let file = try #require(document.files.first { $0.path == "Sources/Store/Discount.swift" })
     let content = try await client.content(
       repository, ContentRequest(comparison: document.comparison, file: file, side: .new))
