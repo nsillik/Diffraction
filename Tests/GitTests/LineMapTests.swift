@@ -62,6 +62,7 @@ import Testing
     for index in stride(from: 99_000, through: 0, by: -2_000) { after.insert("inserted \(index)", at: index) }
     let start = ContinuousClock.now
     let map = LineMap(from: content(before), to: content(after))
+    print("LINEMAP 100,000 lines, 50 insertions: \(start.duration(to: .now))")
     #expect(start.duration(to: .now) < .seconds(20))
     #expect(map.destination(of: 100_000) == .exact(100_050))
   }
@@ -72,6 +73,7 @@ import Testing
     after.insert(contentsOf: ["{", "x", "{"], at: 50_000)
     let start = ContinuousClock.now
     let map = LineMap(from: content(before), to: content(after))
+    print("LINEMAP 100,000 identical lines: \(start.duration(to: .now))")
     #expect(start.duration(to: .now) < .seconds(20))
     #expect(map.destination(of: 1) == .exact(1))
     #expect(map.destination(of: 100_000) == .exact(100_003))
@@ -84,6 +86,7 @@ import Testing
     let after = Array(repeating: "b", count: 5_000)
     let start = ContinuousClock.now
     let map = LineMap(from: content(before), to: content(after))
+    print("LINEMAP gap past the cap: \(start.duration(to: .now))")
     #expect(start.duration(to: .now) < .seconds(20))
     #expect(map.destination(of: 1).line == nil)
     #expect(LineDiff.maximumEditDistance == 1_000)
