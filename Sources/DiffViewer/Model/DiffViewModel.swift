@@ -199,7 +199,7 @@ public final class DiffViewModel {
       loading[blob] = Task { [weak self] in
         let result: Result<FileContent, any Error>
         do {
-          result = .success(try await client.content(repository, request))
+          result = .success(try await Self.loadContent(client, repository, request))
         } catch {
           result = .failure(error)
         }
@@ -261,8 +261,9 @@ public final class DiffViewModel {
     let batch = highlightQueue.sorted { rank($0) < rank($1) }
     highlightQueue = []
     for request in batch { attemptedHighlights.insert(request.key) }
-    let stream = highlighter.highlight(batch)
+    let highlighter = highlighter
     highlightTask = Task { [weak self] in
+      let stream = await Self.startHighlighting(highlighter, batch)
       for await result in stream {
         guard let self else { return }
         self.highlights[result.key] = result.text
@@ -297,12 +298,28 @@ public final class DiffViewModel {
       let request = ContentRequest(comparison: document.comparison, file: document.files[file], side: side)
       let result: Result<FileContent, any Error>
       do {
-        result = .success(try await diffClient.content(repository, request))
+        result = .success(try await Self.loadContent(diffClient, repository, request))
       } catch {
         result = .failure(error)
       }
       if contents[blob] == nil { contentArrived(blob, result, path: request.file.path) }
     }
+  }
+
+  /// Calls the clients off the main actor. With approachable concurrency, a client's async closure runs on
+  /// its caller's actor, and a client may do its work when called, as the preview highlighter does.
+  @concurrent
+  nonisolated private static func loadContent(
+    _ client: DiffClient, _ repository: Repository, _ request: ContentRequest
+  ) async throws -> FileContent {
+    try await client.content(repository, request)
+  }
+
+  @concurrent
+  nonisolated private static func startHighlighting(
+    _ highlighter: HighlightClient, _ batch: [HighlightRequest]
+  ) async -> AsyncStream<HighlightResult> {
+    highlighter.highlight(batch)
   }
 
   /// Waits until nothing is loading or highlighting. For tests and measurements.

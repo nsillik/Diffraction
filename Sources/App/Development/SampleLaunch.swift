@@ -1,4 +1,6 @@
+import AppKit
 import Dependencies
+import DiffViewer
 import Foundation
 import Git
 import Highlighting
@@ -40,6 +42,32 @@ nonisolated enum SampleLaunch: Equatable, Sendable {
       }
       self = .synthetic(lines: lines)
     }
+  }
+
+  /// Where `-DiffractionBenchmark <path>` asks for measurements to be written. With a sample launch, the
+  /// app measures the diff view on the sample (see ``DiffViewBenchmark``), writes JSON, and quits.
+  static let benchmarkOutput: String? = {
+    let arguments = ProcessInfo.processInfo.arguments
+    guard let index = arguments.firstIndex(of: "-DiffractionBenchmark"), arguments.indices.contains(index + 1) else {
+      return nil
+    }
+    return arguments[index + 1]
+  }()
+
+  @MainActor
+  static func runBenchmark(writingTo path: String) async {
+    @Dependency(\.diff) var diff
+    @Dependency(\.git) var git
+    do {
+      let repository = try await git.locateRepository("/Benchmark")
+      let document = try await diff.document(repository, .workingTree)
+      let results = await DiffViewBenchmark.run(document: document, repository: repository)
+      let data = try JSONSerialization.data(withJSONObject: results, options: [.prettyPrinted, .sortedKeys])
+      try data.write(to: URL(fileURLWithPath: path))
+    } catch {
+      FileHandle.standardError.write(Data("Benchmark failed: \(error)\n".utf8))
+    }
+    NSApp.terminate(nil)
   }
 
   /// The folder name the sample window is titled with.

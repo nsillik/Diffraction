@@ -57,6 +57,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     logger.info("Finished launching; default launch: \(isDefaultLaunch)")
     @Dependency(\.context) var context
     guard context != .test else { return }
+    if let output = SampleLaunch.benchmarkOutput, SampleLaunch.current != nil {
+      Task { await SampleLaunch.runBenchmark(writingTo: output) }
+      return
+    }
     if isDefaultLaunch {
       offerToOpenRepositoryIfIdle()
     } else {
