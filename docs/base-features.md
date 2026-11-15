@@ -11,6 +11,10 @@ Fetching a PR and storing review snapshots do write git objects, and snapshots a
 - Working tree against HEAD, and staged changes.
 - Untracked files that are not git-ignored appear in the working-tree comparison as added files, marked "untracked" in the sidebar.
 - Untracked files are left out of the staged comparison.
+- A wholly untracked directory over 1,000 files or 20 MB is collapsed into one sidebar row, with its file count and size and a "Show files" option.
+- Untracked directories that also hold tracked files, and single new files, are never collapsed.
+- An untracked or changed file over 10 MB is shown as a row with its size, without its content.
+- Nothing is dropped silently: collapsed directories stay visible, and the send sheet lists them.
 - A single commit.
 - Any two refs, including a branch against its merge-base.
 - A PR by number or URL, resolved and fetched through `gh`.

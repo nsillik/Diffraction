@@ -231,6 +231,10 @@ The parser and model must handle these cases:
 - Working-tree comparisons therefore use `diff-index`, which never writes the index.
 - `diff-index` reports a stat-dirty file as modified with a null object id. Such files are hashed with `hash-object`, which writes nothing, and dropped if unchanged.
 - Plumbing ignores `diff.renames`, so the module reads it and passes `-M`, `-C`, or `--no-renames`.
+- Every command that writes an index passes `-c core.hooksPath=/dev/null`, so a `post-index-change` hook never runs.
+- Working-tree comparisons replace the Git LFS process filter with a pointer-only filter. With the real filter, `diff-index -p` and `hash-object --path` write files into the repo's `.git/lfs`.
+- Every git call sets `GIT_NO_LAZY_FETCH=1`. Content missing from a partial clone is shown as not available locally, and is never fetched.
+- Reading a split index updates the timestamp of its shared index file. This is accepted, because git offers no way to avoid it.
 - Inherited variables that redirect git, such as `GIT_DIR` and `GIT_CONFIG_PARAMETERS`, are removed from its environment.
 - "Respects the user's config" means credentials, `diff.algorithm`, rename settings, and `.gitattributes`. It does not extend to output format.
 - File events are debounced.
@@ -396,3 +400,4 @@ The CLI proves to the app that the user ran it, so a repo opened from the termin
 - **Bundle identifier**: `dev.diffraction.Diffraction` is a placeholder; choose the real one before Developer ID signing.
 - **macOS 26 testing**: development and the spike ran on macOS 27; set up a macOS 26 machine or VM.
 - **Updates**: an update mechanism is needed before distributing to other people.
+- **fsmonitor daemon**: honouring the built-in daemon creates a cookie file in `.git` per query; decide whether the viewer disables it.

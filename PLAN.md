@@ -44,7 +44,7 @@ These open questions must be settled before the milestone they block.
 |---|---|
 | Milestone 1 | Nothing open. |
 | Milestone 2 | Nothing open. |
-| Milestone 3 | Snapshot consistency. |
+| Milestone 3 | Nothing open. |
 
 ## Open questions
 
@@ -60,5 +60,6 @@ Each doc lists its own open questions.
 | Row identity | Live refresh and comment re-anchoring share one line-mapping mechanism, and a full refresh takes 43 ms at 7,200 lines (see [tech stack](docs/tech-stack.md)). |
 | Tree-sitter | Highlighting uses our own thin wrapper over the C API, with 27 vendored grammars (see [tech stack](docs/tech-stack.md)). |
 | MCP library | The MCP server is hand-rolled, not built on the official Swift SDK, and exposes four tools (see [agentic features](docs/agentic-features.md)). |
+| Snapshots | A round records the diff the user last saw, in one object directory per review, and the repo is only ever read (see [agentic features](docs/agentic-features.md)). |
 
 Spike reports and prototypes are in `nsillik-tmp/spikes/`, which is not tracked by git.

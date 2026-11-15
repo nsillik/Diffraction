@@ -73,17 +73,42 @@ GitHub's stricter rule, where any changed line outdates a comment, would have ou
 
 ## Changes since my review
 
-- Closing a round snapshots the code, including uncommitted and untracked work.
+- Closing a round records the diff the user last saw: the pinned base plus the new-side files on screen.
+- The round does not re-read the disk at send, so it cannot capture a half-written file.
 - "Changes since my review" is the diff from the previous round's snapshot to the current code.
+- An edit made after the user's last refresh, but before send, appears under "changes since".
 
 ### Snapshots
 
-- Snapshots live in an app-owned git object store, one per repo, next to the database.
-- The store borrows the repo's existing objects, so a snapshot holds only what is new.
+A spike on 2026-11-15 proved the storage design and settled these rules (see `nsillik-tmp/spikes/snapshots/FINDINGS.md`).
+
+- Each review has its own git object directory, next to the database, under a folder for its repo.
+- A review's directory holds every object its snapshots and comments need, except objects of the pinned base tree.
+- The app writes snapshot objects itself, in-process, from content the diff view already holds.
+- The repo's objects are only ever read, and are passed to git per command. No alternates file is written.
+- No git process that writes Diffraction's objects can see the repo's objects. Otherwise git updates timestamps on the repo's own object files.
 - Nothing is written into the repo, and nothing appears in `git log` or a push.
-- The file content recorded for each comment uses the same store.
-- A snapshot is deleted with its review.
-- If the repo's borrowed objects disappear, for example after a re-clone, a review keeps its comments but loses "changes since".
+- The file content recorded for each comment is written into the same directory, for both sides.
+- Deleting a review deletes its directory. Git's garbage collection never runs on it.
+- Binary files are read from disk at send and kept only if they still match what was displayed. Otherwise the round records "content not kept".
+
+Sending costs 40 to 72 ms for 20 changed files in the spike's prototype, whatever the size of the repo.
+Snapshotting the disk instead took up to 5.6 seconds on a very large repo, and failed 113 of 379 times while an agent was writing.
+Disk snapshots remain the fallback where no on-screen diff exists, such as a send from the CLI.
+
+### Consistency
+
+- Send never waits and never retries.
+- If the agent's session is busy at send, the round says: "The agent was still working when you sent this. Its later edits appear under Changes since."
+- If files changed after the on-screen diff was computed, "changes since" says how many changed after the user last looked.
+- The agent's busy status is used only for these labels, never to block or delay a send.
+
+### When the repo changes underneath
+
+- Only the loss of the pinned base's objects breaks a review. Repo garbage collection, repacking, amending, and re-cloning with the base present all left snapshots intact.
+- If the base disappears, the review keeps its comments, and both its diff and "changes since" are unavailable until it is re-pinned.
+- Every such failure in the spike was a loud git error that named the missing object, never a silently wrong diff.
+- A review whose repo has moved is detected, and relinking it is not yet designed.
 
 ## Agent interface
 
@@ -197,7 +222,9 @@ A plugin monitor is a possible backup path if the inbox format changes, but it i
 - **Session matching**: decide how to pre-select "the session that wrote the code" when several sessions share a worktree, and which session receives a review of a PR that has no local worktree.
 - **Version range**: decide how the tested range of Claude Code versions widens as Claude Code releases.
 - **Bypass-permissions sessions**: confirm the documented hold-for-approval behaviour by running it.
-- **Snapshot consistency**: decide what happens when a snapshot is taken while the agent is mid-edit, and how large untracked directories are handled.
+- **Relinking**: decide how a review finds its repo after the repo directory moves, for example by root commit and remote URL.
+- **Snapshot writer in Swift**: the spike's writer was a Python prototype; measure the Swift version, and test a binary file that changes between display and send.
+- **Commit-headed reviews**: for a branch or PR review the snapshot is the head commit's tree; copying its objects into the review's directory is proposed but not run.
 - **Sandboxed CLI**: check whether a sandboxed shell command can post the cross-process change notification.
 - **Re-anchoring labels**: the real-history test set was labelled by model agents; tune further only against a fresh, human-checked set.
 - **Hidden anchors**: a comment anchored inside a collapsed region should force that context open; this is not built.
