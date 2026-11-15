@@ -54,7 +54,10 @@ The diff updates automatically when the code changes, with no refresh banner.
 - A file's "viewed" checkmark resets when the file changes after it was ticked.
 - Each checkmark stores the file's content hash in the database, so the app can detect the change.
 - The sidebar marks files that have just updated with a dot in the accent colour, for eight seconds after each update.
-- If live updates stop for good, such as when the repository moves, the sidebar's footer says so.
+- If live updates stop, such as when the repository moves, the sidebar's footer says so and offers Try Again. They also resume on their own once the repository is back.
+- If several refreshes in a row fail, such as during a rebase, the footer says so until one succeeds.
+- While an edited file's new text loads, its unchanged lines keep showing, so the file never flashes empty.
+- Refreshes wait while a mouse selection is being dragged.
 
 ## Toolbar
 

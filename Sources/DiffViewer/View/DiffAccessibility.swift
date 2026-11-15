@@ -112,7 +112,9 @@ final class DiffAccessibility {
         case .removed: ", removed"
         }
       let text: String
-      if let line = model.lineText(row, side: side) {
+      // What the screen shows, including the previous version's line while the new text loads.
+      if let source = view.drawnLine(row: row, side: side) {
+        let line = source.content.line(source.line)
         text = line.isEmpty ? "blank" : line
       } else if model.text(file: row.fileIndex, side: side).failed {
         text = "text could not be loaded"
