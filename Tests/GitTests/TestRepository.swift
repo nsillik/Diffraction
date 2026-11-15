@@ -48,11 +48,28 @@ final class TestRepository: Sendable {
     self.root = root
     self.path = repo.path
     self.git = TestRepository.isolatedGit(home: root)
+    self.ownsRoot = true
     try await run("init", "-q", "-b", "main")
   }
 
+  private let ownsRoot: Bool
+
+  private init(root: URL, path: String, git: Git) {
+    self.root = root
+    self.path = path
+    self.git = git
+    self.ownsRoot = false
+  }
+
+  /// A linked worktree of `main`, on a new branch, sharing its temporary folder.
+  static func worktree(of main: TestRepository, named name: String = "linked") async throws -> TestRepository {
+    let path = main.root.appendingPathComponent(name).path
+    try await main.run("worktree", "add", "-q", "-b", name, path)
+    return TestRepository(root: main.root, path: path, git: main.git)
+  }
+
   deinit {
-    try? FileManager.default.removeItem(at: root)
+    if ownsRoot { try? FileManager.default.removeItem(at: root) }
   }
 
   @discardableResult
@@ -94,12 +111,14 @@ final class TestRepository: Sendable {
   /// Loads a document, checking that `.git` is untouched.
   func load(
     _ comparison: Comparison = .workingTree,
+    following previous: DiffDocument? = nil,
     cache: ContentCache = ContentCache(),
+    allowing allowed: (String) -> Bool = { _ in false },
     sourceLocation: SourceLocation = #_sourceLocation
   ) async throws -> DiffDocument {
-    let repository = try await locate()
-    return try await expectGitDirectoryUnchanged(sourceLocation: sourceLocation) {
-      try await git.loadDocument(comparison, in: repository, cache: cache)
+    try await expectRepositoryUnchanged(allowing: allowed, sourceLocation: sourceLocation) {
+      let repository = try await locate()
+      return try await git.loadDocument(comparison, in: repository, following: previous, cache: cache)
     }
   }
 
@@ -109,8 +128,8 @@ final class TestRepository: Sendable {
     of document: DiffDocument,
     sourceLocation: SourceLocation = #_sourceLocation
   ) async throws -> [ObjectID: FileContent] {
-    let repository = try await locate()
-    return try await expectGitDirectoryUnchanged(sourceLocation: sourceLocation) {
+    try await expectRepositoryUnchanged(sourceLocation: sourceLocation) {
+      let repository = try await locate()
       var contents: [ObjectID: FileContent] = [:]
       for file in document.files {
         guard case .text = file.content else { continue }
@@ -129,9 +148,10 @@ final class TestRepository: Sendable {
   /// Loads a document and all its content, and checks the model's invariants.
   func loadChecked(
     _ comparison: Comparison = .workingTree,
+    allowing allowed: (String) -> Bool = { _ in false },
     sourceLocation: SourceLocation = #_sourceLocation
   ) async throws -> (DiffDocument, [ObjectID: FileContent]) {
-    let document = try await load(comparison, sourceLocation: sourceLocation)
+    let document = try await load(comparison, allowing: allowed, sourceLocation: sourceLocation)
     let contents = try await loadContents(of: document, sourceLocation: sourceLocation)
     #expect(document.consistencyProblems(contents: contents) == [], sourceLocation: sourceLocation)
     return (document, contents)

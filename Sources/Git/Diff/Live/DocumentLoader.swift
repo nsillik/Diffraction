@@ -30,9 +30,11 @@ extension Git {
   public func resolve(_ comparison: Comparison, in repository: Repository) async throws(GitError) -> ResolvedComparison {
     switch comparison {
     case .workingTree, .staged:
+      // HEAD is resolved on every load, because `repository` is a snapshot and HEAD moves.
+      let head = try await run(["rev-parse", "--verify", "-q", "HEAD^{commit}"], in: repository)
       let base: ResolvedComparison.Base
-      if let commit = repository.head.commit {
-        base = .commit(ObjectID(commit))
+      if head.status == 0, let id = Git.objectID(head.standardOutput) {
+        base = .commit(id)
       } else {
         base = .emptyTree(try await emptyTree(in: repository))
       }
@@ -52,11 +54,11 @@ extension Git {
           throw Git.typed(error)
         }
         let mergeBase = try await run(["merge-base", leftCommit.rawValue, rightCommit.rawValue], in: repository)
-        guard mergeBase.status == 0, let id = Git.lines(mergeBase.standardOutput).first else {
+        guard mergeBase.status == 0, let id = Git.objectID(mergeBase.standardOutput) else {
           throw .unknownRevision(revision)
         }
         return ResolvedComparison(
-          comparison: comparison, base: .mergeBase(ObjectID(id), of: left, right), head: .commit(rightCommit))
+          comparison: comparison, base: .mergeBase(id, of: left, right), head: .commit(rightCommit))
       }
       if let dots = revision.range(of: "..") {
         let left = String(revision[..<dots.lowerBound]).nonEmpty ?? "HEAD"
@@ -76,8 +78,8 @@ extension Git {
       let parent = try await run(
         ["rev-parse", "--verify", "-q", "--end-of-options", head.rawValue + "^1"], in: repository)
       let base: ResolvedComparison.Base
-      if parent.status == 0, let id = Git.lines(parent.standardOutput).first {
-        base = .commit(ObjectID(id))
+      if parent.status == 0, let id = Git.objectID(parent.standardOutput) {
+        base = .commit(id)
       } else {
         base = .emptyTree(try await emptyTree(in: repository))
       }
@@ -92,8 +94,13 @@ extension Git {
     guard Git.isSafeRevision(revision) else { throw .unknownRevision(revision) }
     let result = try await run(
       ["rev-parse", "--verify", "-q", "--end-of-options", revision + "^{commit}"], in: repository)
-    guard result.status == 0, let id = Git.lines(result.standardOutput).first else { throw .unknownRevision(revision) }
-    return ObjectID(id)
+    guard result.status == 0, let id = Git.objectID(result.standardOutput) else { throw .unknownRevision(revision) }
+    return id
+  }
+
+  /// The first line of output as an object id, if it is one.
+  static func objectID(_ output: Data) -> ObjectID? {
+    Git.lines(output).first.flatMap(ObjectID.init(validating:))
   }
 
   static func isSafeRevision(_ revision: String) -> Bool {
@@ -104,14 +111,63 @@ extension Git {
   /// The empty tree in the repository's hash format. `hash-object` without `-w` writes nothing.
   func emptyTree(in repository: Repository) async throws(GitError) -> ObjectID {
     let arguments = ["hash-object", "-t", "tree", "/dev/null"]
-    guard let id = Git.lines(try await output(arguments, in: repository)).first else {
+    guard let id = Git.objectID(try await output(arguments, in: repository)) else {
       throw .unexpectedOutput(arguments: arguments)
     }
-    return ObjectID(id)
+    return id
   }
 
-  func run(_ arguments: [String], in repository: Repository) async throws(GitError) -> SubprocessOutput {
-    try await run(arguments, in: repository.topLevel, disablesFSMonitor: repository.disablesFSMonitor)
+  /// Runs git in a repository's top level without the fsmonitor daemon, like ``output(_:in:)-(_,Repository)``.
+  func run(
+    _ arguments: [String],
+    in repository: Repository,
+    stopWhen: (@Sendable (_ newOutput: Data) -> Bool)? = nil
+  ) async throws(GitError) -> SubprocessOutput {
+    try await run(arguments, in: repository.topLevel, disablesFSMonitor: true, stopWhen: stopWhen)
+  }
+
+  /// How working-tree commands treat Git LFS.
+  enum LFSHandling: Equatable {
+    /// No LFS filter is configured, so nothing is overridden.
+    case notConfigured
+    /// The configured filter is replaced with the pointer-only filter.
+    case pointerFilter
+    /// No pointer filter is available. LFS files are left out and shown as unavailable.
+    case unavailable
+  }
+
+  func lfsHandling(in repository: Repository) async -> LFSHandling {
+    let configured = try? await run(["config", "--get-regexp", "^filter\\.lfs\\.(process|clean)$"], in: repository)
+    guard configured?.status == 0 else { return .notConfigured }
+    return lfsPointerFilter == nil ? .unavailable : .pointerFilter
+  }
+
+  /// `-c` arguments for commands that read working-tree files, which run `.gitattributes` filters.
+  ///
+  /// The LFS filter is replaced with the pointer-only filter. Without one, it is replaced with a filter that
+  /// fails, so a file the loader did not leave out makes git fail rather than write into `.git/lfs`.
+  func workingTreeConfiguration(_ lfs: LFSHandling) -> [String] {
+    switch lfs {
+    case .notConfigured: []
+    case .pointerFilter: LFSPointerFilter.gitConfiguration(executable: lfsPointerFilter ?? "")
+    case .unavailable: ["-c", "filter.lfs.process=false", "-c", "filter.lfs.required=true"]
+    }
+  }
+
+  /// The paths whose `filter` attribute is `lfs`.
+  func lfsFiltered(_ paths: [String], in repository: Repository) async -> Set<String> {
+    var result = Set<String>()
+    for start in stride(from: 0, to: paths.count, by: 200) {
+      let chunk = Array(paths[start..<min(start + 200, paths.count)])
+      guard let output = try? await run(["check-attr", "-z", "filter", "--"] + chunk, in: repository), output.status == 0
+      else { continue }
+      // Triples of path, attribute, value.
+      let fields = Git.nullSeparated(output.standardOutput)
+      for index in stride(from: 0, to: fields.count - 2, by: 3) where fields[index + 2] == "lfs" {
+        result.insert(fields[index])
+      }
+    }
+    return result
   }
 }
 
@@ -119,23 +175,22 @@ extension Git {
 
 extension Git {
   /// Builds the document for a comparison. Runs only read-only git commands.
+  ///
+  /// A window passes the document it showed before as `following`, so the new one continues its
+  /// generation and row ids (see docs/diff-model.md, "Identity").
   public func loadDocument(
     _ comparison: Comparison,
     in repository: Repository,
-    generation: Int = 0,
-    firstRowID: RowID = RowID(0),
+    following previous: DiffDocument? = nil,
     cache: ContentCache = ContentCache()
   ) async throws(GitError) -> DiffDocument {
-    try await loadDocumentWithTimings(
-      comparison, in: repository, generation: generation, firstRowID: firstRowID, cache: cache
-    ).document
+    try await loadDocumentWithTimings(comparison, in: repository, following: previous, cache: cache).document
   }
 
   public func loadDocumentWithTimings(
     _ comparison: Comparison,
     in repository: Repository,
-    generation: Int = 0,
-    firstRowID: RowID = RowID(0),
+    following previous: DiffDocument? = nil,
     cache: ContentCache = ContentCache()
   ) async throws(GitError) -> (document: DiffDocument, timings: DocumentLoadTimings) {
     let clock = ContinuousClock()
@@ -143,15 +198,16 @@ extension Git {
     var timings = DocumentLoadTimings()
 
     let resolved = try await resolve(comparison, in: repository)
+    let isWorkingTree = resolved.head == .workingTree
+    let lfs: LFSHandling = isWorkingTree ? await lfsHandling(in: repository) : .notConfigured
     timings.resolve = start.duration(to: clock.now)
 
     // Plumbing only: porcelain `git diff` can rewrite the index (see docs/tech-stack.md, "Running git").
-    var configuration: [String] = []
+    let configuration = workingTreeConfiguration(lfs)
     var command: [String]
     var trees = [resolved.base.id.rawValue]
     switch resolved.head {
     case .workingTree:
-      configuration = workingTreeConfiguration
       command = ["diff-index"]
     case .index:
       command = ["diff-index", "--cached"]
@@ -161,50 +217,111 @@ extension Git {
     }
     var options = repository.renameDetection.flags + Git.diffFlags
     if let algorithm = repository.diffAlgorithm { options.append("--diff-algorithm=\(algorithm)") }
-    let patchArguments = configuration + command + ["-p"] + options + trees + ["--"]
     let rawArguments = configuration + command + ["--raw", "-z", "--no-abbrev"] + options + trees + ["--"]
 
+    // The raw listing first: it names unmerged paths safely, and gives the sizes to check before diffing.
     let gitStart = clock.now
-    async let patchOutput = output(patchArguments, in: repository)
-    async let untrackedOutput = resolved.head == .workingTree ? untrackedPaths(in: repository) : UntrackedPaths()
-    let patchData: Data
+    async let rawOutput = output(rawArguments, in: repository)
+    async let untrackedOutput = isWorkingTree ? untrackedPaths(in: repository) : UntrackedPaths()
+    let rawData: Data
     let untracked: UntrackedPaths
     do {
-      (patchData, untracked) = try await (patchOutput, untrackedOutput)
+      (rawData, untracked) = try await (rawOutput, untrackedOutput)
     } catch {
       throw Git.typed(error)
     }
-    timings.git = gitStart.duration(to: clock.now)
-    timings.patchBytes = patchData.count
-
-    let parseStart = clock.now
-    let patches = PatchParser.mergeTypeChanges(try PatchParser.parse(Array(patchData)))
-    timings.parse = parseStart.duration(to: clock.now)
-
-    // git prints no index line for a pure rename or a mode change. Only then is the raw listing needed,
-    // for those files' blob ids.
-    var raw: [String: RawEntry] = [:]
-    if patches.contains(where: { $0.oldPath != nil && $0.oldBlob == nil && !$0.isBinary }) {
-      let rawStart = clock.now
-      let rawData = try await output(rawArguments, in: repository)
-      raw = Dictionary(
-        try Git.parseRaw(rawData, arguments: rawArguments).map { ($0.file.path, $0) },
-        uniquingKeysWith: { first, _ in first })
-      timings.git += rawStart.duration(to: clock.now)
+    let rawEntries = try Git.parseRaw(rawData, arguments: rawArguments)
+    for entry in rawEntries {
+      guard ObjectID(validating: entry.sourceID) != nil, ObjectID(validating: entry.destinationID) != nil else {
+        throw .unexpectedOutput(arguments: rawArguments)
+      }
     }
+    let raw = Dictionary(rawEntries.map { ($0.file.path, $0) }, uniquingKeysWith: { first, _ in first })
 
-    let contentsStart = clock.now
-    let catFile = try CatFile(git: self, directory: repository.topLevel, disablesFSMonitor: repository.disablesFSMonitor)
+    let catFile = try CatFile(git: self, directory: repository.topLevel, disablesFSMonitor: true)
     var entries: [PendingFile] = []
-    entries.reserveCapacity(patches.count + untracked.files.count + untracked.directories.count)
+    var patches: [FilePatch] = []
     do {
+      var notices: [PendingFile] = []
+      var excluded: [String] = []
+      let changed = rawEntries.filter { $0.file.status != .unmerged }
+      for entry in rawEntries where entry.file.status == .unmerged {
+        notices.append(rawFile(entry, content: .unmerged))
+      }
+
+      // Sizes, so too-large files never reach `-p`.
+      let sizes = try await catFile.sizes(
+        of: Array(Set(changed.flatMap { [$0.sourceID, $0.destinationID] }.compactMap(ObjectID.init(validating:)).filter { !$0.isNull })))
+      var tooLarge: [(entry: RawEntry, size: Int)] = []
+      for entry in changed {
+        guard !(FileMode(octal: entry.sourceMode)?.isSubmodule ?? false),
+          !(FileMode(octal: entry.destinationMode)?.isSubmodule ?? false)
+        else { continue }
+        let oldSize = ObjectID(validating: entry.sourceID).flatMap { sizes[$0] ?? nil } ?? 0
+        var newSize = ObjectID(validating: entry.destinationID).flatMap { $0.isNull ? nil : sizes[$0] ?? nil } ?? 0
+        if isWorkingTree, entry.destinationIsWorkingTree, entry.destinationMode != "000000" {
+          newSize = Git.fileSize(repository.topLevel + "/" + entry.file.path) ?? 0
+        }
+        if max(oldSize, newSize) > DiffLimits.fileBytes { tooLarge.append((entry, max(oldSize, newSize))) }
+      }
+      if !tooLarge.isEmpty {
+        // An LFS file is diffed as its small pointer, whatever its size on disk.
+        let lfsPaths = lfs == .notConfigured ? [] : await lfsFiltered(tooLarge.map(\.entry.file.path), in: repository)
+        tooLarge.removeAll { lfsPaths.contains($0.entry.file.path) }
+        let unchanged = await statDirtyButUnchanged(
+          tooLarge.map(\.entry).filter { $0.destinationIsWorkingTree }, in: repository, lfs: lfs)
+        for (entry, size) in tooLarge where !unchanged.contains(entry.file.path) {
+          notices.append(rawFile(entry, content: .tooLarge(byteCount: size)))
+          excluded += Git.paths(of: entry)
+        }
+      }
+      if lfs == .unavailable {
+        // Without the pointer filter, LFS files cannot be read without writing to `.git/lfs`.
+        let lfsPaths = await lfsFiltered(changed.map(\.file.path), in: repository)
+        for entry in changed where lfsPaths.contains(entry.file.path) && !excluded.contains(entry.file.path) {
+          notices.append(rawFile(entry, content: .unavailable))
+          excluded += Git.paths(of: entry)
+        }
+      }
+
+      // `--diff-filter=u` leaves out git's unquoted "* Unmerged path" lines; those files are notices above.
+      func patchArguments(excluding paths: [String]) -> [String] {
+        configuration + command + ["-p", "--diff-filter=u"] + options + trees + ["--"]
+          + paths.map { ":(top,literal,exclude)\($0)" }
+      }
+      var patchData: Data
+      do {
+        patchData = try await output(patchArguments(excluding: excluded), in: repository)
+      } catch {
+        // A failing LFS filter fails the whole command. Leave LFS files out and show them as notices.
+        guard lfs == .pointerFilter else { throw error }
+        let lfsPaths = await lfsFiltered(changed.map(\.file.path), in: repository)
+        guard !lfsPaths.isEmpty else { throw error }
+        for entry in changed where lfsPaths.contains(entry.file.path) && !excluded.contains(entry.file.path) {
+          notices.append(rawFile(entry, content: .unavailable))
+          excluded += Git.paths(of: entry)
+        }
+        patchData = try await output(patchArguments(excluding: excluded), in: repository)
+      }
+      timings.git = gitStart.duration(to: clock.now)
+      timings.patchBytes = patchData.count
+
+      let parseStart = clock.now
+      patches = PatchParser.mergeTypeChanges(try PatchParser.parse(patchData))
+      patchData = Data()
+      timings.parse = parseStart.duration(to: clock.now)
+
+      let contentsStart = clock.now
       let files = patches.map { pendingFile($0, raw: raw[$0.path]) }
-      entries += try await measureAndCount(files, catFile: catFile, cache: cache)
+      entries = try await measureAndCount(files, sizes: sizes, catFile: catFile, cache: cache) + notices
+      timings.contents = contentsStart.duration(to: clock.now)
     } catch {
       await catFile.close()
       throw Git.typed(error)
     }
     await catFile.close()
+
+    let untrackedStart = clock.now
     for directory in untracked.directories {
       entries.append(
         PendingFile(
@@ -212,14 +329,14 @@ extension Git {
           new: FileSide(path: directory.path, mode: .directory, blob: nil),
           content: .untrackedDirectory(fileCount: directory.fileCount, byteCount: directory.byteCount)))
     }
-    for path in untracked.files {
-      entries.append(untrackedFile(path, in: repository, like: resolved.base.id, cache: cache))
-    }
-    timings.contents = contentsStart.duration(to: clock.now)
+    entries += await untrackedFiles(untracked.files, in: repository, like: resolved.base.id, cache: cache)
+    timings.contents += untrackedStart.duration(to: clock.now)
 
     let buildStart = clock.now
     entries.sort { PathOrder.areInIncreasingOrder($0.path, $1.path) }
-    var builder = DiffDocumentBuilder(comparison: resolved, generation: generation, firstRowID: firstRowID)
+    var builder = DiffDocumentBuilder(
+      comparison: resolved, generation: previous.map { $0.generation + 1 } ?? 0,
+      firstRowID: previous?.nextRowID ?? RowID(0))
     builder.reserveCapacity(lines: patches.reduce(0) { $0 + $1.hunks.reduce(0) { $0 + $1.lines.count } }, files: entries.count)
     for entry in entries {
       if let hunks = entry.hunks {
@@ -245,7 +362,40 @@ extension Git {
     var patch: PatchText? = nil
   }
 
-  /// A file's sides and kind from its patch. Text files still need ``measureAndCount(_:catFile:cache:)``.
+  /// A file shown as a notice, described from its raw entry alone.
+  private func rawFile(_ entry: RawEntry, content: DiffFile.Content) -> PendingFile {
+    let oldPath: String =
+      switch entry.file.status {
+      case let .renamed(from, _), let .copied(from, _): from
+      default: entry.file.path
+      }
+    let old = entry.sourceMode == "000000"
+      ? nil
+      : FileSide(
+        path: oldPath, mode: FileMode(octal: entry.sourceMode) ?? .regular,
+        blob: ObjectID(validating: entry.sourceID).flatMap { $0.isNull ? nil : $0 })
+    let new = entry.destinationMode == "000000"
+      ? nil
+      : FileSide(
+        path: entry.file.path, mode: FileMode(octal: entry.destinationMode) ?? .regular,
+        blob: ObjectID(validating: entry.destinationID).flatMap { $0.isNull ? nil : $0 })
+    return PendingFile(path: entry.file.path, status: entry.file.status, old: old, new: new, content: content)
+  }
+
+  /// Both paths of a raw entry: excluding only one side of a rename would turn the other into a deletion.
+  static func paths(of entry: RawEntry) -> [String] {
+    switch entry.file.status {
+    case let .renamed(from, _), let .copied(from, _): [from, entry.file.path]
+    default: [entry.file.path]
+    }
+  }
+
+  static func fileSize(_ path: String) -> Int? {
+    var info = stat()
+    return lstat(path, &info) == 0 ? Int(info.st_size) : nil
+  }
+
+  /// A file's sides and kind from its patch. Text files still need ``measureAndCount(_:sizes:catFile:cache:)``.
   private func pendingFile(_ patch: FilePatch, raw: RawEntry?) -> (file: PendingFile, patch: FilePatch) {
     let status: ChangedFile.Status =
       if patch.typeChanged {
@@ -261,8 +411,8 @@ extension Git {
       }
 
     // A pure rename or mode change has no index line, so its ids come from the raw listing.
-    let rawOld = raw.flatMap { $0.sourceID.allSatisfy { $0 == "0" } ? nil : ObjectID($0.sourceID) }
-    let rawNew = raw.flatMap { $0.destinationID.allSatisfy { $0 == "0" } ? nil : ObjectID($0.destinationID) }
+    let rawOld = raw.flatMap { ObjectID(validating: $0.sourceID) }.flatMap { $0.isNull ? nil : $0 }
+    let rawNew = raw.flatMap { ObjectID(validating: $0.destinationID) }.flatMap { $0.isNull ? nil : $0 }
     let oldBlob = patch.oldPath == nil ? nil : patch.oldBlob ?? rawOld
     var newBlob = patch.newPath == nil ? nil : patch.newBlob ?? rawNew
     if newBlob == nil, patch.newPath != nil, patch.hunks.isEmpty, !patch.isBinary { newBlob = oldBlob }
@@ -283,54 +433,63 @@ extension Git {
     return (file, patch)
   }
 
-  /// Checks text files against the size limit and counts their lines, reading base blobs in two
-  /// pipelined batches: sizes, then the content of kept old sides, which goes into the cache.
+  /// Base blobs are read in batches of at most this many bytes, so a load never holds them all at once.
+  static let baseReadBatchBytes = 32 << 20
+
+  /// Counts text files' lines. Kept old sides are read in byte-bounded batches, counted, and offered to the
+  /// cache, which keeps what fits.
   private func measureAndCount(
     _ files: [(file: PendingFile, patch: FilePatch)],
+    sizes known: [ObjectID: Int?],
     catFile: CatFile,
     cache: ContentCache
   ) async throws(GitError) -> [PendingFile] {
-    func needsBase(_ entry: (file: PendingFile, patch: FilePatch)) -> ObjectID? {
-      guard entry.file.hunks != nil, entry.patch.oldPath != nil else { return nil }
-      return entry.file.old?.blob
-    }
-    let sizes = try await catFile.sizes(of: Array(Set(files.compactMap(needsBase))))
-
     var result: [PendingFile] = []
     result.reserveCapacity(files.count)
-    var toRead: Set<ObjectID> = []
+    var toRead: [ObjectID: Int] = [:]
     var lineCounts: [ObjectID: Int] = [:]
+    var missing = Set(files.compactMap { $0.patch.oldPath == nil || $0.file.hunks == nil ? nil : $0.file.old?.blob })
+    missing.subtract(known.keys)
+    var sizes = known
+    if !missing.isEmpty { sizes.merge(try await catFile.sizes(of: Array(missing))) { first, _ in first } }
+
     for (var file, patch) in files {
       defer { result.append(file) }
       guard file.hunks != nil else { continue }
-      var oldSize = 0
-      if let blob = needsBase((file, patch)) {
-        guard let size = sizes[blob] ?? nil else {
-          file.hunks = nil
-          file.content = .unavailable
-          continue
-        }
-        oldSize = size
-      }
-      let (added, removed) = Git.hunkByteCounts(patch.hunkBytes)
-      let newSize = patch.typeChanged ? added : max(0, oldSize + added - removed)
-      if max(oldSize, newSize) > DiffLimits.fileBytes {
+      if patch.oldPath != nil, let blob = file.old?.blob, (sizes[blob] ?? nil) == nil {
         file.hunks = nil
-        file.content = .tooLarge(byteCount: max(oldSize, newSize))
+        file.content = .unavailable
         continue
       }
       if patch.oldPath != nil, patch.kind != .deleted, !patch.typeChanged, let blob = file.old?.blob {
-        if let cached = cache[blob] { lineCounts[blob] = cached.lineCount } else { toRead.insert(blob) }
+        if let cached = cache[blob] {
+          lineCounts[blob] = cached.lineCount
+        } else {
+          toRead[blob] = (sizes[blob] ?? nil) ?? 0
+        }
       }
     }
 
-    let read = try await catFile.contents(of: Array(toRead))
-    for (id, bytes) in read {
-      guard let bytes else { continue }
-      let content = FileContent(id: id, decoding: bytes)
-      cache.insert(content)
-      lineCounts[id] = content.lineCount
+    // Smallest first, in batches bounded by bytes.
+    var batch: [ObjectID] = []
+    var batchBytes = 0
+    func readBatch() async throws(GitError) {
+      guard !batch.isEmpty else { return }
+      for (id, bytes) in try await catFile.contents(of: batch) {
+        guard let bytes else { continue }
+        let content = FileContent(id: id, decoding: bytes)
+        lineCounts[id] = content.lineCount
+        cache.insert(content)
+      }
+      batch.removeAll()
+      batchBytes = 0
     }
+    for (id, size) in toRead.sorted(by: { $0.value < $1.value }) {
+      if batchBytes + size > Git.baseReadBatchBytes { try await readBatch() }
+      batch.append(id)
+      batchBytes += size
+    }
+    try await readBatch()
 
     for index in result.indices {
       guard result[index].hunks != nil else { continue }
@@ -361,23 +520,6 @@ extension Git {
     return result
   }
 
-  /// The bytes of added and removed lines, each with its newline.
-  static func hunkByteCounts(_ hunks: [UInt8]) -> (added: Int, removed: Int) {
-    var added = 0
-    var removed = 0
-    var lineStart = 0
-    while lineStart < hunks.count {
-      var lineEnd = lineStart
-      while lineEnd < hunks.count, hunks[lineEnd] != 0x0A { lineEnd += 1 }
-      switch hunks[lineStart] {
-      case UInt8(ascii: "+"): added += lineEnd - lineStart
-      case UInt8(ascii: "-"): removed += lineEnd - lineStart
-      default: break
-      }
-      lineStart = lineEnd + 1
-    }
-    return (added, removed)
-  }
 }
 
 // MARK: - Untracked files
@@ -396,48 +538,91 @@ extension Git {
 
   /// Untracked files that are not ignored, with large wholly untracked directories collapsed.
   ///
-  /// The first listing reports a wholly untracked directory as one entry ending in `/`. The second lists
-  /// the files inside those directories, which are then counted and measured.
+  /// The first listing reports a wholly untracked directory as one entry ending in `/`. Each such directory
+  /// is then listed on its own, and the listing stops as soon as it passes a limit, so a large
+  /// `node_modules` costs little. A collapsed directory's counts are therefore lower bounds.
   func untrackedPaths(in repository: Repository) async throws(GitError) -> UntrackedPaths {
     let listing = Git.nullSeparated(
       try await output(
         ["ls-files", "-z", "--others", "--exclude-standard", "--directory", "--no-empty-directory"], in: repository))
     var result = UntrackedPaths()
-    var directories: [String] = []
     for path in listing {
-      if path.hasSuffix("/") { directories.append(path) } else { result.files.append(path) }
-    }
-    guard !directories.isEmpty else { return result }
-
-    var inside: [String: [String]] = [:]
-    for start in stride(from: 0, to: directories.count, by: 500) {
-      let chunk = directories[start..<min(start + 500, directories.count)]
-      let files = Git.nullSeparated(
-        try await output(
-          ["ls-files", "-z", "--others", "--exclude-standard", "--"] + chunk.map { ":(top,literal)\($0)" },
-          in: repository))
-      for file in files {
-        if let directory = chunk.first(where: { file.hasPrefix($0) }) { inside[directory, default: []].append(file) }
+      guard path.hasSuffix("/") else {
+        result.files.append(path)
+        continue
       }
-    }
-    for directory in directories {
-      let files = inside[directory] ?? []
-      var bytes = 0
-      var info = stat()
-      for file in files where lstat(repository.topLevel + "/" + file, &info) == 0 { bytes += Int(info.st_size) }
-      if files.count > DiffLimits.untrackedDirectoryFiles || bytes > DiffLimits.untrackedDirectoryBytes || files.isEmpty {
+      let counter = DirectoryCounter(topLevel: repository.topLevel)
+      let output = try await run(
+        ["ls-files", "-z", "--others", "--exclude-standard", "--", ":(top,literal)\(path)"], in: repository,
+        stopWhen: { counter.consume($0) })
+      guard output.status == 0 else {
+        throw .commandFailed(arguments: ["ls-files"], status: output.status, message: output.standardErrorText)
+      }
+      if counter.isOverLimit || counter.files.isEmpty {
         // An empty listing is a nested repository, which git does not enter. It still appears.
         result.directories.append(
-          CollapsedDirectory(path: String(directory.dropLast()), fileCount: files.count, byteCount: bytes))
+          CollapsedDirectory(path: String(path.dropLast()), fileCount: counter.count, byteCount: counter.bytes))
       } else {
-        result.files += files
+        result.files += counter.files
       }
     }
     return result
   }
 
+  /// Counts and measures a streamed `ls-files -z` listing until it passes a directory limit. Used only on the
+  /// thread that reads the listing.
+  final class DirectoryCounter: @unchecked Sendable {
+    let topLevel: String
+    private(set) var files: [String] = []
+    private(set) var count = 0
+    private(set) var bytes = 0
+    private var partial: [UInt8] = []
+
+    init(topLevel: String) {
+      self.topLevel = topLevel
+    }
+
+    var isOverLimit: Bool {
+      count > DiffLimits.untrackedDirectoryFiles || bytes > DiffLimits.untrackedDirectoryBytes
+    }
+
+    /// Takes newly read output. Returns true to stop the listing.
+    func consume(_ data: Data) -> Bool {
+      for byte in data {
+        guard byte == 0 else {
+          partial.append(byte)
+          continue
+        }
+        let path = String(decoding: partial, as: UTF8.self)
+        partial.removeAll(keepingCapacity: true)
+        count += 1
+        bytes += Git.fileSize(topLevel + "/" + path) ?? 0
+        files.append(path)
+        if isOverLimit { return true }
+      }
+      return false
+    }
+  }
+
+  /// Reads untracked files on a worker thread, within the per-load byte budget.
+  func untrackedFiles(
+    _ paths: [String], in repository: Repository, like format: ObjectID, cache: ContentCache,
+    budget: Int = DiffLimits.untrackedBytesPerLoad
+  ) async -> [PendingFile] {
+    await withCheckedContinuation { continuation in
+      DispatchQueue.global(qos: .userInitiated).async {
+        var budget = budget
+        let files = paths.map { self.untrackedFile($0, in: repository, like: format, cache: cache, budget: &budget) }
+        continuation.resume(returning: files)
+      }
+    }
+  }
+
   /// Reads an untracked file, hashing it in process as `hash-object --no-filters` would, writing nothing.
-  func untrackedFile(_ path: String, in repository: Repository, like format: ObjectID, cache: ContentCache) -> PendingFile {
+  /// A file over the size limit, or past the load's remaining budget, is too large.
+  func untrackedFile(
+    _ path: String, in repository: Repository, like format: ObjectID, cache: ContentCache, budget: inout Int
+  ) -> PendingFile {
     var file = PendingFile(path: path, status: .untracked, old: nil, new: nil)
     let fullPath = repository.topLevel + "/" + path
     var info = stat()
@@ -449,14 +634,21 @@ extension Git {
     let isLink = (info.st_mode & S_IFMT) == S_IFLNK
     let mode: FileMode = isLink ? .symlink : (info.st_mode & 0o111) != 0 ? .executable : .regular
     file.new = FileSide(path: path, mode: mode, blob: nil)
-    if !isLink, Int(info.st_size) > DiffLimits.fileBytes {
-      file.content = .tooLarge(byteCount: Int(info.st_size))
+    let size = Int(info.st_size)
+    if !isLink, size > DiffLimits.fileBytes || size > budget {
+      file.content = .tooLarge(byteCount: size)
       return file
     }
-    guard let bytes = Git.readWorkingTreeFile(fullPath, isLink: isLink) else {
+    guard let read = Git.readWorkingTreeFile(fullPath, isLink: isLink) else {
       file.content = .unavailable
       return file
     }
+    guard let bytes = read.bytes else {
+      // The file grew past the limit after it was measured.
+      file.content = .tooLarge(byteCount: read.size)
+      return file
+    }
+    budget -= bytes.count
     let blob = GitHash.blobID(bytes, like: format)
     file.new?.blob = blob
     if Git.looksBinary(bytes) {
@@ -478,15 +670,21 @@ extension Git {
   }
 
   /// A file's bytes as git would store them without filters: a symlink's target, or the file's content.
-  static func readWorkingTreeFile(_ path: String, isLink: Bool) -> [UInt8]? {
+  /// At most `limit` bytes are read. Past that, `bytes` is nil and `size` is a lower bound.
+  static func readWorkingTreeFile(
+    _ path: String, isLink: Bool, limit: Int = DiffLimits.fileBytes
+  ) -> (bytes: [UInt8]?, size: Int)? {
     if isLink {
       var buffer = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
       let count = readlink(path, &buffer, buffer.count)
       guard count >= 0 else { return nil }
-      return buffer[0..<count].map { UInt8(bitPattern: $0) }
+      return (buffer[0..<count].map { UInt8(bitPattern: $0) }, count)
     }
-    guard let data = FileManager.default.contents(atPath: path) else { return nil }
-    return Array(data)
+    guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+    defer { try? handle.close() }
+    guard let data = try? handle.read(upToCount: limit + 1) else { return nil }
+    if data.count > limit { return (nil, data.count) }
+    return (Array(data), data.count)
   }
 
   /// git's own test: a NUL byte in the first 8,000 bytes.
@@ -514,7 +712,7 @@ extension Git {
     if request.side == .old || request.comparison.head != .workingTree || (file.patch == nil && !file.isUntracked) {
       bytes = try await objectBytes(blob, path: file.path, in: repository)
     } else if file.isUntracked {
-      guard let read = Git.readWorkingTreeFile(repository.topLevel + "/" + side.path, isLink: side.mode.isSymlink),
+      guard let read = Git.readWorkingTreeFile(repository.topLevel + "/" + side.path, isLink: side.mode.isSymlink)?.bytes,
         GitHash.blobID(read, like: blob) == blob
       else { throw GitError.contentChanged(path: file.path) }
       bytes = read

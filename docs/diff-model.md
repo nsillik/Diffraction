@@ -44,7 +44,8 @@ Text, colours, and hidden counts are derived, not stored.
 
 - A row is identified by the old-side and new-side lines it shows, not by its index.
 - Each row also has a `RowID` for caches and placed views, such as comment threads.
-- A new document gives every row a fresh id.
+- A window's first document gives every row a fresh id, from 0, with generation 0.
+- Every later document in the window is built following the previous one: `DiffClient.document` takes it as `following`, and a refresh passes it too. The new document's generation is one more, and its fresh ids start at the previous `nextRowID`.
 - A refresh keeps the id of each row that the row mapping marks as the same, and gives every other row a fresh id.
 - `nextRowID` carries over between documents, so an id is never reused in a window.
 - A file is identified by its display path, which is unique within a document.
@@ -57,7 +58,7 @@ The row mapping and line maps belong to the Git module (see [tech stack](tech-st
 
 ## Loading
 
-- `DiffClient.document` resolves a comparison and builds its document.
+- `DiffClient.document` resolves a comparison and builds its document, following the window's previous document if there is one.
 - `DiffClient.content` loads one side of one file, and is called as files near the viewport.
 - Each side's line count is known when the document is built, so rows never change when content arrives.
 - Building a document reads every kept base blob once, to count its lines, and leaves it in a content cache.
@@ -79,7 +80,15 @@ The live values arrive with the Git and highlighting work in milestone 1.
 - A `DocumentUpdate` holds the new document and a `RowMapping` with one `RowFate` per previous row: same, changed, or gone.
 - Rows that are the same keep their ids in the new document.
 - Asking for one update at a time is what keeps one refresh job running at a time.
-- Cancelling the task that waits in `next(after:)` stops the refresher, for example when the window closes.
+
+The contract has four more rules.
+
+1. A window creates its refresher before it loads its first document. The refresher records changes from the moment it exists, so a change made during the first load is not lost.
+2. A job that fails throws its error from `next(after:)` once. The next call waits for the next change, and a change that arrived during the failed job counts.
+3. Cancelling the task that waits in `next(after:)` ends only that call. Pending changes are kept, and a job that was cancelled part way is run again by the next call.
+4. Every job resolves the comparison again, including `HEAD` for working-tree and staged comparisons. A base that moves is mapped like any other change, through old-side line maps.
+
+The refresher stops watching when it is released.
 
 ## Threading
 

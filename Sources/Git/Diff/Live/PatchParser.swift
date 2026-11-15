@@ -34,6 +34,10 @@ struct FilePatch: Equatable, Sendable {
 ///
 /// Only the headers become values. Hunk lines become kinds, and their text stays in ``FilePatch/hunkBytes``.
 enum PatchParser {
+  static func parse(_ data: Data) throws(GitError) -> [FilePatch] {
+    try parse(Array(data))
+  }
+
   static func parse(_ data: [UInt8]) throws(GitError) -> [FilePatch] {
     var files: [FilePatch] = []
     var current: FilePatch?
@@ -68,11 +72,11 @@ enum PatchParser {
         }
         if kind != .added { remainingOld -= 1 }
         if kind != .removed { remainingNew -= 1 }
-        guard remainingOld >= 0, remainingNew >= 0, var file = current else {
+        guard remainingOld >= 0, remainingNew >= 0, current != nil else {
           throw .unexpectedOutput(arguments: ["diff"])
         }
-        file.hunks[file.hunks.count - 1].lines.append(kind)
-        current = file
+        // In place: a copy here would make every line copy the hunk's whole array.
+        current!.hunks[current!.hunks.count - 1].lines.append(kind)
         continue
       }
       // "\ No newline at end of file" after a hunk's last line.
@@ -88,7 +92,15 @@ enum PatchParser {
         current = file
         continue
       }
+      // git prints this line unquoted, so a crafted name could add header lines after it. The loader passes
+      // `--diff-filter=u` so it never appears. If it does, everything up to the next file is ignored.
+      if line.starts(with: prefixUnmerged) {
+        finish(at: lineStart)
+        continue
+      }
+      // Taken out of `current` while it changes, so its arrays are not shared and grow in place.
       guard var file = current else { continue }
+      current = nil
       defer { current = file }
 
       if line.starts(with: prefixHunk) {
@@ -103,8 +115,9 @@ enum PatchParser {
         let fields = value.split(separator: UInt8(ascii: " "))
         let ids = fields.first?.split(separator: UInt8(ascii: "."), omittingEmptySubsequences: true) ?? []
         guard ids.count == 2 else { throw .unexpectedOutput(arguments: ["diff"]) }
-        let old = ObjectID(String(decoding: ids[0], as: UTF8.self))
-        let new = ObjectID(String(decoding: ids[1], as: UTF8.self))
+        guard let old = ObjectID(validating: String(decoding: ids[0], as: UTF8.self)),
+          let new = ObjectID(validating: String(decoding: ids[1], as: UTF8.self))
+        else { throw .unexpectedOutput(arguments: ["diff"]) }
         file.oldBlob = old.isNull ? nil : old
         file.newBlob = new.isNull ? nil : new
         if fields.count > 1, let mode = FileMode(octal: String(decoding: fields[1], as: UTF8.self)) {
@@ -189,6 +202,7 @@ enum PatchParser {
   }
 
   private static let prefixDiff = Array("diff --git ".utf8)
+  private static let prefixUnmerged = Array("* Unmerged path ".utf8)
   private static let prefixHunk = Array("@@ -".utf8)
 
   private static func value(_ line: ArraySlice<UInt8>, after prefix: String) -> ArraySlice<UInt8>? {
@@ -206,12 +220,14 @@ enum PatchParser {
     func number() -> Int? {
       var value = 0
       var digits = 0
-      while index < line.endIndex, line[index] >= 0x30, line[index] <= 0x39 {
+      while index < line.endIndex, line[index] >= 0x30, line[index] <= 0x39, digits < 12 {
         value = value * 10 + Int(line[index] - 0x30)
         index += 1
         digits += 1
       }
-      return digits > 0 ? value : nil
+      // More than 12 digits is not a real line count; rejecting it avoids overflow.
+      let tooLong = index < line.endIndex && line[index] >= 0x30 && line[index] <= 0x39
+      return digits > 0 && !tooLong ? value : nil
     }
     func range() -> (Int, Int)? {
       guard let start = number() else { return nil }

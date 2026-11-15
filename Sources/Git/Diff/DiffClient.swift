@@ -6,12 +6,20 @@ import Foundation
 /// Both calls run off the main actor. Previews get ``sample``, and tests must set what they use.
 public struct DiffClient: Sendable {
   /// Resolves a comparison and builds its document.
-  public var document: @Sendable (_ repository: Repository, _ comparison: Comparison) async throws -> DiffDocument
+  ///
+  /// `following` is the document the window showed before, if any. The new document continues from it:
+  /// its generation is one more, and its row ids start at the previous `nextRowID`, so generations and ids
+  /// never repeat within a window. Pass nil only for a window's first document.
+  public var document:
+    @Sendable (_ repository: Repository, _ comparison: Comparison, _ following: DiffDocument?) async throws ->
+      DiffDocument
   /// Loads the full text of one side of a file. Callers cache the result by ``FileContent/id``.
   public var content: @Sendable (_ repository: Repository, _ request: ContentRequest) async throws -> FileContent
 
   public init(
-    document: @escaping @Sendable (_ repository: Repository, _ comparison: Comparison) async throws -> DiffDocument,
+    document:
+      @escaping @Sendable (_ repository: Repository, _ comparison: Comparison, _ following: DiffDocument?) async throws
+      -> DiffDocument,
     content: @escaping @Sendable (_ repository: Repository, _ request: ContentRequest) async throws -> FileContent
   ) {
     self.document = document
@@ -48,9 +56,10 @@ extension DiffClient: DependencyKey {
   public static var liveValue: DiffClient {
     let cache = sharedCache
     return DiffClient(
-      document: { repository, comparison in
+      document: { repository, comparison, following in
         @Dependency(\.tools) var tools
-        return try await Git(tools: tools.environment()).loadDocument(comparison, in: repository, cache: cache)
+        return try await Git(tools: tools.environment()).loadDocument(
+          comparison, in: repository, following: following, cache: cache)
       },
       content: { repository, request in
         @Dependency(\.tools) var tools
@@ -73,7 +82,7 @@ extension DiffClient: DependencyKey {
   /// Serves ``SampleDiff`` for every comparison, without running git.
   public static var sample: DiffClient {
     DiffClient(
-      document: { _, _ in SampleDiff.document },
+      document: { _, _, following in SampleDiff.document(following: following) },
       content: { _, request in try SampleDiff.content(request.file, side: request.side) }
     )
   }

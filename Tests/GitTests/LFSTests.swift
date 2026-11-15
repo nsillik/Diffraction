@@ -43,7 +43,7 @@ import Testing
 
     // The sidebar's listing also hashes stat-dirty files through filters.
     let repository = try await repo.locate()
-    let changed = try await repo.expectGitDirectoryUnchanged {
+    let changed = try await repo.expectRepositoryUnchanged {
       try await repo.git.changedFiles(in: repository, comparison: .workingTree)
     }
     #expect(changed.map(\.path) == ["big.bin"])
@@ -72,7 +72,70 @@ import Testing
     #expect(storedObjects() == 1)
   }
 
+  /// Without the pointer filter, LFS files are notices and everything else still loads.
+  @Test func missingPointerFilterMakesLFSFilesUnavailable() async throws {
+    let marker = NSTemporaryDirectory() + "lfs-ran-\(UUID().uuidString)"
+    let repo = try await repositoryWithModifiedLFSFile(filter: "touch '\(marker)'; exit 1")
+    try repo.write("plain.txt", "text\n")
+    var git = repo.git
+    git.lfsPointerFilter = nil
+    let repository = try await repo.locate()
+
+    let document = try await repo.expectRepositoryUnchanged {
+      try await git.loadDocument(.workingTree, in: repository)
+    }
+
+    #expect(document.file("big.bin")?.content == .unavailable)
+    #expect(document.file("plain.txt")?.isUntracked == true)
+    #expect(!FileManager.default.fileExists(atPath: marker))
+  }
+
+  /// A pointer filter that fails turns into notices for LFS files, not a failed load.
+  @Test func failingPointerFilterMakesLFSFilesUnavailable() async throws {
+    let repo = try await repositoryWithModifiedLFSFile(filter: "exit 1")
+    try repo.write("other.txt", "x\n")
+    try await repo.run("add", "other.txt")
+    var git = repo.git
+    git.lfsPointerFilter = "/usr/bin/false"
+    let repository = try await repo.locate()
+
+    let document = try await repo.expectRepositoryUnchanged {
+      try await git.loadDocument(.workingTree, in: repository)
+    }
+
+    #expect(document.file("big.bin")?.content == .unavailable)
+    #expect(document.file("other.txt")?.status == .added)
+  }
+
+  /// With no LFS filter configured, nothing is overridden: files show as `git status` sees them.
+  @Test func noLFSConfigurationMeansNoOverride() async throws {
+    let repo = try await TestRepository()
+    try repo.write(".gitattributes", "*.bin filter=lfs\n")
+    try repo.write("raw.bin", "committed raw\n")
+    try await repo.commitAll()
+    try repo.write("raw.bin", "changed raw\n")
+
+    let (document, contents) = try await repo.loadChecked()
+
+    #expect(document.lines("raw.bin", .new, in: contents) == ["changed raw"])
+  }
+
+  /// git-lfs leaves empty content empty, so an empty LFS file is the empty blob.
+  @Test func emptyLFSFileStaysEmpty() async throws {
+    let repo = try await repositoryWithModifiedLFSFile(filter: "exit 1")
+    try repo.write("empty.bin", "")
+    try await repo.run("add", "-N", "empty.bin")
+
+    let (document, _) = try await repo.loadChecked()
+
+    #expect(document.file("empty.bin")?.new?.blob == ObjectID("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"))
+  }
+
   @Test func pointerFilterPassesExistingPointersThrough() {
+    var empty = LFSPointerFilter.PointerBuilder()
+    empty.append([])
+    #expect(empty.finish() == [])
+
     var builder = LFSPointerFilter.PointerBuilder()
     let pointer = Array("version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 3\n".utf8)
     builder.append(pointer)

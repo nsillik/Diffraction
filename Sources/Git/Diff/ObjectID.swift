@@ -11,6 +11,14 @@ public struct ObjectID: Hashable, Sendable, Comparable, CustomStringConvertible 
     self.rawValue = rawValue
   }
 
+  /// An id only if the text is 40 or 64 lowercase hex digits, as git prints full SHA-1 and SHA-256 ids.
+  public init?(validating text: some StringProtocol) {
+    guard text.utf8.count == 40 || text.utf8.count == 64,
+      text.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x61...0x66).contains($0) })
+    else { return nil }
+    self.rawValue = String(text)
+  }
+
   /// Whether this is git's all-zero id, which means "no object" in diff output.
   public var isNull: Bool { rawValue.allSatisfy { $0 == "0" } }
 

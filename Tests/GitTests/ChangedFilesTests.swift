@@ -22,7 +22,7 @@ import Testing
     try repo.write("build/output.o", "binary\n")
 
     let repository = try await repo.locate()
-    let files = try await repo.expectGitDirectoryUnchanged {
+    let files = try await repo.expectRepositoryUnchanged {
       try await repo.git.changedFiles(in: repository, comparison: .workingTree)
     }
 
@@ -42,7 +42,7 @@ import Testing
     try await repo.commitAll()
 
     let repository = try await repo.locate()
-    let files = try await repo.expectGitDirectoryUnchanged {
+    let files = try await repo.expectRepositoryUnchanged {
       try await repo.git.changedFiles(in: repository, comparison: .workingTree)
     }
 
@@ -56,7 +56,7 @@ import Testing
     try repo.write("untracked.txt", "u\n")
 
     let repository = try await repo.locate()
-    let files = try await repo.expectGitDirectoryUnchanged {
+    let files = try await repo.expectRepositoryUnchanged {
       try await repo.git.changedFiles(in: repository, comparison: .workingTree)
     }
 
@@ -79,7 +79,7 @@ import Testing
     let before = try Data(contentsOf: URL(fileURLWithPath: index))
 
     let repository = try await repo.locate()
-    let files = try await repo.expectGitDirectoryUnchanged {
+    let files = try await repo.expectRepositoryUnchanged {
       try await repo.git.changedFiles(in: repository, comparison: .workingTree)
     }
 
@@ -95,7 +95,7 @@ import Testing
     try await repo.run("mv", "old.txt", "new.txt")
 
     let repository = try await repo.locate()
-    let files = try await repo.expectGitDirectoryUnchanged {
+    let files = try await repo.expectRepositoryUnchanged {
       try await repo.git.changedFiles(in: repository, comparison: .workingTree)
     }
 
@@ -116,7 +116,7 @@ import Testing
     }
 
     let repository = try await repo.locate()
-    let files = try await repo.expectGitDirectoryUnchanged {
+    let files = try await repo.expectRepositoryUnchanged {
       try await repo.git.changedFiles(in: repository, comparison: .workingTree)
     }
 
@@ -128,7 +128,7 @@ import Testing
     try repo.write("line\nbreak.txt", "x\n")
 
     let repository = try await repo.locate()
-    let files = try await repo.expectGitDirectoryUnchanged {
+    let files = try await repo.expectRepositoryUnchanged {
       try await repo.git.changedFiles(in: repository, comparison: .workingTree)
     }
 

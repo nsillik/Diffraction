@@ -38,7 +38,8 @@ public enum Subprocess {
     executable: String,
     arguments: [String],
     environment: [String: String],
-    timeout: Duration? = nil
+    timeout: Duration? = nil,
+    stopWhen: (@Sendable (_ newOutput: Data) -> Bool)? = nil
   ) async throws -> SubprocessOutput {
     let child = ChildHandle()
     return try await withTaskCancellationHandler {
@@ -51,6 +52,7 @@ public enum Subprocess {
                 arguments: arguments,
                 environment: environment,
                 timeout: timeout,
+                stopWhen: stopWhen,
                 child: child
               )
             }
@@ -67,6 +69,7 @@ public enum Subprocess {
     arguments: [String],
     environment: [String: String],
     timeout: Duration?,
+    stopWhen: (@Sendable (Data) -> Bool)?,
     child: ChildHandle
   ) throws -> SubprocessOutput {
     var stdoutPipe: [Int32] = [-1, -1]
@@ -121,11 +124,20 @@ public enum Subprocess {
     child.started(pid)
 
     let deadline = timeout.map { ContinuousClock.now + $0 }
+    var stopped = false
     let (standardOutput, standardError, timedOut) = readToEnd(
       stdout: stdoutPipe[0],
       stderr: stderrPipe[0],
       deadline: deadline,
-      onTimeout: { child.kill(SIGKILL) }
+      onTimeout: { child.kill(SIGKILL) },
+      shouldStop: stopWhen.map { stopWhen in
+        { data in
+          guard stopWhen(data) else { return false }
+          stopped = true
+          child.kill(SIGKILL)
+          return true
+        }
+      }
     )
     close(stdoutPipe[0])
     close(stderrPipe[0])
@@ -136,7 +148,8 @@ public enum Subprocess {
 
     if timedOut { throw SubprocessError.timedOut(executable: executable) }
     return SubprocessOutput(
-      status: exitStatus(status),
+      // A process stopped on purpose counts as a success: the caller has what it needed.
+      status: stopped ? 0 : exitStatus(status),
       standardOutput: standardOutput,
       standardError: standardError
     )
@@ -147,7 +160,8 @@ public enum Subprocess {
     stdout: Int32,
     stderr: Int32,
     deadline: ContinuousClock.Instant?,
-    onTimeout: () -> Void
+    onTimeout: () -> Void,
+    shouldStop: ((Data) -> Bool)? = nil
   ) -> (Data, Data, Bool) {
     var output = Data()
     var errorOutput = Data()
@@ -178,6 +192,7 @@ public enum Subprocess {
         if count > 0 {
           if index == 0 {
             output.append(contentsOf: buffer[0..<count])
+            if let shouldStop, shouldStop(Data(buffer[0..<count])) { return (output, errorOutput, false) }
           } else {
             errorOutput.append(contentsOf: buffer[0..<count])
           }

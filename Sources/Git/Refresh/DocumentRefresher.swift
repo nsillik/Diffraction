@@ -38,13 +38,6 @@ public struct RowMapping: Sendable {
     self.toGeneration = toGeneration
     self.fates = fates
   }
-
-  /// Every previous row is gone. Used when a comparison's base moves, so nothing can be matched.
-  public static func unmatched(from previous: DiffDocument, to next: DiffDocument) -> RowMapping {
-    RowMapping(
-      fromGeneration: previous.generation, toGeneration: next.generation,
-      fates: Array(repeating: .gone(before: nil, after: nil), count: previous.rows.count))
-  }
 }
 
 /// A refreshed document and how its rows relate to the previous one.
@@ -73,6 +66,19 @@ public struct DocumentUpdate: Sendable {
 /// - New changes never cancel a running job. Cancelling the calling task does, for example when the
 ///   window closes.
 /// - Every mapping starts from the document it was given, so it is never applied to another one.
+///
+/// Four more rules complete the contract (see docs/diff-model.md, "Refresh"):
+///
+/// 1. A window creates its refresher before it loads its first document. The refresher records changes
+///    from the moment it exists, so a change made during the first load is not lost.
+/// 2. A job that fails throws its error from ``next(after:)`` once. The next call waits for the next
+///    change, and a change that arrived during the failed job counts.
+/// 3. Cancelling the task that waits in ``next(after:)`` ends only that call. Pending changes are kept, and
+///    a job that was cancelled part way is run again by the next call.
+/// 4. Every job resolves the comparison again, including `HEAD` for working-tree and staged comparisons.
+///    A base that moves is mapped like any other change, through old-side line maps.
+///
+/// The refresher stops watching when it is released.
 public protocol DocumentRefresher: Sendable {
   /// Waits for the repository to change, then returns the next document and its mapping from `document`.
   func next(after document: DiffDocument) async throws -> DocumentUpdate

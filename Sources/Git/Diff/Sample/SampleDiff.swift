@@ -18,6 +18,17 @@ public enum SampleDiff {
 
   public static var document: DiffDocument { built.document }
 
+  /// The sample, continuing the generation and row ids of a previous document.
+  public static func document(following previous: DiffDocument?) -> DiffDocument {
+    guard let previous else { return document }
+    var next = document
+    let offset = previous.nextRowID.rawValue
+    next.generation = previous.generation + 1
+    for index in next.rows.indices { next.rows[index].id = RowID(next.rows[index].id.rawValue + offset) }
+    next.nextRowID = RowID(next.nextRowID.rawValue + offset)
+    return next
+  }
+
   /// One side's text, rebuilt from the base plus the patch.
   public static func content(_ file: DiffFile, side: DiffSide) throws(DiffClientError) -> FileContent {
     guard let blob = file.side(side)?.blob, let content = built.contents[blob] else {

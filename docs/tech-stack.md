@@ -368,7 +368,9 @@ The single `rev` parameter lets the CLI pass its argument straight through.
 - No git command runs in a repo until it is trusted.
 - `diffraction .` from the user's own terminal does not ask, because the CLI proves the request came from the user (see [CLI handoff](#cli-handoff)).
 - A folder chosen in the app's open panel is trusted, because the user chose it.
-- `core.fsmonitor` is honoured only as the built-in daemon (`true`). A command path is overridden with `-c core.fsmonitor=false`.
+- `core.fsmonitor` is never used for listing changes or loading documents. Those commands pass `-c core.fsmonitor=false`.
+- The built-in daemon creates and deletes a cookie file under `.git` on every query, which would break the rule that a load writes nothing. `diff-index` is fast enough without it.
+- A command path in `core.fsmonitor` is overridden the same way, so the repository's config never names a command for git to run.
 - The pinned diff flags already disable `diff.external` and textconv commands.
 
 ## CLI install
@@ -422,4 +424,3 @@ The CLI proves to the app that the user ran it, so a repo opened from the termin
 - **Bundle identifier**: `dev.diffraction.Diffraction` is a placeholder; choose the real one before Developer ID signing.
 - **macOS 26 testing**: development and the spike ran on macOS 27; set up a macOS 26 machine or VM.
 - **Updates**: an update mechanism is needed before distributing to other people.
-- **fsmonitor daemon**: honouring the built-in daemon creates a cookie file in `.git` per query; decide whether the viewer disables it.

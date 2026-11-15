@@ -218,27 +218,49 @@ public struct DiffFile: Hashable, Sendable, Identifiable {
     case text(hunks: [Hunk])
     /// Binary content that is not shown. Images get their own view in milestone 6.
     case binary
-    /// A file over the size limit, shown with its size and without its content.
+    /// A file over the size limit, or an untracked file past one load's byte budget, shown with its size
+    /// and without its content.
     case tooLarge(byteCount: Int)
-    /// A wholly untracked directory over the file or size limit, collapsed into one entry.
+    /// A wholly untracked directory over the file or size limit, collapsed into one entry. Counting stops
+    /// at the limit, so the counts are lower bounds.
     case untrackedDirectory(fileCount: Int, byteCount: Int)
+    /// A path with unresolved merge conflicts in the index, in the staged comparison. The working-tree
+    /// comparison shows the file with its conflict markers instead.
+    case unmerged
     /// A submodule. The sides' ``FileSide/blob`` ids are its commits.
     case submodule
-    /// Content missing from a partial clone. It is never fetched.
+    /// Content missing from a partial clone, which is never fetched, or an LFS file that cannot be read
+    /// without writing into `.git/lfs`.
     case unavailable
   }
 }
 
 /// A file's hunk text as git printed it. Only the Git module reads it.
+///
+/// Hashing uses a digest computed once, so hashing a ``DiffFile`` or a ``ContentRequest`` does not walk
+/// the hunk bytes.
 public struct PatchText: Hashable, Sendable {
   /// From the first `@@` to the end of the file's section of the patch.
   let hunks: [UInt8]
   /// Whether the new side is rebuilt from nothing, as for a type change, rather than from the old side.
   let fromEmptyBase: Bool
+  private let digest: Int
 
   init(hunks: [UInt8], fromEmptyBase: Bool = false) {
     self.hunks = hunks
     self.fromEmptyBase = fromEmptyBase
+    var hasher = Hasher()
+    hasher.combine(hunks.count)
+    hunks.withUnsafeBytes { hasher.combine(bytes: $0) }
+    self.digest = hasher.finalize()
+  }
+
+  public static func == (lhs: PatchText, rhs: PatchText) -> Bool {
+    lhs.digest == rhs.digest && lhs.fromEmptyBase == rhs.fromEmptyBase && lhs.hunks == rhs.hunks
+  }
+
+  public func hash(into hasher: inout Hasher) {
+    hasher.combine(digest)
   }
 
   /// Bytes held, for memory accounting.

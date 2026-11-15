@@ -54,4 +54,6 @@ public enum DiffLimits {
   public static let untrackedDirectoryFiles = 1_000
   /// A wholly untracked directory larger than this collapses into one entry.
   public static let untrackedDirectoryBytes = 20 << 20
+  /// The most untracked content one load reads. Files past it are shown as too large.
+  public static let untrackedBytesPerLoad = 64 << 20
 }

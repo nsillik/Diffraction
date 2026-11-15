@@ -74,8 +74,10 @@ public enum LFSPointerFilter {
       if prefix.count <= PointerBuilder.pointerLimit { prefix += bytes.prefix(PointerBuilder.pointerLimit + 1 - prefix.count) }
     }
 
-    /// The pointer. Content that is already a pointer passes through unchanged, as git-lfs does.
+    /// The pointer. Empty content stays empty, and content that is already a pointer passes through
+    /// unchanged, as git-lfs does.
     mutating func finish() -> [UInt8] {
+      if size == 0 { return [] }
       if size < PointerBuilder.pointerLimit, prefix.starts(with: PointerBuilder.version) { return prefix }
       let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
       return Array("version https://git-lfs.github.com/spec/v1\noid sha256:\(digest)\nsize \(size)\n".utf8)

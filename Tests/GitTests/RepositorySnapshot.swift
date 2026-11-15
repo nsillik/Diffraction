@@ -72,16 +72,38 @@ struct RepositorySnapshot: Equatable, CustomStringConvertible {
 }
 
 extension TestRepository {
-  /// Runs `body` and records an issue if anything under `.git` changed, in content or metadata.
-  func expectGitDirectoryUnchanged<T>(
+  /// Snapshots of the working tree and every git directory the repository uses: in a linked worktree,
+  /// `.git` is a file, and the real git directory and the common directory live elsewhere.
+  func snapshots() async throws -> [String: RepositorySnapshot] {
+    let directories = try await run("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+      .split(separator: "\n").map(String.init)
+    var result: [String: RepositorySnapshot] = [path: try RepositorySnapshot(of: path)]
+    for directory in directories where !directory.hasPrefix(path + "/") {
+      result[directory] = try RepositorySnapshot(of: directory)
+    }
+    return result
+  }
+
+  /// What changed between two sets of snapshots, as paths prefixed with their root.
+  static func differences(_ before: [String: RepositorySnapshot], _ after: [String: RepositorySnapshot]) -> [String] {
+    before.keys.sorted().flatMap { root in
+      (after[root]?.differences(from: before[root]!) ?? ["missing \(root)"]).map { "\(root): \($0)" }
+    }
+  }
+
+  /// Runs `body`, which may locate the repository itself, and records an issue if anything in the working
+  /// tree or the git directories changed, in content or metadata. `allowing` names changes that are
+  /// documented and accepted, such as a split index's shared file.
+  func expectRepositoryUnchanged<T>(
+    allowing allowed: (String) -> Bool = { _ in false },
     sourceLocation: SourceLocation = #_sourceLocation,
     _ body: () async throws -> T
   ) async throws -> T {
-    let gitDirectory = path + "/.git"
-    let before = try RepositorySnapshot(of: gitDirectory)
+    let before = try await snapshots()
     let result = try await body()
-    let after = try RepositorySnapshot(of: gitDirectory)
-    #expect(after.differences(from: before) == [], "The operation changed .git", sourceLocation: sourceLocation)
+    let after = try await snapshots()
+    let changes = TestRepository.differences(before, after).filter { !allowed($0) }
+    #expect(changes == [], "The operation changed the repository", sourceLocation: sourceLocation)
     return result
   }
 }
