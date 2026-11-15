@@ -169,6 +169,8 @@ The full findings are in `nsillik-tmp/spikes/tree-sitter/FINDINGS.md`.
 - A patch that stops applying, or that upstream already contains, stops the script.
 - Query files are concatenated from the most general to the most specific, such as JavaScript before TypeScript, because the last matching pattern wins.
 - The script also writes `Packages/Grammars/Acknowledgements.md`, the licence notices the app must ship.
+- A licence file inside a vendored folder that the manifest does not list stops the script. Core's ICU licence is listed this way.
+- The script removes inherited `GIT_*` variables before running git, so it is safe to run from a git hook.
 - SwiftTreeSitter was rejected: it is pinned to core 0.25, has no cancellation, and was 1.7 to 2.6 times slower on the same files.
 
 The v1 language list has 27 grammars, at about 22 MB per architecture.

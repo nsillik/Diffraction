@@ -59,16 +59,24 @@ GENERATED = [
 LICENSE_MARKERS = {
     "MIT": ["Permission is hereby granted, free of charge"],
     "Apache-2.0": ["Apache License", "Version 2.0"],
+    "Unicode-DFS-2016": ["Unicode, Inc.", "Permission is hereby granted, free of charge"],
 }
 
-# Git ignores the user's and the system's config, so their settings cannot change results.
-GIT_ENV = dict(
-    os.environ,
-    GIT_CONFIG_GLOBAL=os.devnull,
-    GIT_CONFIG_NOSYSTEM="1",
-    GIT_TERMINAL_PROMPT="0",
-    LC_ALL="C",
-)
+# A file with one of these names in a vendored folder must be listed in the manifest,
+# so a licence that ships with the code always reaches Acknowledgements.md.
+LICENSE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE)([._-].*)?$", re.IGNORECASE)
+
+
+def git_environment() -> dict[str, str]:
+    """The environment for git: every inherited GIT_* variable removed, so a GIT_DIR or
+    GIT_INDEX_FILE from a hook cannot point git at another repository, and no user or
+    system config can change results."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+    return env
+
+
+GIT_ENV = git_environment()
 
 
 class VendorError(Exception):
@@ -131,8 +139,9 @@ def load_manifest() -> dict:
                 fail(f"source {name} has no {key}")
         if not re.fullmatch(r"[0-9a-f]{40}", source["commit"]):
             fail(f"source {name}: commit must be a full 40-character SHA")
-        if source["license"] not in LICENSE_MARKERS:
-            fail(f"source {name}: licence {source['license']} is not one this script knows how to check")
+        for spdx in [source["license"]] + [extra["license"] for extra in source.get("extraLicenses", [])]:
+            if spdx not in LICENSE_MARKERS:
+                fail(f"source {name}: licence {spdx} is not one this script knows how to check")
         sources[name] = source
     if manifest["core"] not in sources:
         fail(f"core source {manifest['core']} is not listed")
@@ -209,7 +218,8 @@ def download(url: str, expected_sha256: str, path: str, offline: bool) -> None:
     log(f"  downloading {url}")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     partial = path + ".partial"
-    result = subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location", "--output", partial, url],
+    # -q must come first: it stops curl reading ~/.curlrc.
+    result = subprocess.run(["curl", "-q", "--fail", "--silent", "--show-error", "--location", "--output", partial, url],
                             capture_output=True, text=True)
     if result.returncode != 0:
         fail(f"download failed: {url}\n{result.stderr.strip()}")
@@ -237,8 +247,9 @@ def fetch_archive(source: dict, cache: str, offline: bool) -> str:
             target = os.path.realpath(os.path.join(tree, member.name))
             if not (target == os.path.realpath(tree) or target.startswith(os.path.realpath(tree) + os.sep)):
                 fail(f"{source['name']}: archive member {member.name} escapes the extraction folder")
-            if member.issym() or member.islnk():
-                fail(f"{source['name']}: archive member {member.name} is a link, which this script does not accept")
+            if not (member.isfile() or member.isdir()):
+                fail(f"{source['name']}: archive member {member.name} is not a regular file or folder")
+            member.mode &= 0o755  # no setuid, setgid, or sticky bits
         # Python 3.12 and later also filter members themselves, and warn if no filter is given.
         tar.extractall(tree, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
     write_text(marker, digest)
@@ -274,6 +285,16 @@ def license_path(source: dict, tree: str) -> str:
     return path
 
 
+def check_listed_license(source: dict, rel: str) -> None:
+    """Fails for a licence file in a vendored folder that the manifest does not list."""
+    if not LICENSE_FILE.match(os.path.basename(rel)):
+        return
+    listed = {extra["path"] for extra in source.get("extraLicenses", [])}
+    if os.path.normpath(rel) not in listed:
+        fail(f"{source['name']}: vendored folder has licence file {rel}, which grammars.json does not list. "
+             f"Add it to the source's extraLicenses, so Acknowledgements.md includes it.")
+
+
 def check_license(name: str, spdx: str, path: str) -> None:
     text = read_text(path)
     for marker in LICENSE_MARKERS[spdx]:
@@ -288,13 +309,23 @@ def stage_core(manifest: dict, paths: dict[str, str], package: str) -> dict:
     core = manifest["sourcesByName"][manifest["core"]]
     tree = paths[core["name"]]
     dst = os.path.join(package, "Sources", "CTreeSitter")
+    excludes = set(core.get("exclude", []))
+    unused = set(excludes)
     for sub in ("src", "include"):
         src_root = os.path.join(tree, "lib", sub)
         for dirpath, dirnames, filenames in os.walk(src_root):
             dirnames.sort()
             for filename in sorted(filenames):
                 src = os.path.join(dirpath, filename)
+                rel = os.path.relpath(src, tree)
+                matches = {e for e in excludes if rel == e or rel.startswith(e.rstrip("/") + "/")}
+                if matches:
+                    unused -= matches
+                    continue
+                check_listed_license(core, rel)
                 copy_file(src, os.path.join(dst, sub, os.path.relpath(src, src_root)))
+    if unused:
+        fail(f"{core['name']}: exclude entries match no files: {', '.join(sorted(unused))}")
     copy_file(license_path(core, tree), os.path.join(dst, "LICENSE"))
     write_text(os.path.join(dst, "diffraction_checks.c"), assertion_check("CTreeSitter"))
     api = read_text(os.path.join(dst, "include", "tree_sitter", "api.h"))
@@ -334,10 +365,11 @@ def stage_language(language: dict, source: dict, tree: str, package: str, core: 
     for dirpath, dirnames, filenames in os.walk(src_root):
         dirnames.sort()
         for filename in sorted(filenames):
-            if not filename.endswith((".c", ".h")):
-                continue
             src = os.path.join(dirpath, filename)
             rel = os.path.normpath(os.path.join(grammar_dir, "src", os.path.relpath(src, src_root)))
+            check_listed_license(source, rel)
+            if not filename.endswith((".c", ".h")):
+                continue
             copy_file(src, os.path.join(dst_root, rel))
             copied.append(rel)
     for rel in list(copied):
@@ -350,6 +382,8 @@ def stage_language(language: dict, source: dict, tree: str, package: str, core: 
             src = os.path.join(tree, included)
             if not os.path.isfile(src):
                 fail(f"{lid}: {rel} includes {include}, which does not exist upstream")
+            for sibling in sorted(os.listdir(os.path.dirname(src))):
+                check_listed_license(source, os.path.join(os.path.dirname(included), sibling))
             copy_file(src, os.path.join(dst_root, included))
 
     src_dir = os.path.normpath(os.path.join(grammar_dir, "src"))
@@ -557,6 +591,16 @@ def acknowledgements(manifest: dict, paths: dict[str, str], languages: list[dict
         for target in targets:
             out.append(f"- Modified: {PACKAGE}/{patched[target]['file']} ({patched[target]['upstream']})\n")
         out.append("\n```text\n" + read_text(license_path(source, paths[name])).strip() + "\n```\n")
+        for extra in source.get("extraLicenses", []):
+            path = os.path.join(paths[name], extra["path"])
+            check_license(extra["name"], extra["license"], path)
+            out.append(f"\n## {extra['name']}\n\n")
+            out.append(f"- Included in: {name}, at {extra['path']}\n")
+            if extra.get("version"):
+                out.append(f"- Version: {extra['version']}\n")
+            out.append(f"- Licence: {extra['license']}\n")
+            out.append(f"- Used for: {extra['usedFor']}\n")
+            out.append("\n```text\n" + read_text(path).strip() + "\n```\n")
     for notice in manifest.get("notices", []):
         check_license(notice["name"], notice["license"], notice["licensePath"])
         out.append(f"\n## {notice['name']}\n\n")

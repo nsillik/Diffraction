@@ -5,5 +5,6 @@
 /Packages/Grammars/Acknowledgements.md linguist-generated
 /Packages/Grammars/Tests/GrammarsTests/Languages.swift linguist-generated
 /Sources/Highlighting/Queries/** linguist-generated
-# Generated parse tables are megabytes of numbers, so git shows them as changed without a diff.
-/Packages/Grammars/Sources/**/parser.c linguist-generated -diff
+# Grammar parse tables are megabytes of numbers, so git shows them as changed without a diff.
+# Core's own parser.c is hand-written, so it keeps its diff.
+/Packages/Grammars/Sources/TS*/**/parser.c linguist-generated -diff

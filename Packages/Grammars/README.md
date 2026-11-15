@@ -38,17 +38,26 @@ The generated C is committed rather than fetched at build time.
 python3 -I scripts/vendor-grammars.py            # fetch, stage, and replace the generated files
 python3 -I scripts/vendor-grammars.py --check    # fail if the committed files differ from a fresh run
 swift test --package-path Packages/Grammars      # build every grammar and run the checks
+python3 -I scripts/tests/test_vendor_grammars.py # test the script itself, without network access
 ```
 
-The script needs git, curl, Python 3.9 or later, and network access unless `--offline` is given.
-It caches fetched sources in `build/grammar-sources/`.
+The script needs git, curl, Python 3.9 or later, and network access.
+It caches fetched sources in `build/grammar-sources/`, or in the folder `--cache` names.
+`--offline` uses only that cache, so it works only after an online run has filled it.
+In a fresh clone, run `--check` online once, or pass `--cache` with an existing cache.
 
 ## How the script keeps results reproducible
 
 - Each git source is fetched at its pinned commit, and the tag must still name that commit.
 - A release archive is used only when upstream does not commit `parser.c`. It is pinned by SHA-256.
-- Git runs without the user's or the system's config.
+- Git runs without the user's or the system's config, and without any inherited `GIT_*` variable.
+- An inherited `GIT_DIR`, as a git hook receives, therefore cannot send the script's git commands to another repository.
+- curl runs with `-q`, so `~/.curlrc` is not read.
+- An archive may contain only regular files and folders.
 - Every licence file must contain its licence's standard wording, or the script stops.
+- A licence file inside a vendored folder must be listed in the source's `extraLicenses`, or the script stops. Core's ICU licence for `lib/src/unicode` is listed this way.
+- Files that are not needed can be listed in a source's `exclude`. An entry that matches nothing stops the script.
+- Core's WASM standard library and `.def` export lists are excluded, because WASM support is off. `wasm_store.c` stays, because it defines the stubs the core calls when WASM is off.
 - Every grammar's ABI version must be one the vendored core supports.
 - Patches are applied with `git apply`, which refuses a patch that does not match exactly.
 - If a patch is already upstream, the script says so and stops.

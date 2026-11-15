@@ -7,7 +7,18 @@
       "repository": "https://github.com/tree-sitter/tree-sitter",
       "tag": "v0.27.2",
       "commit": "3fb7be49145acfb07e33b61ed5689e2b6771b2e9",
-      "license": "MIT"
+      "license": "MIT",
+      "exclude": ["lib/src/wasm-stdlib", "lib/src/tree_sitter.def", "lib/src/tree_sitter_wasm.def"],
+      "extraLicenses": [
+        {
+          "path": "lib/src/unicode/LICENSE",
+          "name": "ICU",
+          "version": "ICU commit 552b01f61127d30d6589aa4bf99468224979b661",
+          "license": "Unicode-DFS-2016",
+          "usedFor": "UTF-8 and UTF-16 decoding macros in Tree-sitter core (CTreeSitter)."
+        }
+      ],
+      "note": "WASM support is off, so its standard library and the .def export lists are not vendored. wasm_store.c stays, because it defines the stubs the core calls when WASM is off."
     },
     {
       "name": "tree-sitter-bash",
