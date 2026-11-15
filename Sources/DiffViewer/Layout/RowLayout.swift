@@ -126,9 +126,13 @@ nonisolated struct RowLayout: Sendable, Equatable {
     let margin = max(0, min(margin, (usable - height(of: row)) / 2))
     let top = tops[row] - margin
     let bottom = tops[row + 1] + margin
-    if top < y + topObscured { return max(0, top - topObscured) }
-    if bottom > y + viewportHeight { return min(max(0, height - viewportHeight), bottom - viewportHeight) }
-    return nil
+    var target: CGFloat?
+    if top < y + topObscured {
+      target = max(0, top - topObscured)
+    } else if bottom > y + viewportHeight {
+      target = min(max(0, height - viewportHeight), bottom - viewportHeight)
+    }
+    return target == y ? nil : target
   }
 }
 
