@@ -9,7 +9,7 @@ import Synchronization
 /// one, which resolves `HEAD` again.
 public actor LiveDocumentRefresher: DocumentRefresher {
   /// How long after the first change of a burst a job starts.
-  public let delay: Duration
+  public private(set) var delay: Duration
   private let update: @Sendable (_ previous: DiffDocument) async throws -> DocumentUpdate
   private let remember: (@Sendable (_ document: DiffDocument) -> Void)?
   /// When the first change not yet covered by a job arrived. Non-nil means a job is due.
@@ -85,6 +85,17 @@ public actor LiveDocumentRefresher: DocumentRefresher {
       }
     }
   }
+
+  /// Changes the delay for later jobs. For tests.
+  func setDelay(_ delay: Duration) {
+    self.delay = delay
+  }
+
+  /// Whether a change is waiting for a job. Tests wait on this rather than on time.
+  var hasPendingChange: Bool { firstPending != nil }
+
+  /// Whether a call is waiting for a change. Tests wait on this rather than on time.
+  var isWaitingForChange: Bool { waiter != nil }
 
   /// Jobs one call runs at most before it throws, when every attempt fails.
   static let maximumAttempts = 5
