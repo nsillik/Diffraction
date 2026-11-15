@@ -397,6 +397,12 @@
   ],
   "patches": [
     {
+      "target": "CTreeSitter",
+      "file": "Patches/core-query-progress-work.patch",
+      "reason": "The query cursor's progress check did not count its walks over invisible ancestors and later siblings, so on deep or wide trees a time limit or cancellation overshot by hundreds of milliseconds.",
+      "upstream": "https://github.com/tree-sitter/tree-sitter/issues/6066"
+    },
+    {
       "target": "TSYAML",
       "file": "Patches/yaml-serialization-overflow.patch",
       "reason": "The scanner writes past the 1,024-byte serialisation buffer on deeply nested input and crashes the process.",

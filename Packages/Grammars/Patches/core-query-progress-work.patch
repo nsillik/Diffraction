@@ -1,0 +1,81 @@
+Charge the query cursor's tree walks to its progress check.
+
+The query cursor calls its progress callback after 1,000 units of work,
+but charges each iteration only 1 plus the number of in-progress states.
+On entering a node it also calls ts_tree_cursor_current_status and
+ts_tree_cursor_parent_node, which walk up through invisible ancestors and
+across later siblings. On input such as 200,000 unclosed `[` in
+JavaScript, those walks are long, so the callback ran only a few times a
+second and a time limit or cancellation overshot by hundreds of
+milliseconds. This counts the entries those walks visit.
+
+Only how often the callback runs changes. Matches are unchanged.
+
+--- a/src/tree_cursor.h
++++ b/src/tree_cursor.h
+@@ -31,7 +31,8 @@
+   bool *has_later_named_siblings,
+   bool *can_have_later_siblings_with_this_field,
+   TSSymbol *supertypes,
+-  unsigned *supertype_count
++  unsigned *supertype_count,
++  unsigned *work
+ );
+ 
+ TreeCursorStep ts_tree_cursor_goto_first_child_internal(TSTreeCursor *_self);
+--- a/src/tree_cursor.c
++++ b/src/tree_cursor.c
+@@ -519,10 +519,12 @@
+   bool *has_later_named_siblings,
+   bool *can_have_later_siblings_with_this_field,
+   TSSymbol *supertypes,
+-  unsigned *supertype_count
++  unsigned *supertype_count,
++  unsigned *work
+ ) {
+   const TreeCursor *self = (const TreeCursor *)_self;
+   unsigned max_supertypes = *supertype_count;
++  *work = 0;
+   *field_id = 0;
+   *supertype_count = 0;
+   *has_later_siblings = false;
+@@ -534,6 +536,7 @@
+   for (unsigned i = self->stack.size - 1; i > 0; i--) {
+     TreeCursorEntry *entry = array_get(&self->stack, i);
+     TreeCursorEntry *parent_entry = array_get(&self->stack, i - 1);
++    (*work)++;
+ 
+     const TSSymbol *alias_sequence = ts_language_alias_sequence(
+       self->tree->language,
+@@ -574,6 +577,7 @@
+       unsigned structural_child_index = entry->structural_child_index;
+       if (!ts_subtree_extra(*entry->subtree)) structural_child_index++;
+       for (unsigned j = entry->child_index + 1; j < sibling_count; j++) {
++        (*work)++;
+         Subtree sibling = ts_subtree_children(*parent_entry->subtree)[j];
+         TSSymbolMetadata sibling_metadata = ts_language_symbol_metadata(
+           self->tree->language,
+--- a/src/query.c
++++ b/src/query.c
+@@ -4178,6 +4178,7 @@
+         TSFieldId field_id = 0;
+         TSSymbol supertypes[8] = {0};
+         unsigned supertype_count = 8;
++        unsigned status_work = 0;
+         ts_tree_cursor_current_status(
+           &self->cursor,
+           &field_id,
+@@ -4185,8 +4186,12 @@
+           &has_later_named_siblings,
+           &can_have_later_siblings_with_this_field,
+           supertypes,
+-          &supertype_count
++          &supertype_count,
++          &status_work
+         );
++        // Charge the walks over invisible ancestors and later siblings to the progress check, twice,
++        // because ts_tree_cursor_parent_node above walks the same ancestors again.
++        self->work_count += 2 * status_work;
+         LOG(
+           "enter node. depth:%u, type:%s, field:%s, row:%u state_count:%u, finished_state_count:%u\n",
+           self->depth,

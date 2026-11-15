@@ -161,7 +161,7 @@ def load_manifest() -> dict:
         if not language.get("highlights"):
             fail(f"language {lid} has no highlight queries")
     for patch in manifest.get("patches", []):
-        if patch["target"] not in seen_targets:
+        if patch["target"] not in seen_targets | {"CTreeSitter"}:
             fail(f"patch {patch['file']} names unknown target {patch['target']}")
     manifest["sourcesByName"] = sources
     return manifest
@@ -566,7 +566,6 @@ def acknowledgements(manifest: dict, paths: dict[str, str], languages: list[dict
     used_for: dict[str, list[str]] = {}
     for info, language in zip(languages, manifest["languages"]):
         used_for.setdefault(language["source"], []).append(f"`{info['id']}` grammar ({info['target']})")
-    patched = {p["target"]: p for p in manifest.get("patches", [])}
     core_name = manifest["core"]
     ordered = [manifest["sourcesByName"][core_name]] + sorted(
         (s for s in manifest["sources"] if s["name"] != core_name), key=lambda s: s["name"])
@@ -586,10 +585,13 @@ def acknowledgements(manifest: dict, paths: dict[str, str], languages: list[dict
         out.append(f"- Version: {source['tag']}, commit {source['commit']}\n")
         out.append(f"- Licence: {source['license']}\n")
         out.append(f"- Used for: {', '.join(uses)}\n")
-        targets = [info["target"] for info, language in zip(languages, manifest["languages"])
-                   if language["source"] == name and info["target"] in patched]
-        for target in targets:
-            out.append(f"- Modified: {PACKAGE}/{patched[target]['file']} ({patched[target]['upstream']})\n")
+        targets = {info["target"] for info, language in zip(languages, manifest["languages"])
+                   if language["source"] == name}
+        if name == core_name:
+            targets.add("CTreeSitter")
+        for patch in manifest.get("patches", []):
+            if patch["target"] in targets:
+                out.append(f"- Modified: {PACKAGE}/{patch['file']} ({patch['upstream']})\n")
         out.append("\n```text\n" + read_text(license_path(source, paths[name])).strip() + "\n```\n")
         for extra in source.get("extraLicenses", []):
             path = os.path.join(paths[name], extra["path"])
