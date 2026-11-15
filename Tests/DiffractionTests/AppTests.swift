@@ -1,5 +1,6 @@
 import ConcurrencyExtras
 import Dependencies
+import DiffViewer
 import Foundation
 import Git
 import ReviewStore
@@ -87,19 +88,37 @@ import Testing
     topLevel: "/work/project", gitDirectory: "/work/project/.git", commonDirectory: "/work/project/.git",
     head: .branch("main", commit: "abc"), disablesFSMonitor: true)
 
-  @Test func loadsChangedFiles() async {
-    let files = [
-      ChangedFile(path: "a.swift", status: .modified), ChangedFile(path: "Sources/b.swift", status: .untracked),
-    ]
+  func gitClient() -> GitClient {
+    let repository = repository
+    return GitClient(
+      locateRepository: { _ in repository },
+      changedFiles: { _, _ in
+        Issue.record("The window lists files from its document")
+        return []
+      })
+  }
+
+  @Test func loadsTheDocumentAndListsItsFilesInOrder() async {
+    let calls = LockIsolated(0)
     await withDependencies {
-      $0.git = GitClient(locateRepository: { _ in repository }, changedFiles: { _, _ in files })
+      $0.git = gitClient()
+      $0.diff = DiffClient(
+        document: { _, comparison, _ in
+          calls.withValue { $0 += 1 }
+          #expect(comparison == .workingTree)
+          return SampleDiff.document
+        },
+        content: { _, _ in throw CancellationError() })
     } operation: {
       let model = ComparisonWindowModel(repositoryPath: "/work/project/Sources", comparison: .workingTree)
 
       await model.task()
 
       #expect(model.content == .loaded)
-      #expect(model.sidebar.files == files)
+      #expect(calls.value == 1)
+      #expect(model.diff?.document.files.count == SampleDiff.document.files.count)
+      #expect(model.sidebar.files.map(\.path) == SampleDiff.document.files.map(\.path))
+      #expect(model.sidebar.files.first { $0.path == "Notes/todo.txt" }?.status == .untracked)
       #expect(model.title == "project")
       #expect(model.subtitle == "Working Tree against HEAD (main)")
       #expect(model.matches(path: "/work/project", comparison: .workingTree))
@@ -108,14 +127,85 @@ import Testing
     }
   }
 
-  @Test func otherComparisonsAreNotSupportedYet() async {
+  @Test func gitAndTheDocumentLoadOffTheMainThread() async {
+    let threads = LockIsolated<[String: Bool]>([:])
+    let repository = repository
     await withDependencies {
       $0.git = GitClient(
-        locateRepository: { _ in repository },
-        changedFiles: { _, _ in
-          Issue.record("Should not list files")
-          return []
-        })
+        locateRepository: { _ in
+          threads.withValue { $0["locate"] = Thread.isMainThread }
+          return repository
+        },
+        changedFiles: { _, _ in [] })
+      $0.diff = DiffClient(
+        document: { _, _, following in
+          threads.withValue { $0["document"] = Thread.isMainThread }
+          return SampleDiff.document(following: following)
+        },
+        content: { _, _ in throw CancellationError() })
+    } operation: {
+      let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
+
+      await model.task()
+
+      #expect(model.content == .loaded)
+      #expect(threads.value == ["locate": false, "document": false])
+    }
+  }
+
+  @Test func theSidebarAndTheDiffFollowEachOther() async {
+    await withDependencies {
+      $0.git = gitClient()
+      $0.diff = DiffClient(document: { _, _, _ in SampleDiff.document }, content: { _, _ in throw CancellationError() })
+    } operation: {
+      let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
+      await model.task()
+      let files = SampleDiff.document.files
+      #expect(model.selectedFilePath == files[0].path)
+
+      model.sidebarFileSelected(files[3].path)
+      #expect(model.selectedFilePath == files[3].path)
+      #expect(model.diff?.cursor.map { SampleDiff.document.rows[$0.row].fileIndex } == 3)
+
+      // Moving through the diff moves the sidebar's selection.
+      model.diff?.nextFile()
+      #expect(model.selectedFilePath == files[4].path)
+    }
+  }
+
+  @Test func reloadingFollowsTheDocumentOnScreen() async {
+    let followed = LockIsolated<[Int?]>([])
+    await withDependencies {
+      $0.git = gitClient()
+      $0.diff = DiffClient(
+        document: { _, _, following in
+          followed.withValue { $0.append(following?.generation) }
+          return SampleDiff.document(following: following)
+        },
+        content: { _, _ in throw CancellationError() })
+    } operation: {
+      let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
+      await model.task()
+      let diff = model.diff
+      let firstRows = model.diff?.document.nextRowID
+
+      await model.reloadButtonTapped()
+
+      // The second document continues the first, so its generation and row ids are new.
+      #expect(followed.value == [nil, 0])
+      #expect(model.diff === diff)
+      #expect(model.diff?.document.generation == 1)
+      #expect(model.diff?.document.rows.first?.id == firstRows)
+      #expect(model.content == .loaded)
+    }
+  }
+
+  @Test func comparisonsTheClientCannotBuildAreNotSupportedYet() async {
+    await withDependencies {
+      $0.git = gitClient()
+      $0.diff = DiffClient(
+        document: { _, comparison, _ in throw GitError.unsupportedComparison(comparison) },
+        content: { _, _ in throw CancellationError() })
     } operation: {
       let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .pullRequest(3))
 
@@ -123,6 +213,22 @@ import Testing
 
       #expect(model.content == .unsupported(.pullRequest(3)))
       #expect(model.subtitle == "Pull Request #3")
+      #expect(model.diff == nil)
+    }
+  }
+
+  @Test func aFailedLoadShowsTheError() async {
+    await withDependencies {
+      $0.git = gitClient()
+      $0.diff = DiffClient(
+        document: { _, _, _ in throw GitError.commandFailed(arguments: ["diff-index"], status: 128, message: "bad object") },
+        content: { _, _ in throw CancellationError() })
+    } operation: {
+      let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
+
+      await model.task()
+
+      #expect(model.content == .failed("git diff-index failed with status 128: bad object"))
     }
   }
 
@@ -151,18 +257,18 @@ import Testing
 
 @MainActor
 @Suite struct SidebarModelTests {
-  @Test func groupsByDirectoryWithRootFirst() {
+  @Test func groupsByDirectoryInDocumentOrder() {
     let model = SidebarModel()
     model.repositoryName = "project"
     model.files = [
-      ChangedFile(path: "Sources/Git/b.swift", status: .modified),
       ChangedFile(path: "README.md", status: .modified),
+      ChangedFile(path: "Sources/Git/b.swift", status: .modified),
       ChangedFile(path: "Sources/App/a.swift", status: .added),
       ChangedFile(path: "Sources/Git/a.swift", status: .untracked),
     ]
 
-    #expect(model.groups.map(\.directory) == ["", "Sources/App", "Sources/Git"])
-    #expect(model.groups[2].files.map(\.path) == ["Sources/Git/a.swift", "Sources/Git/b.swift"])
+    #expect(model.groups.map(\.directory) == ["", "Sources/Git", "Sources/App"])
+    #expect(model.groups[1].files.map(\.path) == ["Sources/Git/b.swift", "Sources/Git/a.swift"])
     #expect(model.title(for: model.groups[0]) == "project")
     #expect(model.summary == "4 changed files, 1 untracked")
   }

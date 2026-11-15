@@ -84,6 +84,67 @@ All results came from macOS 27 on an M4 Max, while the target is macOS 26.
 Unified layout was built but not benchmarked.
 Find, gutter drag-select, and most selection behaviours were assessed but not built.
 
+### How milestone 1 builds it
+
+The code is in `Sources/DiffViewer`.
+
+- `RowLayout` holds row tops as a prefix sum. Finding a row, the visible rows, and the sticky header are binary searches.
+- Row views are recycled by `RowID`. A row draws only when something it shows changes: text, colours, line numbers, the cursor, the selection, the width, or the theme.
+- A row's flat colours are layer backgrounds and cost no bitmap. Only the gutter and each side's text are bitmaps.
+- The cursor is a tint layer and a bar layer, so moving it draws nothing.
+- Each side's text is a layer inside a clipping layer. Both sides scroll sideways together, and the gutters stay put.
+- Scrolling sideways moves the text layers. A line up to 4,096 points wide is drawn whole, so it never redraws.
+- A wider line draws a window three viewports wide around the visible part, and redraws when the window is left.
+- Lines over 1,024 UTF-16 units are typeset in chunks of about 256. A chunk is styled and typeset only when drawn or hit-tested.
+- Typeset lines are cached up to 3,000 lines and 8 million UTF-16 units in all. Styling every chunk up front held about 300 MB on the long-lines sample.
+- A chunk of printable ASCII is as wide as its length times the font's advance. Other chunks are measured. Chunks never split a composed character.
+- Tabs are four characters wide from the start of the line. In a chunked line they are measured from the chunk's start, which can misplace them slightly.
+- A horizontal trackpad gesture keeps the axis of its first event, through its momentum. Shift with a mouse wheel scrolls sideways.
+- File headers are real views among the rows. One more view sticks below the toolbar, at the scroll view's automatic top inset.
+- The model loads both sides of the files nearest the viewport, at most four at a time, then highlights them in one batch, nearest first.
+- The model calls `DiffClient` and `HighlightClient` from `@concurrent` functions. With approachable concurrency, a nonisolated async closure runs on its caller's actor, and the preview highlighter does all its work when called.
+- DiffViewer is a static framework. The linker drops an object file nothing references, with the Objective-C overrides in it, so `NSView` overrides live in files that are referenced.
+- Accessibility exposes each visible line side as static text, each header as a view, and the cursor as the focused element. The per-side `NSAccessibilityNavigableStaticText` is still to build.
+
+Benchmark runs on 2026-11-15 measured the built view at 100,015 diff lines in 85 files, against the spike's custom view at 100,000.
+
+| At 100,000 lines | Milestone 1 | Spike |
+|---|---|---|
+| First frame, with placeholders | 48 to 69 ms | 23 ms, with text |
+| Visible text and colours ready | 84 to 114 ms | Not measured |
+| Slow scroll p50 / p95, frames over budget (of about 600) | 1.0 to 4.1 / 3.2 to 7.2 ms, 0 to 12 | 2.8 / 6.4 ms, 8 |
+| Fast scroll p50 / p95, frames over budget | 3.6 to 4.4 / 4.3 to 8.4 ms, 2 to 31 | 4.0 / 8.7 ms, 39 |
+| Horizontal fling at 400 points per frame, p50, frames over budget | 0.05 to 0.3 ms, 0 | 13 ms, almost all |
+| Jump, three frames, p50 | 37 to 39 ms | 18 ms |
+| Memory after scrolling | 156 to 157 MB | 97 MB |
+
+- The runs used `-DiffractionBenchmark` on a Release build, on the same M4 Max as the spike, with macOS 27.
+- The ranges span seven runs by two agents, at load averages of 7 to 19 where recorded. Slow-scroll p50 varied fourfold between runs of the same code, so compare frames over budget more than p50.
+- Text loads asynchronously, so a jump draws placeholders and then redraws when the text arrives. The spike's rows carried their text, so its jumps drew once.
+- Memory includes about 94 MB the app holds before the diff exists.
+
+The long-lines sample is one file of 1,000 lines of 2,000 to 20,000 characters, plus three of 200,000 (`-DiffractionSample long`). It does not meet the budget yet.
+
+| Long lines | Before bounding the cache | After |
+|---|---|---|
+| Slow scroll p50, frames over budget | 3.7 ms, 29 | 3.1 to 4.0 ms, 24 to 36 |
+| Fast scroll p50, frames over budget | 6.4 ms, 39 | 8.5 to 8.9 ms, 340 to 410 |
+| Horizontal fling p95, frames over budget | 51 ms, 168 | 49 to 51 ms, 167 to 169 |
+| Memory after scrolling, at the end | 418 MB, 438 MB | 254 to 276 MB, 119 to 190 MB |
+| Visible text ready | 1,458 ms | 1,400 ms |
+
+- Row bitmaps hold only 6 to 8 MB. The 300 MB was the typesetting cache, which styled every chunk of every line it had seen.
+- Fast scrolling got slower because a 23-million-unit file no longer fits the cache. Holding it all again took fast scrolling to 30 frames over budget, at 333 MB.
+- A fling redraws every long row's three-viewport window about every two frames, and committing those bitmaps dominates the main thread.
+
+The colours are four fixed palettes: light, dark, and an increased-contrast variant of each.
+
+- Text, syntax colours, and the added and removed line backgrounds come from the highlighter's theme, `HighlightTheme.standard`, which checks every syntax colour against those backgrounds.
+- The diff adds its own gutters, marks, filler, collapsed rows, and headers. Line numbers and marks reach 4.5:1 on each background they are drawn on, and 7:1 with increased contrast. A test checks every pair.
+- High-contrast appearances cannot be created by name, so the view also reads the system's Increase Contrast setting.
+- Selection and the cursor use the system accent colour, and turn grey when the view is not focused.
+- Filler is striped as well as tinted, so it differs from an empty line by more than colour.
+
 ## Inline threads
 
 A follow-up spike on 2026-11-14 tested comment threads inside the custom view.
@@ -474,9 +535,10 @@ The CLI proves to the app that the user ran it, so a repo opened from the termin
 
 - **Wrapped lines**: wrapping needs a height pass over every row; decide whether v1 wraps or only scrolls horizontally.
 - **Trackpad scrolling**: the spike scrolled programmatically; verify real trackpad scrolling early.
+- **Horizontal flings on very long lines**: lines over 4,096 points draw a window around the viewport, and a fast fling redraws every long row's window about every other frame, so the long-lines sample misses the budget on 167 of 600 frames. Drawing ahead off the main thread, or narrower tiles drawn as they enter, are the candidates. Lines under 4,096 points never redraw.
+- **Very long lines and vertical scrolling**: a file whose lines do not fit the typesetting cache retypesets each row that enters, so fast scrolling misses the budget on about 400 frames. Decide how much memory to spend on it.
 - **Refresh cases not yet covered**: expanded-context state and selection across a refresh are not built. A comparison whose base moves is mapped but not tested against real history.
 - **Files that leave the diff**: decide what is shown for a file that has comments but is reverted to its base.
-- **Horizontal flings**: long lines redraw every visible row per frame; decide whether to render rows wider than the viewport.
 - **Unified selection**: the spike's selection model is per side; unified layout mixes old and new lines in one column and needs its own rule.
 - **Reply-arrival glitch**: a SwiftUI thread draws up to 6 ms late when a reply arrives; try removing text selection from messages first.
 - **Thread recycling**: threads stay in the view hierarchy off screen; decide what happens with hundreds of threads.

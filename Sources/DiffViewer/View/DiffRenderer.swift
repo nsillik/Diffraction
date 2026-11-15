@@ -1,0 +1,283 @@
+import AppKit
+import CoreText
+import Git
+import Highlighting
+
+/// Draws the bitmaps rows are made of: gutters, text, filler hatching, and the labels of collapsed and
+/// notice rows. One per view, holding the theme, fonts, and caches they share.
+final class DiffRenderer {
+  let metrics: DiffMetrics
+  private(set) var theme: ResolvedTheme
+  private(set) var attributes: TextAttributes
+  let typeset = TypesetCache()
+  private var numbers: [Int: CTLine] = [:]
+  private var marks: [DiffRow.Role: CTLine] = [:]
+  private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+  var scale: CGFloat = 2
+  /// Bitmaps drawn so far, for measurements.
+  private(set) var bitmapsDrawn = 0
+
+  /// Text bitmaps up to this wide hold the whole line, so scrolling sideways only moves them. Wider lines
+  /// draw a window around the viewport and redraw when it is left.
+  static let maximumWholeLineWidth: CGFloat = 4_096
+
+  init(metrics: DiffMetrics, theme: ResolvedTheme) {
+    self.metrics = metrics
+    self.theme = theme
+    attributes = TextAttributes(metrics: metrics, theme: theme)
+  }
+
+  func setTheme(_ theme: ResolvedTheme) {
+    self.theme = theme
+    attributes = TextAttributes(metrics: metrics, theme: theme)
+    typeset.removeAll()
+    numbers = [:]
+    marks = [:]
+  }
+
+  // MARK: Bitmaps
+
+  /// Draws into a bitmap in points, with y increasing downward and text right side up.
+  func image(size: CGSize, opaque: Bool, _ draw: (CGContext) -> Void) -> CGImage? {
+    let width = Int(ceil(size.width * scale))
+    let height = Int(ceil(size.height * scale))
+    guard width > 0, height > 0 else { return nil }
+    bitmapsDrawn += 1
+    let alpha = opaque ? CGImageAlphaInfo.noneSkipFirst : CGImageAlphaInfo.premultipliedFirst
+    guard
+      let context = CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: colorSpace,
+        bitmapInfo: alpha.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+    else { return nil }
+    context.scaleBy(x: scale, y: scale)
+    context.translateBy(x: 0, y: size.height)
+    context.scaleBy(x: 1, y: -1)
+    context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+    draw(context)
+    return context.makeImage()
+  }
+
+  // MARK: Gutter
+
+  struct GutterKey: Hashable {
+    var line: Int
+    var role: DiffRow.Role
+    var size: CGSize
+    var numberWidth: CGFloat
+    var theme: Int
+  }
+
+  /// A side's gutter: the line number, right-aligned, then the `+` or `−` mark.
+  func gutter(_ key: GutterKey) -> CGImage? {
+    let palette = theme.palette
+    let background: RGB =
+      switch key.role {
+      case .context: palette.background
+      case .added: palette.addedGutter
+      case .removed: palette.removedGutter
+      }
+    return image(size: key.size, opaque: true) { context in
+      context.setFillColor(theme.cg(background))
+      context.fill(CGRect(origin: .zero, size: key.size))
+      let baseline = metrics.baseline(inRowOfHeight: key.size.height)
+      let number = numberLine(key.line)
+      let width = CGFloat(CTLineGetTypographicBounds(number, nil, nil, nil))
+      context.textPosition = CGPoint(x: key.numberWidth - metrics.numberPadding - width, y: baseline)
+      CTLineDraw(number, context)
+      if let mark = markLine(key.role) {
+        let markWidth = CGFloat(CTLineGetTypographicBounds(mark, nil, nil, nil))
+        context.textPosition = CGPoint(x: key.numberWidth + (metrics.markWidth - markWidth) / 2 - 2, y: baseline)
+        CTLineDraw(mark, context)
+      }
+    }
+  }
+
+  private func numberLine(_ number: Int) -> CTLine {
+    if let line = numbers[number] { return line }
+    let line = CTLineCreateWithAttributedString(
+      NSAttributedString(
+        string: String(number),
+        attributes: [
+          NSAttributedString.Key(kCTFontAttributeName as String): metrics.gutterFont,
+          NSAttributedString.Key(kCTForegroundColorAttributeName as String): theme.cg(theme.palette.secondaryText),
+        ]))
+    if numbers.count > 5_000 { numbers.removeAll(keepingCapacity: true) }
+    numbers[number] = line
+    return line
+  }
+
+  private func markLine(_ role: DiffRow.Role) -> CTLine? {
+    if let line = marks[role] { return line }
+    let text: String
+    let color: RGB
+    switch role {
+    case .context: return nil
+    case .added: (text, color) = ("+", theme.palette.addedMark)
+    // A true minus sign, which is as wide as the plus.
+    case .removed: (text, color) = ("\u{2212}", theme.palette.removedMark)
+    }
+    let line = CTLineCreateWithAttributedString(
+      NSAttributedString(
+        string: text,
+        attributes: [
+          NSAttributedString.Key(kCTFontAttributeName as String): metrics.boldFont,
+          NSAttributedString.Key(kCTForegroundColorAttributeName as String): theme.cg(color),
+        ]))
+    marks[role] = line
+    return line
+  }
+
+  // MARK: Filler
+
+  struct FillerKey: Hashable {
+    var size: CGSize
+    /// The row's top modulo the stripe period, so stripes run on unbroken across rows.
+    var phase: CGFloat
+    var theme: Int
+  }
+
+  static let stripePeriod: CGFloat = 8
+
+  /// A side with no line: a plain fill with diagonal stripes, so filler differs from an empty line by
+  /// more than colour.
+  func filler(_ key: FillerKey) -> CGImage? {
+    image(size: key.size, opaque: true) { context in
+      context.setFillColor(theme.cg(theme.palette.filler))
+      context.fill(CGRect(origin: .zero, size: key.size))
+      context.setStrokeColor(theme.cg(theme.palette.fillerStripe))
+      context.setLineWidth(1)
+      let period = Self.stripePeriod
+      let height = key.size.height
+      // Lines where x + documentY is a multiple of the period.
+      var x = -key.phase - height
+      while x < key.size.width + height {
+        context.move(to: CGPoint(x: x, y: 0))
+        context.addLine(to: CGPoint(x: x - height, y: height))
+        x += period
+      }
+      context.strokePath()
+    }
+  }
+
+  // MARK: Labels
+
+  /// One line of secondary text, for collapsed rows and notices.
+  func label(_ text: String, size: CGSize, bold: Bool = false) -> CGImage? {
+    let line = CTLineCreateWithAttributedString(
+      NSAttributedString(
+        string: text,
+        attributes: [
+          NSAttributedString.Key(kCTFontAttributeName as String): bold ? metrics.boldFont : metrics.font,
+          NSAttributedString.Key(kCTForegroundColorAttributeName as String): theme.cg(theme.palette.secondaryText),
+        ]))
+    let width = min(size.width, ceil(CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))) + 2)
+    return image(size: CGSize(width: width, height: size.height), opaque: false) { context in
+      context.textPosition = CGPoint(x: 0, y: metrics.baseline(inRowOfHeight: size.height))
+      CTLineDraw(line, context)
+    }
+  }
+
+  // MARK: Text
+
+  /// What one side's text bitmap shows.
+  enum TextContent: Hashable {
+    case line(TypesetCache.Key)
+    /// The text has not arrived. The number varies the placeholder's width from line to line.
+    case placeholder(line: Int)
+    case failed
+  }
+
+  struct TextKey: Hashable {
+    var content: TextContent
+    var selection: Range<Int>?
+    var selectionContinues: Bool
+    var focused: Bool
+    var height: CGFloat
+    var theme: Int
+  }
+
+  /// A rendered text bitmap and the span of the line it covers, in line coordinates.
+  struct RenderedText {
+    var image: CGImage?
+    var minX: CGFloat
+    var maxX: CGFloat
+    /// Whether the bitmap holds everything there is to see, so no sideways scroll needs a redraw.
+    var isComplete: Bool
+  }
+
+  /// The width the text layer must cover: the line, or the whole scrollable width when the selection runs
+  /// on past the end of the line.
+  func contentWidth(_ key: TextKey, line: TypesetLine?, scrollableWidth: CGFloat) -> CGFloat {
+    switch key.content {
+    case .line:
+      let width = (line?.width ?? 0) + metrics.textInset
+      return key.selectionContinues ? max(width + metrics.advance, scrollableWidth) : width
+    case let .placeholder(number): return placeholderWidth(number) + metrics.textInset
+    case .failed: return metrics.advance * 4
+    }
+  }
+
+  /// Draws a side's text, or the part of it around the visible span when the line is very long.
+  func text(
+    _ key: TextKey, line: TypesetLine?, visibleMinX: CGFloat, visibleWidth: CGFloat, scrollableWidth: CGFloat
+  ) -> RenderedText {
+    let total = contentWidth(key, line: line, scrollableWidth: scrollableWidth)
+    var minX: CGFloat = 0
+    var maxX = total
+    var isComplete = true
+    if total > Self.maximumWholeLineWidth {
+      minX = max(0, floor(visibleMinX - visibleWidth))
+      maxX = min(total, ceil(visibleMinX + visibleWidth * 2))
+      isComplete = false
+    }
+    guard maxX > minX else { return RenderedText(image: nil, minX: 0, maxX: 0, isComplete: true) }
+    let size = CGSize(width: maxX - minX, height: key.height)
+    let image = image(size: size, opaque: false) { context in
+      context.translateBy(x: -minX, y: 0)
+      switch key.content {
+      case .line:
+        guard let line else { return }
+        drawSelection(key, line: line, context: context, maxX: maxX)
+        let baseline = metrics.baseline(inRowOfHeight: key.height)
+        for segment in line.segments(overlapping: minX, maxX) {
+          context.textPosition = CGPoint(x: segment.x, y: baseline)
+          CTLineDraw(line.line(segment), context)
+        }
+      case let .placeholder(number):
+        let height = max(4, floor(metrics.lineHeight * 0.42))
+        let rect = CGRect(
+          x: 0, y: floor((key.height - height) / 2), width: placeholderWidth(number), height: height)
+        context.setFillColor(theme.cg(theme.palette.placeholder))
+        context.addPath(CGPath(roundedRect: rect, cornerWidth: height / 2, cornerHeight: height / 2, transform: nil))
+        context.fillPath()
+      case .failed:
+        // The text could not be loaded. A dash marks each line, and the file header says why.
+        let dash = CTLineCreateWithAttributedString(
+          NSAttributedString(
+            string: "\u{2014}",
+            attributes: [
+              NSAttributedString.Key(kCTFontAttributeName as String): metrics.font,
+              NSAttributedString.Key(kCTForegroundColorAttributeName as String): theme.cg(theme.palette.secondaryText),
+            ]))
+        context.textPosition = CGPoint(x: 0, y: metrics.baseline(inRowOfHeight: key.height))
+        CTLineDraw(dash, context)
+      }
+    }
+    return RenderedText(image: image, minX: minX, maxX: maxX, isComplete: isComplete)
+  }
+
+  private func drawSelection(_ key: TextKey, line: TypesetLine, context: CGContext, maxX: CGFloat) {
+    guard let range = key.selection else { return }
+    context.setFillColor(key.focused ? theme.selection : theme.inactiveSelection)
+    let start = line.x(at: range.lowerBound)
+    let end = key.selectionContinues ? maxX : line.x(at: range.upperBound)
+    guard end > start else { return }
+    context.fill(CGRect(x: start, y: 0, width: end - start, height: key.height))
+  }
+
+  /// A width between 12 and 60 characters that varies with the line number but not between draws.
+  private func placeholderWidth(_ number: Int) -> CGFloat {
+    let hash = UInt32(truncatingIfNeeded: number &* 2_654_435_761) >> 16
+    return CGFloat(12 + Int(hash % 48)) * metrics.advance
+  }
+}

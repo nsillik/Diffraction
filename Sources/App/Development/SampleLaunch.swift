@@ -1,0 +1,101 @@
+import AppKit
+import Dependencies
+import DiffViewer
+import Foundation
+import Git
+import Highlighting
+
+/// Runs the app against a sample document instead of git, for development before the live diff client
+/// exists and for measurements.
+///
+/// Set `DIFFRACTION_SAMPLE` in the environment, or pass `-DiffractionSample <value>` as launch arguments:
+///
+/// | Value | Document |
+/// |---|---|
+/// | `sample` | ``SampleDiff``, a small real working-tree diff. |
+/// | `synthetic:<lines>` | A generated diff of about that many lines, such as `synthetic:100000`. |
+/// | `long` | One generated file of very long lines. |
+///
+/// Every window shows the sample, whatever repository it opens, and a bare launch opens one window for it
+/// instead of the open panel. Highlighting uses the pattern-based preview highlighter.
+nonisolated enum SampleLaunch: Equatable, Sendable {
+  case sample
+  case synthetic(lines: Int)
+  case longLines
+
+  static let current: SampleLaunch? = {
+    let arguments = ProcessInfo.processInfo.arguments
+    let value =
+      arguments.firstIndex(of: "-DiffractionSample").flatMap { index in
+        arguments.indices.contains(index + 1) ? arguments[index + 1] : nil
+      } ?? ProcessInfo.processInfo.environment["DIFFRACTION_SAMPLE"]
+    return value.flatMap { SampleLaunch($0) }
+  }()
+
+  init?(_ value: String) {
+    switch value {
+    case "sample", "1", "YES": self = .sample
+    case "long": self = .longLines
+    default:
+      guard value.hasPrefix("synthetic:"), let lines = Int(value.dropFirst("synthetic:".count)), lines > 0 else {
+        return nil
+      }
+      self = .synthetic(lines: lines)
+    }
+  }
+
+  /// Where `-DiffractionBenchmark <path>` asks for measurements to be written. With a sample launch, the
+  /// app measures the diff view on the sample (see ``DiffViewBenchmark``), writes JSON, and quits.
+  static let benchmarkOutput: String? = {
+    let arguments = ProcessInfo.processInfo.arguments
+    guard let index = arguments.firstIndex(of: "-DiffractionBenchmark"), arguments.indices.contains(index + 1) else {
+      return nil
+    }
+    return arguments[index + 1]
+  }()
+
+  @MainActor
+  static func runBenchmark(writingTo path: String) async {
+    @Dependency(\.diff) var diff
+    @Dependency(\.git) var git
+    do {
+      let repository = try await git.locateRepository("/Benchmark")
+      let document = try await diff.document(repository, .workingTree, nil)
+      let results = await DiffViewBenchmark.run(document: document, repository: repository)
+      let data = try JSONSerialization.data(withJSONObject: results, options: [.prettyPrinted, .sortedKeys])
+      try data.write(to: URL(fileURLWithPath: path))
+    } catch {
+      FileHandle.standardError.write(Data("Benchmark failed: \(error)\n".utf8))
+    }
+    NSApp.terminate(nil)
+  }
+
+  /// The folder name the sample window is titled with.
+  var windowPath: String {
+    switch self {
+    case .sample: "/Sample"
+    case let .synthetic(lines): "/Synthetic \(lines.formatted()) lines"
+    case .longLines: "/Long lines"
+    }
+  }
+
+  func prepare(_ dependencies: inout DependencyValues) {
+    switch self {
+    case .sample:
+      dependencies.diff = .sample
+    case let .synthetic(lines):
+      dependencies.diff = SyntheticDiff(lines: lines, longLines: false).client
+    case .longLines:
+      dependencies.diff = SyntheticDiff(lines: 1_000, longLines: true).client
+    }
+    dependencies.highlighter = .preview
+    // Any folder stands in for a repository, so no git runs.
+    dependencies.git = GitClient(
+      locateRepository: { path in
+        Repository(
+          topLevel: path, gitDirectory: path + "/.git", commonDirectory: path + "/.git",
+          head: .branch("main", commit: nil), disablesFSMonitor: true)
+      },
+      changedFiles: { _, _ in [] })
+  }
+}

@@ -1,0 +1,302 @@
+import AppKit
+import Git
+
+/// Everything a row view shows, worked out by the document view. Comparing it to what is drawn decides
+/// what to redraw, so a row redraws only when something it shows has changed.
+struct RowContent {
+  var kind: DiffRow.Kind
+  var size: CGSize
+  /// The row's top in the document, for the phase of the filler stripes.
+  var top: CGFloat
+  var columns: ColumnLayout
+  var cursor: DiffSide?
+  var focused: Bool
+  /// For line rows: each side's line and text, or nil for filler.
+  var old: Side?
+  var new: Side?
+  /// For collapsed and notice rows.
+  var label: String?
+
+  struct Side {
+    var line: Int
+    var role: DiffRow.Role
+    var text: DiffRenderer.TextKey
+  }
+
+  func side(_ side: DiffSide) -> Side? { side == .old ? old : new }
+}
+
+/// One recycled row: a line row's two sides, or a collapsed or notice row across both.
+///
+/// Flat colours are layer backgrounds, so they cost no bitmap. Only the gutter and the text are bitmaps,
+/// and the text sits in its own layer inside a clipping layer, so scrolling sideways moves it without
+/// redrawing. The cursor is a layer that is shown or hidden. Events go to the document view.
+final class RowView: NSView {
+  var rowIndex = 0
+  var rowID: RowID?
+
+  private final class SideLayers {
+    let background = CALayer()
+    let gutter = CALayer()
+    let clip = CALayer()
+    let text = CALayer()
+    var backgroundKey: AnyHashable?
+    var gutterKey: DiffRenderer.GutterKey?
+    var textKey: DiffRenderer.TextKey?
+    var rendered: DiffRenderer.RenderedText?
+  }
+
+  private let sides = [SideLayers(), SideLayers()]
+  private let separator = CALayer()
+  private let span = CALayer()
+  private let spanLabel = CALayer()
+  private let cursorFill = CALayer()
+  private let cursorBar = CALayer()
+  private var spanKey: AnyHashable?
+  private var frameKey: AnyHashable?
+
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    wantsLayer = true
+    layerContentsRedrawPolicy = .never
+    let none: [String: any CAAction] = [
+      "position": NSNull(), "bounds": NSNull(), "contents": NSNull(), "hidden": NSNull(),
+      "backgroundColor": NSNull(), "frame": NSNull(), "sublayers": NSNull(), "onOrderIn": NSNull(),
+      "onOrderOut": NSNull(),
+    ]
+    let all = [span, spanLabel, separator, cursorFill, cursorBar] + sides.flatMap { [$0.background, $0.gutter, $0.clip, $0.text] }
+    for layer in all { layer.actions = none }
+    for side in sides {
+      side.clip.masksToBounds = true
+      side.clip.addSublayer(side.text)
+      side.text.anchorPoint = .zero
+      side.gutter.contentsGravity = .topLeft
+      side.background.contentsGravity = .topLeft
+    }
+    spanLabel.anchorPoint = .zero
+    spanLabel.contentsGravity = .topLeft
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+  override var isFlipped: Bool { true }
+  override var isOpaque: Bool { true }
+  override var wantsUpdateLayer: Bool { true }
+  override func updateLayer() {}
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+  override func makeBackingLayer() -> CALayer {
+    let layer = super.makeBackingLayer()
+    for side in sides {
+      layer.addSublayer(side.background)
+      layer.addSublayer(side.gutter)
+      layer.addSublayer(side.clip)
+    }
+    layer.addSublayer(span)
+    layer.addSublayer(spanLabel)
+    layer.addSublayer(separator)
+    layer.addSublayer(cursorFill)
+    layer.addSublayer(cursorBar)
+    return layer
+  }
+
+  /// Brings the layers up to date with `content`, drawing only what differs from last time.
+  func update(
+    _ content: RowContent, horizontalOffset: CGFloat, scrollableWidth: CGFloat, renderer: DiffRenderer,
+    typeset: (TypesetCache.Key) -> TypesetLine?
+  ) {
+    guard let layer else { return }
+    let theme = renderer.theme
+    let palette = theme.palette
+    layer.contentsScale = renderer.scale
+    layer.backgroundColor = theme.cg(palette.background)
+    let isLine = content.kind == .context || content.kind == .change
+    let height = content.size.height
+
+    // Geometry.
+    let geometry = AnyHashable([content.size.width, content.size.height, content.columns.numberWidth])
+    if geometry != frameKey {
+      frameKey = geometry
+      for side in DiffSide.allCases {
+        let layers = sides[side.index]
+        let column = content.columns.side(side)
+        layers.background.frame = CGRect(x: column.minX, y: 0, width: column.width, height: height)
+        layers.gutter.frame = CGRect(x: column.minX, y: 0, width: content.columns.gutterWidth, height: height)
+        let text = content.columns.text(side)
+        layers.clip.frame = CGRect(x: text.minX, y: 0, width: text.width, height: height)
+      }
+      separator.frame = CGRect(x: content.columns.separatorX, y: 0, width: content.columns.separatorWidth, height: height)
+      span.frame = CGRect(origin: .zero, size: content.size)
+    }
+    separator.backgroundColor = theme.cg(palette.separator)
+    separator.isHidden = !isLine
+
+    // Line sides.
+    for side in DiffSide.allCases {
+      let layers = sides[side.index]
+      layers.background.isHidden = !isLine
+      layers.gutter.isHidden = !isLine
+      layers.clip.isHidden = !isLine
+      guard isLine else { continue }
+      if let cell = content.side(side) {
+        updateBackground(layers, key: AnyHashable([AnyHashable("cell"), AnyHashable(cell.role), AnyHashable(theme.generation)])) {
+          layers.background.contents = nil
+          layers.background.backgroundColor = theme.cg(self.background(for: cell.role, palette: palette))
+        }
+        let gutterKey = DiffRenderer.GutterKey(
+          line: cell.line, role: cell.role, size: CGSize(width: content.columns.gutterWidth, height: height),
+          numberWidth: content.columns.numberWidth, theme: theme.generation)
+        if gutterKey != layers.gutterKey {
+          layers.gutterKey = gutterKey
+          layers.gutter.contents = renderer.gutter(gutterKey)
+          layers.gutter.contentsScale = renderer.scale
+        }
+        layers.clip.isHidden = false
+        updateText(
+          layers, cell: cell, offset: horizontalOffset, scrollableWidth: scrollableWidth, renderer: renderer,
+          typeset: typeset)
+      } else {
+        let size = CGSize(width: content.columns.side(side).width, height: height)
+        let fillerKey = DiffRenderer.FillerKey(
+          size: size, phase: content.top.truncatingRemainder(dividingBy: DiffRenderer.stripePeriod),
+          theme: theme.generation)
+        updateBackground(layers, key: fillerKey) {
+          layers.background.backgroundColor = nil
+          layers.background.contents = renderer.filler(fillerKey)
+          layers.background.contentsScale = renderer.scale
+        }
+        layers.gutter.isHidden = true
+        layers.clip.isHidden = true
+        layers.textKey = nil
+      }
+    }
+
+    // Collapsed and notice rows span both sides.
+    span.isHidden = isLine
+    spanLabel.isHidden = isLine
+    if !isLine {
+      let background = content.kind == .collapsed ? palette.collapsedBackground : palette.background
+      span.backgroundColor = theme.cg(background)
+      let x = content.columns.gutterWidth + renderer.metrics.textInset
+      let labelSize = CGSize(width: max(0, content.size.width - x), height: height)
+      let key = AnyHashable([AnyHashable(content.label ?? ""), AnyHashable(labelSize.width), AnyHashable(height), AnyHashable(theme.generation)])
+      if key != spanKey {
+        spanKey = key
+        let image = content.label.flatMap { renderer.label($0, size: labelSize) }
+        spanLabel.contents = image
+        spanLabel.contentsScale = renderer.scale
+        let width = image.map { CGFloat($0.width) / renderer.scale } ?? 0
+        spanLabel.frame = CGRect(x: x, y: 0, width: width, height: height)
+      }
+    } else {
+      spanKey = nil
+    }
+
+    // The cursor: a tint over its side, or over the whole row for rows that span both sides, and a bar at
+    // the side's leading edge.
+    if let cursor = content.cursor {
+      let column = isLine ? content.columns.side(cursor) : CGRect(origin: .zero, size: content.size)
+      cursorFill.frame = CGRect(x: column.minX, y: 0, width: column.width, height: height)
+      cursorFill.backgroundColor = content.focused ? theme.cursorFill : theme.inactiveCursorFill
+      let barX = content.columns.side(cursor).minX
+      cursorBar.frame = CGRect(x: barX, y: 0, width: 3, height: height)
+      cursorBar.backgroundColor = content.focused ? theme.accent : theme.inactiveCursorBar
+      cursorFill.isHidden = false
+      cursorBar.isHidden = false
+    } else {
+      cursorFill.isHidden = true
+      cursorBar.isHidden = true
+    }
+  }
+
+  private func updateBackground(_ layers: SideLayers, key: AnyHashable, _ apply: () -> Void) {
+    guard key != layers.backgroundKey else { return }
+    layers.backgroundKey = key
+    apply()
+  }
+
+  private func background(for role: DiffRow.Role, palette: DiffPalette) -> RGB {
+    switch role {
+    case .context: palette.background
+    case .added: palette.addedBackground
+    case .removed: palette.removedBackground
+    }
+  }
+
+  private func updateText(
+    _ layers: SideLayers, cell: RowContent.Side, offset: CGFloat, scrollableWidth: CGFloat, renderer: DiffRenderer,
+    typeset: (TypesetCache.Key) -> TypesetLine?
+  ) {
+    let visibleWidth = layers.clip.bounds.width
+    let lineOffset = offset
+    let inset = renderer.metrics.textInset
+    var needsDraw = cell.text != layers.textKey
+    if !needsDraw, let rendered = layers.rendered, !rendered.isComplete {
+      needsDraw = lineOffset - inset < rendered.minX || lineOffset - inset + visibleWidth > rendered.maxX
+    }
+    if needsDraw {
+      var line: TypesetLine?
+      if case let .line(key) = cell.text.content { line = typeset(key) }
+      let rendered = renderer.text(
+        cell.text, line: line, visibleMinX: lineOffset - inset, visibleWidth: visibleWidth,
+        scrollableWidth: scrollableWidth)
+      layers.textKey = cell.text
+      layers.rendered = rendered
+      layers.text.contents = rendered.image
+      layers.text.contentsScale = renderer.scale
+      layers.text.bounds = CGRect(x: 0, y: 0, width: rendered.maxX - rendered.minX, height: cell.text.height)
+    }
+    if let rendered = layers.rendered {
+      layers.text.position = CGPoint(x: inset + rendered.minX - lineOffset, y: 0)
+    }
+  }
+
+  /// Moves each side's text for a new horizontal offset, redrawing only a very long line's window.
+  func scrollText(
+    to offset: CGFloat, content: RowContent, scrollableWidth: CGFloat, renderer: DiffRenderer,
+    typeset: (TypesetCache.Key) -> TypesetLine?
+  ) {
+    for side in DiffSide.allCases {
+      guard let cell = content.side(side), !sides[side.index].clip.isHidden else { continue }
+      updateText(
+        sides[side.index], cell: cell, offset: offset, scrollableWidth: scrollableWidth, renderer: renderer,
+        typeset: typeset)
+    }
+  }
+
+  /// The bytes of every bitmap this row holds, for measurements.
+  var bitmapBytes: Int {
+    var layers = [spanLabel]
+    for side in sides { layers += [side.background, side.gutter, side.text] }
+    return layers.reduce(0) { total, layer in
+      guard let contents = layer.contents else { return total }
+      let image = contents as! CGImage
+      return total + image.bytesPerRow * image.height
+    }
+  }
+
+  /// The text key last drawn on a side, for tests.
+  func drawnTextKey(_ side: DiffSide) -> DiffRenderer.TextKey? {
+    sides[side.index].clip.isHidden ? nil : sides[side.index].textKey
+  }
+
+  /// Forgets what was drawn, so the next update draws everything. Used when a view is reused.
+  func reset() {
+    for side in sides {
+      side.backgroundKey = nil
+      side.gutterKey = nil
+      side.textKey = nil
+      side.rendered = nil
+      side.text.contents = nil
+      side.gutter.contents = nil
+      side.background.contents = nil
+    }
+    spanKey = nil
+    frameKey = nil
+    spanLabel.contents = nil
+  }
+}
+
+extension DiffSide {
+  var index: Int { self == .old ? 0 : 1 }
+}

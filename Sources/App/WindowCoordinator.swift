@@ -85,6 +85,11 @@ final class WindowCoordinator {
     }
   }
 
+  /// Opens a window for the sample document, which needs no repository or trust (see ``SampleLaunch``).
+  func openSampleWindow(path: String) {
+    openWindow(path: path, comparison: .workingTree)
+  }
+
   func openRepositoryMenuItemSelected() {
     let panel = NSOpenPanel()
     panel.canChooseDirectories = true
@@ -154,6 +159,10 @@ final class WindowCoordinator {
     }
     windows.append(window)
     window.show(cascadingFrom: windows.dropLast().last?.window)
+    // A development run drives the first window (see DevelopmentDriver).
+    if DevelopmentDriver.script != nil, windows.count == 1 {
+      Task { await DevelopmentDriver.run(in: window.window) }
+    }
     logger.info("Opened window \(window.window.windowNumber) for \(path, privacy: .public); \(self.windows.count) open")
     NSApp.activate()
   }

@@ -148,6 +148,7 @@ let project = Project(
     tests("Git", testing: "Git"),
     tests("ReviewStore", testing: "ReviewStore"),
     tests("Highlighting", testing: "Highlighting"),
+    tests("DiffViewer", testing: "DiffViewer"),
     // Hosted by the app, which skips its bare-launch open panel under tests.
     .target(
       name: "DiffractionTests",
@@ -164,7 +165,7 @@ let project = Project(
     .scheme(
       name: "Diffraction",
       buildAction: .buildAction(targets: ["Diffraction", "DiffractionCLI"]),
-      testAction: .targets(["GitTests", "ReviewStoreTests", "HighlightingTests", "DiffractionTests"]),
+      testAction: .targets(["GitTests", "ReviewStoreTests", "HighlightingTests", "DiffViewerTests", "DiffractionTests"]),
       runAction: .runAction(executable: "Diffraction")
     ),
     .scheme(

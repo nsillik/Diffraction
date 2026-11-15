@@ -1,0 +1,701 @@
+import AppKit
+import Git
+import Highlighting
+
+/// The scroll view's document view. It is as tall as every row, but holds views only for the rows near the
+/// viewport: recycled row views for lines, collapsed regions, and notices, and header views for files.
+///
+/// Rows are positioned from ``RowLayout``'s prefix sums. A row draws when it enters the viewport or when
+/// something it shows changes, such as text arriving, the cursor, or the selection. Scrolling sideways
+/// moves each row's text layers instead of redrawing them.
+final class DiffDocumentView: NSView {
+  private(set) var model: DiffViewModel
+  weak var scrollView: DiffScrollView?
+  let metrics = DiffMetrics()
+  private(set) var renderer: DiffRenderer
+  private(set) var layout: RowLayout
+  private(set) var columns: ColumnLayout
+  private var stats: [FileStats] = []
+  private var headerContents: [FileHeaderContent?] = []
+  private var largestLineNumber = 1
+
+  /// How far both sides' text is scrolled to the left.
+  private(set) var horizontalOffset: CGFloat = 0
+  /// The widest line of any loaded file, in points, which bounds sideways scrolling.
+  private var widestLine: CGFloat = 0
+  private var widestLineOfFile: [Int: CGFloat] = [:]
+
+  private var rowViews: [RowID: RowView] = [:]
+  private var headerViews: [RowID: FileHeaderView] = [:]
+  private var rowPool: [RowView] = []
+  private var headerPool: [FileHeaderView] = []
+  private var themeGeneration = 0
+  let accessibility = DiffAccessibility()
+
+  /// Rows beyond the viewport kept tiled, so a small scroll shows rows that are already drawn.
+  private let overscan: CGFloat = 240
+  /// Counters for measurements and tests: row view updates, tiling passes, and replacements shown.
+  private(set) var rowUpdates = 0
+  private(set) var tileCount = 0
+  private(set) var replacements = 0
+  /// True while a replacement swaps the layout, so nothing tiles at the old scroll position.
+  private var isReplacing = false
+
+  init(model: DiffViewModel) {
+    self.model = model
+    let theme = ResolvedTheme(
+      appearance: NSApp?.effectiveAppearance ?? NSAppearance(named: .aqua)!,
+      increaseContrast: DiffScrollView.increasesContrast, generation: 0)
+    renderer = DiffRenderer(metrics: metrics, theme: theme)
+    layout = RowLayout(document: model.document, metrics: metrics.rows)
+    columns = ColumnLayout(width: 0, largestLineNumber: 1, metrics: metrics)
+    super.init(frame: .zero)
+    wantsLayer = true
+    layerContentsRedrawPolicy = .never
+    accessibility.view = self
+    documentDidChange()
+    model.view = self
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+  override var isFlipped: Bool { true }
+  override var isOpaque: Bool { true }
+  override var acceptsFirstResponder: Bool { true }
+  override var wantsUpdateLayer: Bool { true }
+  override func updateLayer() {
+    layer?.backgroundColor = renderer.theme.cg(renderer.theme.palette.background)
+  }
+
+  /// Shows a different model, such as a new window's.
+  func setModel(_ model: DiffViewModel) {
+    guard model !== self.model else { return }
+    self.model = model
+    model.view = self
+    documentDidChange()
+  }
+
+  // MARK: Document
+
+  private func documentDidChange() {
+    rebuildLayout()
+    for view in rowViews.values { recycle(view) }
+    for view in headerViews.values { recycle(view) }
+    rowViews = [:]
+    headerViews = [:]
+    accessibility.documentDidChange()
+    tile()
+    scrollView?.documentDidChange()
+  }
+
+  /// Lays out the model's document. Views stay where they are until the next tile.
+  private func rebuildLayout() {
+    let document = model.document
+    layout = RowLayout(document: document, metrics: metrics.rows)
+    stats = FileStats.compute(document)
+    headerContents = Array(repeating: nil, count: document.files.count)
+    largestLineNumber = document.files.reduce(1) { max($0, $1.old?.lineCount ?? 0, $1.new?.lineCount ?? 0) }
+    widestLineOfFile = [:]
+    widestLine = 0
+    for fileIndex in document.files.indices { measureWidestLine(fileIndex) }
+    horizontalOffset = min(horizontalOffset, maximumHorizontalOffset)
+    updateColumns()
+    resizeToFit()
+  }
+
+  /// Shows a replacement document without moving the reader.
+  ///
+  /// The anchor is the cursor's row if it was on screen, and otherwise the top visible row. `newRow` finds
+  /// the anchor's row in the new document, which then sits at the same height on screen. The view tiles
+  /// once, after the scroll position is restored, so no row is drawn at the old position first.
+  private func replaceKeepingPlace(previousCursor: DiffCursor?, newRow: (Int) -> Int?) {
+    guard let scrollView else {
+      documentDidChange()
+      return
+    }
+    let reading = scrollView.readingViewport
+    let visibleTop = scrollView.visibleTop
+    var anchor: (old: Int, new: Int)?
+    if let previousCursor, let cursor = model.cursor,
+      layout.rows(within: reading.minY, reading.maxY).contains(previousCursor.row)
+    {
+      anchor = (previousCursor.row, cursor.row)
+    } else if let top = layout.row(at: reading.minY), let new = newRow(top) {
+      anchor = (top, new)
+    }
+    let offset = anchor.map { layout.top(of: $0.old) - visibleTop }
+    isReplacing = true
+    rebuildLayout()
+    accessibility.documentDidChange()
+    if let anchor, let offset, anchor.new < layout.rowCount {
+      scrollView.scroll(toVisibleTop: layout.top(of: anchor.new) - offset, forCommand: true)
+    }
+    isReplacing = false
+    replacements += 1
+    tile(forceUpdate: true)
+    scrollView.documentDidChange()
+  }
+
+  private func updateColumns() {
+    columns = ColumnLayout(width: bounds.width, largestLineNumber: largestLineNumber, metrics: metrics)
+  }
+
+  /// Makes the view as tall as its rows and as wide as the clip view.
+  func resizeToFit() {
+    let width = scrollView?.contentView.bounds.width ?? bounds.width
+    let size = NSSize(width: width, height: layout.height)
+    if frame.size != size { setFrameSize(size) }
+  }
+
+  override func setFrameSize(_ newSize: NSSize) {
+    let widthChanged = newSize.width != frame.width
+    super.setFrameSize(newSize)
+    if widthChanged {
+      updateColumns()
+      horizontalOffset = min(horizontalOffset, maximumHorizontalOffset)
+      tile(forceUpdate: true)
+    }
+  }
+
+  func header(forFile index: Int) -> FileHeaderContent {
+    if let content = headerContents[index] { return content }
+    let content = FileHeaderContent(file: model.document.files[index], fileIndex: index, stats: stats[index])
+    headerContents[index] = content
+    return content
+  }
+
+  // MARK: Tiling
+
+  /// The part of the document under the scroll view, including what shows through the toolbar.
+  private var tilingRect: CGRect {
+    scrollView?.contentView.bounds ?? visibleRect
+  }
+
+  /// Places views for the rows near the viewport, reusing views of rows that left it.
+  ///
+  /// A row that stays in view keeps its view and only moves. A new row's view is drawn. With
+  /// `forceUpdate`, every row is brought up to date, such as after the cursor moves.
+  func tile(forceUpdate: Bool = false) {
+    guard !isReplacing else { return }
+    tileCount += 1
+    guard !layout.isEmpty, bounds.width > 0 else {
+      for view in rowViews.values { recycle(view) }
+      rowViews = [:]
+      return
+    }
+    let rect = tilingRect
+    guard rect.height > 0 else { return }
+    let range = layout.rows(overlapping: rect.minY - overscan, rect.maxY + overscan)
+    let rows = model.document.rows
+    var keptRows: [RowID: RowView] = [:]
+    var keptHeaders: [RowID: FileHeaderView] = [:]
+    keptRows.reserveCapacity(range.count)
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    for index in range {
+      let row = rows[index]
+      let frame = CGRect(x: 0, y: layout.top(of: index), width: bounds.width, height: layout.height(of: index))
+      if row.kind == .fileHeader {
+        let view = headerViews.removeValue(forKey: row.id) ?? dequeueHeader()
+        view.rowIndex = index
+        view.rowID = row.id
+        if view.frame != frame { view.frame = frame }
+        view.configure(header(forFile: row.fileIndex), theme: renderer.theme)
+        keptHeaders[row.id] = view
+        continue
+      }
+      let existing = rowViews.removeValue(forKey: row.id)
+      let view = existing ?? dequeueRow()
+      let moved = view.rowIndex != index
+      view.rowIndex = index
+      view.rowID = row.id
+      if view.frame != frame { view.frame = frame }
+      // A kept row can still show new line numbers, after lines were inserted above it in its file.
+      if existing == nil || forceUpdate || moved { update(view) }
+      keptRows[row.id] = view
+    }
+    for view in rowViews.values { recycle(view) }
+    for view in headerViews.values { recycle(view) }
+    rowViews = keptRows
+    headerViews = keptHeaders
+    CATransaction.commit()
+    scrollView?.updateStickyHeader()
+    reportViewport()
+  }
+
+  private func dequeueRow() -> RowView {
+    if let view = rowPool.popLast() {
+      view.isHidden = false
+      return view
+    }
+    let view = RowView(frame: .zero)
+    addSubview(view, positioned: .below, relativeTo: nil)
+    return view
+  }
+
+  private func dequeueHeader() -> FileHeaderView {
+    if let view = headerPool.popLast() {
+      view.isHidden = false
+      return view
+    }
+    let view = FileHeaderView(frame: .zero)
+    addSubview(view)
+    return view
+  }
+
+  private func recycle(_ view: RowView) {
+    view.isHidden = true
+    view.rowID = nil
+    view.reset()
+    rowPool.append(view)
+  }
+
+  private func recycle(_ view: FileHeaderView) {
+    view.isHidden = true
+    view.rowID = nil
+    headerPool.append(view)
+  }
+
+  /// Brings every tiled row up to date, for changes that can affect any of them.
+  func updateVisibleRows() {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    for view in rowViews.values { update(view) }
+    for view in headerViews.values {
+      view.configure(header(forFile: model.document.rows[view.rowIndex].fileIndex), theme: renderer.theme)
+    }
+    CATransaction.commit()
+    scrollView?.updateStickyHeader()
+  }
+
+  private func updateRows(where predicate: (Int) -> Bool) {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    for view in rowViews.values where predicate(view.rowIndex) { update(view) }
+    CATransaction.commit()
+  }
+
+  private func update(_ view: RowView) {
+    rowUpdates += 1
+    view.update(
+      content(forRow: view.rowIndex), horizontalOffset: horizontalOffset, scrollableWidth: scrollableTextWidth,
+      renderer: renderer, typeset: typesetLine)
+  }
+
+  /// Tells the model which rows are wholly visible, so it can load text near them.
+  func reportViewport() {
+    guard let scrollView else { return }
+    let viewport = scrollView.readingViewport
+    let visible = layout.rows(within: viewport.minY, viewport.maxY)
+    let top = layout.row(at: scrollView.visibleTop).map(layout.file(of:))
+    model.viewportChanged(visibleRows: visible, topFile: top, byUser: !scrollView.isScrollingForCommand)
+  }
+
+  // MARK: Row content
+
+  var isFocused: Bool {
+    window?.firstResponder === self && window?.isKeyWindow == true
+  }
+
+  func content(forRow index: Int) -> RowContent {
+    let document = model.document
+    let row = document.rows[index]
+    let height = layout.height(of: index)
+    var content = RowContent(
+      kind: row.kind, size: CGSize(width: bounds.width, height: height), top: layout.top(of: index), columns: columns,
+      cursor: model.cursor?.row == index ? model.cursor?.side : nil, focused: isFocused)
+    switch row.kind {
+    case .context, .change:
+      content.old = side(of: row, index: index, side: .old, height: height)
+      content.new = side(of: row, index: index, side: .new, height: height)
+    case .collapsed:
+      content.label = collapsedLabel(index)
+    case .notice:
+      content.label = noticeLabel(document.files[row.fileIndex])
+    case .fileHeader:
+      break
+    }
+    return content
+  }
+
+  private func side(of row: DiffRow, index: Int, side: DiffSide, height: CGFloat) -> RowContent.Side? {
+    guard let cell = row.cell(on: side) else { return nil }
+    let text = model.text(file: row.fileIndex, side: side)
+    let content: DiffRenderer.TextContent
+    var selection: Range<Int>?
+    var continues = false
+    if let fileContent = text.content, cell.line <= fileContent.lineCount {
+      let key = TypesetCache.Key(blob: fileContent.id, line: cell.line, highlighted: text.highlight != nil)
+      content = .line(key)
+      if let selected = model.selection, selected.side == side, selected.rows.contains(index) {
+        let length = typesetLine(key)?.length ?? 0
+        selection = selected.range(onRow: index, lineLength: length)
+        continues = selected.continuesPastEnd(ofRow: index)
+      }
+    } else if text.failed {
+      content = .failed
+    } else {
+      content = .placeholder(line: cell.line)
+    }
+    return RowContent.Side(
+      line: cell.line, role: cell.role,
+      text: DiffRenderer.TextKey(
+        content: content, selection: selection, selectionContinues: continues, focused: isFocused, height: height,
+        theme: renderer.theme.generation))
+  }
+
+  func typesetLine(_ key: TypesetCache.Key) -> TypesetLine? {
+    guard let source = model.textSource(blob: key.blob), key.line <= source.content.lineCount else { return nil }
+    return renderer.typeset.line(key) {
+      let runs = key.highlighted ? (source.highlight?.runs(line: key.line) ?? []) : []
+      // A native string from the bytes, not a bridged Swift string, so UTF-16 access does not transcode.
+      let bytes = source.content.lineBytes(key.line)
+      let text =
+        bytes.withUnsafeBufferPointer { buffer in
+          // An empty line's buffer can have no address.
+          buffer.baseAddress.flatMap { NSString(bytes: $0, length: buffer.count, encoding: NSUTF8StringEncoding) }
+        }
+        ?? (source.content.line(key.line) as NSString)
+      return TypesetLine(text: text, runs: runs, attributes: renderer.attributes)
+    }
+  }
+
+  func collapsedLabel(_ index: Int) -> String {
+    let hidden = model.document.hiddenLines(collapsedRow: index)
+    let count = hidden.old?.count ?? hidden.new?.count ?? 0
+    let noun = count == 1 ? "unchanged line" : "unchanged lines"
+    func span(_ range: ClosedRange<Int>) -> String {
+      range.count == 1 ? "\(range.lowerBound)" : "\(range.lowerBound)\u{2013}\(range.upperBound)"
+    }
+    let where_: String =
+      switch (hidden.old, hidden.new) {
+      case let (old?, new?) where old == new: " (\(span(old)))"
+      case let (old?, new?): " (old \(span(old)), new \(span(new)))"
+      case let (old?, nil): " (\(span(old)))"
+      case let (nil, new?): " (\(span(new)))"
+      case (nil, nil): ""
+      }
+    return "\u{22EF}  \(count.formatted()) \(noun)\(where_)"
+  }
+
+  func noticeLabel(_ file: DiffFile) -> String {
+    let bytes = { (count: Int) in ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file) }
+    switch file.content {
+    case .binary: return "Binary file not shown."
+    case let .tooLarge(byteCount): return "File not shown, because it is too large (\(bytes(byteCount)))."
+    case let .untrackedDirectory(fileCount, byteCount):
+      return "Untracked directory of \(fileCount.formatted()) files (\(bytes(byteCount))), collapsed."
+    case .submodule:
+      let old = file.old?.blob?.short ?? "none"
+      let new = file.new?.blob?.short ?? "none"
+      return "Submodule changed from \(old) to \(new)."
+    case .unavailable: return "Content not available locally, and not fetched."
+    case .unmerged: return "Unresolved merge conflict. Resolve it to see the staged change."
+    case .text: return ""
+    }
+  }
+
+  // MARK: Horizontal scrolling
+
+  /// The width text can scroll through: the widest loaded line plus its inset.
+  var scrollableTextWidth: CGFloat { max(widestLine, columns.text(.old).width) }
+
+  var maximumHorizontalOffset: CGFloat {
+    max(0, widestLine - min(columns.text(.old).width, columns.text(.new).width))
+  }
+
+  /// Scrolls both sides' text sideways. Rows move their text layers and redraw nothing, unless a very
+  /// long line needs a new window.
+  func scrollHorizontally(to offset: CGFloat) {
+    let offset = min(max(0, offset), maximumHorizontalOffset).rounded()
+    guard offset != horizontalOffset else { return }
+    horizontalOffset = offset
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    for view in rowViews.values {
+      view.scrollText(
+        to: offset, content: content(forRow: view.rowIndex), scrollableWidth: scrollableTextWidth, renderer: renderer,
+        typeset: typesetLine)
+    }
+    CATransaction.commit()
+  }
+
+  private func measureWidestLine(_ fileIndex: Int) {
+    let document = model.document
+    var widest = 0
+    for side in DiffSide.allCases {
+      guard let content = model.text(file: fileIndex, side: side).content else { continue }
+      for index in document.files[fileIndex].rows {
+        guard let line = document.rows[index].cell(on: side)?.line, line <= content.lineCount else { continue }
+        widest = max(widest, content.lineBytes(line).count)
+      }
+    }
+    guard widest > 0 else { return }
+    // Bytes over-count characters outside ASCII, which only lets the reader scroll a little further.
+    let width = CGFloat(widest) * metrics.advance + metrics.textInset * 2
+    widestLineOfFile[fileIndex] = width
+    widestLine = max(widestLine, width)
+  }
+
+  // MARK: Appearance
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    // Every observer is removed first, so moving between windows never adds one twice.
+    NotificationCenter.default.removeObserver(self)
+    NSWorkspace.shared.notificationCenter.removeObserver(self)
+    guard let window else { return }
+    for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+      NotificationCenter.default.addObserver(self, selector: #selector(focusChanged), name: name, object: window)
+    }
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(systemColorsChanged), name: NSColor.systemColorsDidChangeNotification, object: nil)
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(systemColorsChanged),
+      name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+    viewDidChangeBackingProperties()
+    resolveTheme()
+  }
+
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
+    let scale = window?.backingScaleFactor ?? 2
+    guard scale != renderer.scale else { return }
+    renderer.scale = scale
+    resetRows()
+  }
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    resolveTheme()
+  }
+
+  @objc func systemColorsChanged() { resolveTheme() }
+
+  @objc private func focusChanged() { updateVisibleRows() }
+
+  /// Resolves colours for the current appearance, and redraws every row only if they changed.
+  private func resolveTheme() {
+    let theme = ResolvedTheme(
+      appearance: effectiveAppearance, increaseContrast: DiffScrollView.increasesContrast,
+      generation: themeGeneration + 1)
+    guard !theme.drawsLike(renderer.theme) else { return }
+    themeGeneration += 1
+    renderer.setTheme(theme)
+    needsDisplay = true
+    updateVisibleRows()
+  }
+
+  private func resetRows() {
+    for view in rowViews.values { view.reset() }
+    tile(forceUpdate: true)
+  }
+
+  override func becomeFirstResponder() -> Bool {
+    updateVisibleRows()
+    return true
+  }
+
+  override func resignFirstResponder() -> Bool {
+    DispatchQueue.main.async { [weak self] in self?.updateVisibleRows() }
+    return true
+  }
+
+  // MARK: Hit-testing
+
+  /// The row and side under a point, and the UTF-16 offset in that side's line.
+  func position(at point: CGPoint, side fixedSide: DiffSide? = nil) -> (row: Int, side: DiffSide, offset: Int)? {
+    guard let row = layout.row(at: point.y) else { return nil }
+    let side = fixedSide ?? columns.side(at: point.x)
+    var offset = 0
+    if let cell = model.document.rows[row].cell(on: side), let text = model.text(file: model.document.rows[row].fileIndex, side: side).content,
+      cell.line <= text.lineCount
+    {
+      let key = TypesetCache.Key(
+        blob: text.id, line: cell.line, highlighted: model.text(file: model.document.rows[row].fileIndex, side: side).highlight != nil)
+      if let line = typesetLine(key) {
+        let x = point.x - columns.text(side).minX - metrics.textInset + horizontalOffset
+        offset = line.offset(atX: x)
+      }
+    }
+    return (row, side, offset)
+  }
+
+  func rowView(forRow index: Int) -> RowView? {
+    rowViews[model.document.rows[index].id]
+  }
+
+  var tiledRowViews: Dictionary<RowID, RowView>.Values { rowViews.values }
+  var tiledHeaderViews: Dictionary<RowID, FileHeaderView>.Values { headerViews.values }
+}
+
+// MARK: - Model changes
+
+extension DiffDocumentView: DiffModelView {
+  func modelDidReplaceDocument(previousCursor: DiffCursor?, row: (Int) -> Int?) {
+    replaceKeepingPlace(previousCursor: previousCursor, newRow: row)
+  }
+
+  func modelDidLoadText(fileIndex: Int) {
+    measureWidestLine(fileIndex)
+    let file = model.document.files[fileIndex].rows
+    updateRows { file.contains($0) }
+    accessibility.textDidLoad(fileIndex: fileIndex)
+  }
+
+  func modelDidMoveCursor(from: DiffCursor?, to: DiffCursor?, selection: DiffSelection?, to newSelection: DiffSelection?) {
+    var rows = IndexSet()
+    for cursor in [from, to] { if let cursor { rows.insert(cursor.row) } }
+    for selection in [selection, newSelection] {
+      if let selection { rows.insert(integersIn: selection.rows.lowerBound..<(selection.rows.upperBound + 1)) }
+    }
+    updateRows { rows.contains($0) }
+    if from != to { accessibility.cursorDidMove() }
+  }
+
+  func modelRequestsReveal(_ reveal: DiffViewModel.Reveal) {
+    scrollView?.reveal(reveal)
+  }
+}
+
+// MARK: - Keys and the mouse
+
+/// Keys and the mouse. See docs/ux.md, "Keyboard".
+///
+/// These overrides stay in this file. DiffViewer is a static framework, and the linker drops an object
+/// file that nothing references, along with any Objective-C overrides declared in it.
+///
+/// Arrow keys arrive through the standard key bindings as `moveDown:` and friends, so a user's custom
+/// bindings apply. Letters arrive as `insertText:`, where `j`, `k`, `h`, `l`, and `v` are the vim-style keys.
+extension DiffDocumentView: NSMenuItemValidation {
+  override func keyDown(with event: NSEvent) {
+    interpretKeyEvents([event])
+  }
+
+  override func insertText(_ insertString: Any) {
+    let text = (insertString as? String) ?? (insertString as? NSAttributedString)?.string ?? ""
+    switch text {
+    case "j": model.moveCursor(.down)
+    case "k": model.moveCursor(.up)
+    case "J": model.moveCursor(.down, extending: true)
+    case "K": model.moveCursor(.up, extending: true)
+    case "h": model.switchSide(to: .old)
+    case "l": model.switchSide(to: .new)
+    case "v": model.toggleLineRange()
+    case " ":
+      if NSApp.currentEvent?.modifierFlags.contains(.shift) == true { scrollPage(.up) } else { scrollPage(.down) }
+    default: NSSound.beep()
+    }
+  }
+
+  override func moveDown(_ sender: Any?) { model.moveCursor(.down) }
+  override func moveUp(_ sender: Any?) { model.moveCursor(.up) }
+  override func moveDownAndModifySelection(_ sender: Any?) { model.moveCursor(.down, extending: true) }
+  override func moveUpAndModifySelection(_ sender: Any?) { model.moveCursor(.up, extending: true) }
+  override func moveLeft(_ sender: Any?) { model.switchSide(to: .old) }
+  override func moveRight(_ sender: Any?) { model.switchSide(to: .new) }
+  override func moveLeftAndModifySelection(_ sender: Any?) { model.switchSide(to: .old) }
+  override func moveRightAndModifySelection(_ sender: Any?) { model.switchSide(to: .new) }
+  override func cancelOperation(_ sender: Any?) { model.cancelSelection() }
+  override func pageDown(_ sender: Any?) { scrollPage(.down) }
+  override func pageUp(_ sender: Any?) { scrollPage(.up) }
+  override func scrollPageDown(_ sender: Any?) { scrollPage(.down) }
+  override func scrollPageUp(_ sender: Any?) { scrollPage(.up) }
+  override func scrollToBeginningOfDocument(_ sender: Any?) { scrollView?.scroll(toVisibleTop: 0, forCommand: false) }
+  override func scrollToEndOfDocument(_ sender: Any?) { scrollView?.scroll(toVisibleTop: layout.height, forCommand: false) }
+  override func moveToBeginningOfDocument(_ sender: Any?) { model.moveCursorToEnd(.up) }
+  override func moveToEndOfDocument(_ sender: Any?) { model.moveCursorToEnd(.down) }
+
+  private func scrollPage(_ direction: DiffNavigation.Direction) {
+    guard let scrollView else { return }
+    let page = max(metrics.lineHeight, scrollView.readingViewport.height - metrics.lineHeight * 2)
+    let top = scrollView.visibleTop + (direction == .down ? page : -page)
+    scrollView.scroll(toVisibleTop: top, forCommand: false)
+  }
+
+  // MARK: Mouse
+
+  /// A click in an inactive window also places the cursor, so the reader does not click twice.
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+  override func mouseDown(with event: NSEvent) {
+    window?.makeFirstResponder(self)
+    let point = convert(event.locationInWindow, from: nil)
+    guard let hit = position(at: point) else { return }
+    let row = model.document.rows[hit.row]
+    let hasLine = row.cell(on: hit.side) != nil
+    if event.clickCount == 2, hasLine, let text = model.lineText(row, side: hit.side) {
+      let word = NSAttributedString(string: text).doubleClick(at: min(hit.offset, max(0, (text as NSString).length - 1)))
+      model.select(
+        DiffSelection(
+          side: hit.side, anchor: TextPosition(row: hit.row, offset: word.location),
+          head: TextPosition(row: hit.row, offset: NSMaxRange(word)), granularity: .character))
+      return
+    }
+    if event.clickCount >= 3, hasLine {
+      model.select(.lines(side: hit.side, from: hit.row, to: hit.row))
+      return
+    }
+    let anchor: TextPosition
+    let side: DiffSide
+    if event.modifierFlags.contains(.shift), let selection = model.selection, selection.granularity == .character {
+      anchor = selection.anchor
+      side = selection.side
+      model.select(DiffSelection(side: side, anchor: anchor, head: head(at: point, side: side), granularity: .character))
+    } else if event.modifierFlags.contains(.shift), let cursor = model.cursor {
+      model.select(.lines(side: cursor.side, from: cursor.row, to: hit.row))
+      return
+    } else {
+      anchor = TextPosition(row: hit.row, offset: hit.offset)
+      side = hit.side
+      model.click(row: hit.row, side: hit.side)
+    }
+    trackSelection(from: anchor, side: side, initial: event)
+  }
+
+  /// Follows a drag until the button is released, extending a character selection that stays on one side.
+  /// Periodic events keep it scrolling while the pointer is held above or below the view.
+  private func trackSelection(from anchor: TextPosition, side: DiffSide, initial: NSEvent) {
+    guard let window else { return }
+    NSEvent.startPeriodicEvents(afterDelay: 0.05, withPeriod: 0.05)
+    defer { NSEvent.stopPeriodicEvents() }
+    var last = initial
+    while let event = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp, .periodic]) {
+      if event.type == .leftMouseUp { break }
+      if event.type == .leftMouseDragged { last = event }
+      autoscroll(with: last)
+      let point = convert(last.locationInWindow, from: nil)
+      model.select(DiffSelection(side: side, anchor: anchor, head: head(at: point, side: side), granularity: .character))
+    }
+  }
+
+  private func head(at point: CGPoint, side: DiffSide) -> TextPosition {
+    let text = columns.text(side)
+    // The selection stays on its side, wherever the pointer goes.
+    let clamped = CGPoint(x: min(max(point.x, text.minX), text.maxX - 1), y: min(max(point.y, 0), max(0, layout.height - 1)))
+    guard let hit = position(at: clamped, side: side) else { return TextPosition(row: 0, offset: 0) }
+    return TextPosition(row: hit.row, offset: hit.offset)
+  }
+
+  // MARK: Copy
+
+  @objc func copy(_ sender: Any?) {
+    let model = model
+    Task {
+      guard let text = await model.selectedText() else {
+        NSSound.beep()
+        return
+      }
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(text, forType: .string)
+    }
+  }
+
+  func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+    switch menuItem.action {
+    case #selector(copy(_:)): model.hasSelection
+    default: true
+    }
+  }
+}
+
