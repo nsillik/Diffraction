@@ -42,7 +42,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Warm the tool lookup, which reads PATH from the login shell once.
     Task {
       @Dependency(\.tools) var tools
-      _ = await tools.environment()
+      let environment = await tools.environment()
+      for tool in Tool.allCases {
+        let result = (try? environment.require(tool)).map { "\($0.path) (\($0.source))" } ?? "not found"
+        logger.info("Tool \(tool.rawValue, privacy: .public): \(result, privacy: .public)")
+      }
+      logger.info("Tool search path from \(String(describing: environment.pathSource), privacy: .public)")
     }
     // A URL arrives after this method, so the launch notification tells a bare launch apart. It is
     // false for a URL launch, but also after some unclean exits, so a launch it calls non-default
