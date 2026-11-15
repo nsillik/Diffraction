@@ -226,9 +226,22 @@ The module is in `Sources/Highlighting`, and the live `HighlightClient` uses it.
 - Injections nest at most three deep, such as Markdown, then a fenced JavaScript block, then a JSDoc comment.
 - The time limit counts the worker thread's CPU time, read with `CLOCK_THREAD_CPUTIME_ID`. A file is highlighted synchronously on one thread, so that clock covers exactly its work.
 - Parsing and queries check the limit and `Task.isCancelled` from Tree-sitter's progress callbacks. Flattening and splitting into lines do not.
+- Core's query cursor did not count its walks over invisible ancestors and later siblings toward its progress check, so a 1-second limit overshot by up to 550 ms on deeply nested input. A local patch to core counts them, and the limit now holds to within a few milliseconds. The bug is open upstream as tree-sitter issue 6066.
+- The highlighter needs valid UTF-8, which `FileContent(id:decoding:)` guarantees. Debug builds check it.
+- An injection whose ranges Tree-sitter rejects is skipped, rather than parsing the whole file in the injected language.
 - The pool takes requests in the order given, so the caller's order is the priority order.
 - Requests with the same key are highlighted once, and each gets the result.
 - The live client caches every result by key, least recently used out, up to 256 MB of runs. Cached results are yielded first.
+- Timed-out results are cached too. The limit counts CPU time, so the same file times out again however busy the machine is.
+
+Workers run on their own threads, not on Swift's cooperative pool.
+
+- A worker holds its thread for up to a second per file without suspending.
+- On the cooperative pool, two streams at default width held every `.userInitiated` cooperative thread, and an unrelated `.userInitiated` task waited 23.9 seconds.
+- Workers therefore run on `HighlightExecutor`, a task executor with one thread per performance core, shared by every call.
+- However many streams run, highlighting never uses more threads than that, and never a cooperative thread.
+- Workers yield after each file, so streams that run at once take turns.
+- A test checks that `.userInitiated` tasks start promptly while two streams run.
 - TypeScript's `((identifier) @type (#match? @type "^[A-Z]"))` comes last and would colour constants, values, and functions as types. A local query, `Packages/Grammars/LocalQueries/typescript/highlights.scm`, repeats JavaScript's two capitalisation rules after it, and a test checks that TypeScript then colours shared code as JavaScript does.
 
 A benchmark in `HighlightingTests` reruns the spike's measurements on the spike's corpus (see `HighlightBenchmark.swift` for the command).
@@ -459,7 +472,6 @@ The CLI proves to the app that the user ran it, so a repo opened from the termin
 - **MCP soak**: the spike made 40,000 calls in two minutes; test a server left idle for days, and the app and a server writing at once.
 - **Query quality**: some languages ship few highlight patterns; expect more local queries for the main languages, like TypeScript's.
 - **Header files**: `.h` is ambiguous between C, C++, and Objective-C, and `.gitattributes` language overrides are not built.
-- **Highlighting threads**: workers run on Swift's cooperative thread pool, one per performance core, and each holds its thread for up to a second per file; two windows highlighting at once could hold every cooperative thread, so decide whether to cap workers across the process or use dedicated threads.
 - **Intel Macs**: building for Apple silicon only halves the installed size of the grammars.
 - **External-change refresh**: confirm the exact API for telling the database library that another process wrote, and choose between Darwin `notify_post` and `DistributedNotificationCenter`.
 - **Transaction kind**: confirm that SQLiteData's default write transaction is immediate, or set it.
