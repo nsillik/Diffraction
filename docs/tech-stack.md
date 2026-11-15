@@ -271,7 +271,7 @@ The parser and model must handle these cases:
 - In a linked worktree, `HEAD` and `index` come from the worktree's own git directory, and only `refs/` and `packed-refs` count in the shared common directory.
 - Paths that git ignores do not trigger a refresh.
 - Event batches are merged and filtered one at a time with `git check-ignore`, which also asks about each path's directories.
-- An ignored directory with no tracked files under it is remembered, so later events under it cost no git call. A change to a `.gitignore` or `info/exclude` forgets them.
+- An ignored directory with no tracked files under it is remembered, so later events under it cost no git call. A change to a `.gitignore`, `info/exclude`, the index, or `HEAD` forgets them, because a file under an ignored directory can become tracked.
 - More than 5,000 pending paths, or events FSEvents dropped, trigger a refresh without filtering.
 - A repository that is moved or deleted stops its refresher with an error that says so.
 

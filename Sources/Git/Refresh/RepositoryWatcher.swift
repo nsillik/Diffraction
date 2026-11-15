@@ -173,6 +173,8 @@ enum RepositoryWatcher {
       var firstTime: ContinuousClock.Instant?
       var rescan = false
       var ignoredDirectories: Set<String> = []
+      /// Bumped whenever the cache is cleared, so an answer computed before then is not cached.
+      var cacheGeneration = 0
       var worker: Task<Void, Never>?
       var stopped = false
     }
@@ -210,7 +212,12 @@ enum RepositoryWatcher {
 
       state.withLock { state in
         guard !state.stopped else { return }
-        if rulesChanged { state.ignoredDirectories.removeAll() }
+        // A file under an ignored directory becomes tracked through the index (`git add -f`) or a checkout
+        // (HEAD), so either clears the cache, as does a change to the ignore rules.
+        if rulesChanged || git.contains(where: { $0 == ".git/index" || $0 == ".git/HEAD" }) {
+          state.ignoredDirectories.removeAll()
+          state.cacheGeneration += 1
+        }
         var added = false
         for path in workingTree where !state.pathSet.contains(path) {
           // Paths under a directory already known to be ignored never reach git.
@@ -296,6 +303,7 @@ enum RepositoryWatcher {
         }
       }
       let sortedDirectories = directories.sorted()
+      let generation = state.withLock { $0.cacheGeneration }
       guard let ignored = await ignoring(sortedDirectories + paths) else { return paths }
       var newlyIgnored: [String] = []
       for directory in sortedDirectories where ignored.contains(directory) {
@@ -305,7 +313,9 @@ enum RepositoryWatcher {
       }
       if !newlyIgnored.isEmpty {
         let cached = newlyIgnored
-        state.withLock { $0.ignoredDirectories.formUnion(cached) }
+        state.withLock { state in
+          if state.cacheGeneration == generation { state.ignoredDirectories.formUnion(cached) }
+        }
       }
       return paths.filter { path in
         !ignored.contains(path) && !newlyIgnored.contains(where: { path.hasPrefix($0) })

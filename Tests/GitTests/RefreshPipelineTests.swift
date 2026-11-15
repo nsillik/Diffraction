@@ -131,7 +131,13 @@ import Testing
 
   /// A job that can be told to fail once, or to wait until cancelled.
   final class ScriptedJobs: Sendable {
-    enum Behaviour: Sendable { case succeed, fail, hang }
+    enum Behaviour: Sendable {
+      case succeed, fail, hang
+      /// Fails after a while, as a job that a mid-write file breaks.
+      case failSlowly
+      /// Waits, then fails with git's own error when cancelled, as git killed by a signal does.
+      case hangThenFail
+    }
     let behaviours = Mutex<[Behaviour]>([])
     let runs = Mutex(0)
 
@@ -141,6 +147,12 @@ import Testing
       switch behaviour {
       case .fail: throw Failure()
       case .hang: try await Task.sleep(for: .seconds(60))
+      case .failSlowly:
+        try await Task.sleep(for: .milliseconds(200))
+        throw Failure()
+      case .hangThenFail:
+        try? await Task.sleep(for: .seconds(60))
+        throw Failure()
       case .succeed: break
       }
       var next = previous
@@ -171,21 +183,53 @@ import Testing
     #expect(update.document.generation == document.generation + 1)
   }
 
-  /// Rule 2: an error is thrown once, and the next call waits for the next change.
+  /// Rule 2: a job that fails is retried once; an error that persists is thrown once, and the next call
+  /// waits for the next change.
   @Test func errorsAreThrownOnceThenTheNextCallWaits() async throws {
+    let jobs = ScriptedJobs()
+    jobs.behaviours.withLock { $0 = [.fail, .fail] }
+    let (refresher, changes) = refresher(jobs)
+    changes.yield(RepositoryChange(time: .now, paths: ["a"]))
+
+    await #expect(throws: Failure.self) { try await refresher.next(after: document) }
+    #expect(jobs.count == 2)
+
+    let waiting = Task { try await refresher.next(after: document) }
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(jobs.count == 2)
+    changes.yield(RepositoryChange(time: .now, paths: ["b"]))
+    _ = try await waiting.value
+    #expect(jobs.count == 3)
+  }
+
+  /// A transient failure, such as git reading a file mid-write, is retried before the window sees it.
+  @Test func aTransientFailureIsRetried() async throws {
     let jobs = ScriptedJobs()
     jobs.behaviours.withLock { $0 = [.fail] }
     let (refresher, changes) = refresher(jobs)
     changes.yield(RepositoryChange(time: .now, paths: ["a"]))
 
-    await #expect(throws: Failure.self) { try await refresher.next(after: document) }
+    let update = try await refresher.next(after: document)
 
-    let waiting = Task { try await refresher.next(after: document) }
-    try await Task.sleep(for: .milliseconds(150))
-    #expect(jobs.count == 1)
-    changes.yield(RepositoryChange(time: .now, paths: ["b"]))
-    _ = try await waiting.value
+    #expect(update.document.generation == document.generation + 1)
     #expect(jobs.count == 2)
+  }
+
+  /// A job that fails while changes arrive runs again after them, without spending the retry.
+  @Test func aFailureWithNewChangesRunsAgain() async throws {
+    let jobs = ScriptedJobs()
+    jobs.behaviours.withLock { $0 = [.failSlowly, .fail] }
+    let (refresher, changes) = refresher(jobs)
+    changes.yield(RepositoryChange(time: .now, paths: ["a"]))
+    let call = Task { try await refresher.next(after: document) }
+    try await Task.sleep(for: .milliseconds(100))
+    changes.yield(RepositoryChange(time: .now, paths: ["a"]))
+
+    let update = try await call.value
+
+    // The slow failure saw new changes, so it ran again; that run failed alone, so it was retried.
+    #expect(update.document.generation == document.generation + 1)
+    #expect(jobs.count == 3)
   }
 
   /// Rule 3: cancelling a call during the delay keeps the change pending.
@@ -208,14 +252,15 @@ import Testing
   /// Rule 3: a job cancelled part way runs again on the next call.
   @Test func cancellingDuringAJobRunsItAgain() async throws {
     let jobs = ScriptedJobs()
-    jobs.behaviours.withLock { $0 = [.hang] }
+    jobs.behaviours.withLock { $0 = [.hangThenFail] }
     let (refresher, changes) = refresher(jobs)
     changes.yield(RepositoryChange(time: .now, paths: ["a"]))
     let first = Task { try await refresher.next(after: document) }
     try await Task.sleep(for: .milliseconds(150))
     #expect(jobs.count == 1)
     first.cancel()
-    _ = try? await first.value
+    // Not the job's own failure: git killed by the cancellation is not the caller's concern.
+    await #expect(throws: CancellationError.self) { try await first.value }
 
     let update = try await refresher.next(after: document)
 
@@ -239,6 +284,41 @@ import Testing
 
     #expect(update.document.generation == document.generation + 1)
     #expect(jobs.count == 1)
+  }
+
+  /// Untracked files are copied when the window asks, before waiting, so evicting the shared cache before
+  /// the first job does not lose their previous versions.
+  @Test func untrackedFilesAreKeptBeforeTheFirstJob() async throws {
+    let repo = try await TestRepository()
+    try repo.write("a.txt", "a\n")
+    try await repo.commitAll()
+    let notes = (1...30).map { "note \($0)" }
+    try repo.write("notes.txt", notes.joined(separator: "\n") + "\n")
+    let repository = try await repo.locate()
+    let cache = ContentCache(byteLimit: 20_000)
+    let document = try await repo.load(cache: cache)
+    let blob = try #require(document.file("notes.txt")?.new?.blob)
+    let untracked = UntrackedVersions()
+    let git = repo.git
+    let (changes, continuation) = AsyncStream.makeStream(of: RepositoryChange.self)
+    let refresher = LiveDocumentRefresher(
+      changes: changes, delay: .milliseconds(10), remember: { untracked.keep($0, from: cache) }
+    ) { previous in
+      try await git.update(from: previous, in: repository, cache: cache, untracked: untracked)
+    }
+
+    let call = Task { try await refresher.next(after: document) }
+    try await Task.sleep(for: .milliseconds(100))
+    for index in 0..<3 {
+      let junk = Array(repeating: UInt8(ascii: "x"), count: 15_000 + index)
+      cache.insert(FileContent(id: GitHash.blobID(junk), utf8: junk))
+    }
+    #expect(cache[blob] == nil)
+    try repo.write("notes.txt", (["note 0"] + notes).joined(separator: "\n") + "\n")
+    continuation.yield(RepositoryChange(time: .now, paths: ["notes.txt"]))
+    let update = try await call.value
+
+    #expect(update.fates(of: "notes.txt", previous: document).allSatisfy { $0.isSame })
   }
 
   /// Rule 4: each job resolves HEAD again, so a commit moves the base.
@@ -478,6 +558,25 @@ import Testing
     filter.receive(paths: ["/r"], flags: [FSEventStreamEventFlags(kFSEventStreamEventFlagRootChanged)])
     #expect(await iterator.next()?.kind == .rootChanged)
     filter.stop()
+  }
+
+  /// A file under a cached ignored directory that becomes tracked is reported once the index changes.
+  @Test func filesThatBecomeTrackedUnderIgnoredDirectoriesCount() async throws {
+    let repo = try await TestRepository()
+    try repo.write(".gitignore", "vendor/\n")
+    try repo.write("a.txt", "a\n")
+    try await repo.commitAll()
+    let collector = try await watch(repo)
+
+    try repo.write("vendor/lib.js", "one\n")
+    // Long enough for vendor/ to be asked about and cached as ignored.
+    try await Task.sleep(for: .milliseconds(700))
+    try await repo.run("add", "-f", "vendor/lib.js")
+    try await Task.sleep(for: .milliseconds(700))
+    collector.clear()
+    try repo.write("vendor/lib.js", "two\n")
+
+    #expect(await collector.wait(within: .seconds(5)) { $0.contains("vendor/lib.js") } != nil)
   }
 
   @Test func classifiesLinkedWorktreePaths() {

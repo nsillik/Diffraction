@@ -83,9 +83,9 @@ The live values arrive with the Git and highlighting work in milestone 1.
 
 The contract has four more rules.
 
-1. A window creates its refresher before it loads its first document. The refresher records changes from the moment it exists, so a change made during the first load is not lost.
-2. A job that fails throws its error from `next(after:)` once. The next call waits for the next change, and a change that arrived during the failed job counts.
-3. Cancelling the task that waits in `next(after:)` ends only that call. Pending changes are kept, and a job that was cancelled part way is run again by the next call.
+1. A window creates its refresher before it loads its first document. The refresher records changes from the moment it exists, so a change made during the first load is not lost. Each call keeps what the next job needs from the given document, such as its untracked files, before it waits.
+2. A job that fails runs again: after the changes that arrived during it, or else once more after a short pause, because a file caught mid-write can fail git. An error that persists is thrown from `next(after:)` once, and the next call waits for the next change.
+3. Cancelling the task that waits in `next(after:)` ends only that call, with `CancellationError`. Pending changes are kept, and a job that was cancelled part way is run again by the next call.
 4. Every job resolves the comparison again, including `HEAD` for working-tree and staged comparisons. A base that moves is mapped like any other change, through old-side line maps.
 
 The refresher stops watching when it is released.

@@ -11,6 +11,7 @@ public actor LiveDocumentRefresher: DocumentRefresher {
   /// How long after the first change of a burst a job starts.
   public let delay: Duration
   private let update: @Sendable (_ previous: DiffDocument) async throws -> DocumentUpdate
+  private let remember: (@Sendable (_ document: DiffDocument) -> Void)?
   /// When the first change not yet covered by a job arrived. Non-nil means a job is due.
   private var firstPending: ContinuousClock.Instant?
   private var streamEnded = false
@@ -22,10 +23,12 @@ public actor LiveDocumentRefresher: DocumentRefresher {
   public init(
     changes: AsyncStream<RepositoryChange>,
     delay: Duration = .milliseconds(30),
+    remember: (@Sendable (_ document: DiffDocument) -> Void)? = nil,
     update: @escaping @Sendable (_ previous: DiffDocument) async throws -> DocumentUpdate
   ) {
     self.delay = delay
     self.update = update
+    self.remember = remember
     consumer.start { [weak self] in
       for await change in changes {
         guard let self else { return }
@@ -43,29 +46,49 @@ public actor LiveDocumentRefresher: DocumentRefresher {
     // A second caller replaces the first, whose wait ends. SwiftUI's `.task` can restart before the
     // cancelled call has finished unwinding.
     cancelWaiter(nil)
+    // Before waiting: what the job will need from this document, such as its untracked files, must not
+    // depend on a shared cache that can be evicted meanwhile.
+    remember?(document)
     if repositoryMoved { throw RefreshError.repositoryMoved }
     if firstPending == nil {
       if streamEnded { throw RefreshError.watcherStopped }
       try await waitForChange()
     }
-    if repositoryMoved { throw RefreshError.repositoryMoved }
-    guard let first = firstPending else { throw RefreshError.watcherStopped }
-    // Timed from the first change, so a stream of writes cannot postpone the job forever. Cancelling
-    // here leaves the change pending.
-    try await Task.sleep(until: first + delay, clock: .continuous)
-    // Changes from here on are not covered by this job, and make the next call start at once.
-    firstPending = nil
-    do {
-      return try await update(document)
-    } catch {
-      // A cancelled job is run again by the next call. Any other error is thrown once, and the next call
-      // waits for the next change (or starts at once if one arrived during this job).
-      if error is CancellationError || Task.isCancelled {
-        firstPending = min(firstPending ?? first, first)
+    var attempts = 0
+    var retried = false
+    while true {
+      if repositoryMoved { throw RefreshError.repositoryMoved }
+      guard let first = firstPending else { throw RefreshError.watcherStopped }
+      // Timed from the first change, so a stream of writes cannot postpone the job forever. Cancelling
+      // here leaves the change pending.
+      try await Task.sleep(until: first + delay, clock: .continuous)
+      // Changes from here on are not covered by this job, and make the next call start at once.
+      firstPending = nil
+      do {
+        return try await update(document)
+      } catch {
+        // A cancelled job keeps its change, and the next call runs it again. Git killed by the
+        // cancellation reports its own failure, which is not the caller's concern.
+        if error is CancellationError || Task.isCancelled {
+          firstPending = min(firstPending ?? first, first)
+          throw CancellationError()
+        }
+        attempts += 1
+        if attempts >= Self.maximumAttempts { throw error }
+        // A file caught mid-write can fail git. If changes arrived during the job, run again after them.
+        if firstPending != nil { continue }
+        // Otherwise retry once, after a pause, before the window sees the error.
+        guard !retried else { throw error }
+        retried = true
+        try await Task.sleep(for: Self.retryPause)
+        firstPending = .now
       }
-      throw error
     }
   }
+
+  /// Jobs one call runs at most before it throws, when every attempt fails.
+  static let maximumAttempts = 5
+  static let retryPause = Duration.milliseconds(100)
 
   private func record(_ change: RepositoryChange) {
     if change.kind == .rootChanged { repositoryMoved = true }
@@ -198,7 +221,9 @@ extension RefreshClient {
       @Dependency(\.tools) var tools
       let cache = DiffClient.sharedCache
       let untracked = UntrackedVersions()
-      return LiveDocumentRefresher(changes: watcher.changes(repository)) { previous in
+      return LiveDocumentRefresher(
+        changes: watcher.changes(repository), remember: { untracked.keep($0, from: cache) }
+      ) { previous in
         try await Git(tools: tools.environment()).update(
           from: previous, in: repository, cache: cache, untracked: untracked)
       }
