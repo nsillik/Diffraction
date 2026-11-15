@@ -3,5 +3,5 @@
 // a crash is better than silent memory corruption. Package.swift passes -UNDEBUG, and this
 // file stops the build if a build setting defines NDEBUG anyway.
 #ifdef NDEBUG
-#error "Tree-sitter targets must be built with assertions on. See Grammars/README.md."
+#error "Tree-sitter targets must be built with assertions on. See Packages/Grammars/README.md."
 #endif
