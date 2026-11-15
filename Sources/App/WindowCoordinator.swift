@@ -1,0 +1,234 @@
+import AppKit
+import Dependencies
+import Git
+import Observation
+import ReviewStore
+import SwiftUI
+
+/// Owns one window per comparison, and decides whether a request may open.
+@MainActor
+@Observable
+final class WindowCoordinator {
+  enum Decision: Equatable {
+    case focus
+    case open
+    case confirm
+  }
+
+  private(set) var windows: [ComparisonWindow] = []
+  private(set) var keyWindowModel: ComparisonWindowModel?
+
+  @ObservationIgnored @Dependency(\.repositoryTrust) var trust
+  @ObservationIgnored @Dependency(\.trustPrompt) var trustPrompt
+  @ObservationIgnored @Dependency(\.git) var git
+
+  /// Handles a `diffraction://` URL from the CLI, a web page, or anywhere else.
+  func urlOpened(_ url: URL) async {
+    do {
+      switch try DiffractionURL.parse(url) {
+      case let .diff(request):
+        await requestOpened(request)
+      }
+    } catch {
+      presentError(title: "Diffraction Cannot Open This Link", message: error.errorDescription ?? "\(error)")
+    }
+  }
+
+  /// Opens a request from a URL. An untrusted repository needs the user's confirmation, unless the
+  /// request carries a valid handoff token from the CLI.
+  func requestOpened(_ request: DiffRequest) async {
+    let path = canonicalPath(request.repositoryPath)
+    switch decision(for: request, canonicalPath: path) {
+    case .focus:
+      focusWindow(path: path, comparison: request.comparison)
+    case .open:
+      trust.trust([path])
+      openWindow(path: path, comparison: request.comparison)
+    case .confirm:
+      var isDirectory: ObjCBool = false
+      guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue else {
+        presentError(title: "Diffraction Cannot Open This Link", message: "There is no folder at \(path).")
+        return
+      }
+      guard await trustPrompt.confirm(path) else { return }
+      trust.trust([path])
+      openWindow(path: path, comparison: request.comparison)
+    }
+  }
+
+  /// The handoff token is redeemed, and so used up, only when no window is already open.
+  func decision(for request: DiffRequest, canonicalPath path: String) -> Decision {
+    if window(path: path, comparison: request.comparison) != nil { return .focus }
+    if let token = request.handoffToken, trust.redeemHandoff(token, request.repositoryPath) { return .open }
+    if trust.isTrusted(path) { return .open }
+    return .confirm
+  }
+
+  /// A folder the user picked in the open panel is trusted, because the user chose it.
+  func folderChosen(_ url: URL) {
+    let path = canonicalPath(url.path)
+    trust.trust([path])
+    if window(path: path, comparison: .workingTree) != nil {
+      focusWindow(path: path, comparison: .workingTree)
+    } else {
+      openWindow(path: path, comparison: .workingTree)
+    }
+  }
+
+  func openRepositoryMenuItemSelected() {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.allowsMultipleSelection = false
+    panel.prompt = "Open"
+    panel.message = "Choose a git repository to see its working tree against HEAD."
+    NSApp.activate()
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    folderChosen(url)
+  }
+
+  func installCommandLineToolMenuItemSelected() async {
+    let installer = CommandLineToolInstaller.standard
+    let alert = NSAlert()
+    do {
+      try installer.install()
+      @Dependency(\.tools) var tools
+      let environment = await tools.environment()
+      alert.messageText = "Command Line Tool Installed"
+      if environment.searchPath.contains(installer.installDirectory.path) {
+        alert.informativeText = "diffraction is linked at \(installer.link.path). Run it in a new terminal window."
+      } else {
+        alert.informativeText = """
+          diffraction is linked at \(installer.link.path), but \(installer.installDirectory.path) is not on \
+          your PATH. Add this line to your shell profile:
+
+          \(installer.pathExportLine)
+          """
+      }
+    } catch {
+      alert.alertStyle = .warning
+      alert.messageText = "The Command Line Tool Was Not Installed"
+      alert.informativeText = error.errorDescription ?? "\(error)"
+    }
+    alert.runModal()
+  }
+
+  // MARK: Windows
+
+  private func window(path: String, comparison: Comparison) -> ComparisonWindow? {
+    windows.first { $0.model.matches(path: path, comparison: comparison) }
+  }
+
+  private func focusWindow(path: String, comparison: Comparison) {
+    guard let window = window(path: path, comparison: comparison) else { return }
+    if window.window.isMiniaturized { window.window.deminiaturize(nil) }
+    window.window.makeKeyAndOrderFront(nil)
+    NSApp.activate()
+  }
+
+  private func openWindow(path: String, comparison: Comparison) {
+    let model = ComparisonWindowModel(repositoryPath: path, comparison: comparison)
+    let window = ComparisonWindow(model: model) { [weak self] closed in
+      self?.windowClosed(closed)
+    } keyChanged: { [weak self] model, isKey in
+      guard let self else { return }
+      if isKey {
+        keyWindowModel = model
+      } else if keyWindowModel === model {
+        keyWindowModel = nil
+      }
+    }
+    windows.append(window)
+    window.show(cascadingFrom: windows.dropLast().last?.window)
+    NSApp.activate()
+  }
+
+  private func windowClosed(_ window: ComparisonWindow) {
+    windows.removeAll { $0 === window }
+    if keyWindowModel === window.model { keyWindowModel = nil }
+  }
+
+  private func presentError(title: String, message: String) {
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = title
+    alert.informativeText = message
+    NSApp.activate()
+    alert.runModal()
+  }
+}
+
+/// One comparison's window: an AppKit window hosting SwiftUI content.
+///
+/// The app creates windows itself, so it can find the window for a comparison and focus it rather
+/// than open a duplicate.
+@MainActor
+final class ComparisonWindow: NSObject, NSWindowDelegate {
+  let model: ComparisonWindowModel
+  let window: NSWindow
+  private let closed: (ComparisonWindow) -> Void
+  private let keyChanged: (ComparisonWindowModel, Bool) -> Void
+
+  init(
+    model: ComparisonWindowModel,
+    closed: @escaping (ComparisonWindow) -> Void,
+    keyChanged: @escaping (ComparisonWindowModel, Bool) -> Void
+  ) {
+    self.model = model
+    self.closed = closed
+    self.keyChanged = keyChanged
+    let controller = NSHostingController(rootView: ComparisonWindowView(model: model))
+    controller.sceneBridgingOptions = [.toolbars, .title]
+    window = NSWindow(contentViewController: controller)
+    super.init()
+    window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+    window.toolbarStyle = .unified
+    window.tabbingMode = .preferred
+    window.tabbingIdentifier = "Comparison"
+    window.isReleasedWhenClosed = false
+    window.setContentSize(NSSize(width: 1100, height: 720))
+    window.contentMinSize = NSSize(width: 640, height: 400)
+    window.delegate = self
+  }
+
+  func show(cascadingFrom previous: NSWindow?) {
+    if let previous {
+      window.setFrameTopLeftPoint(previous.cascadeTopLeft(from: NSPoint(x: previous.frame.minX, y: previous.frame.maxY)))
+    } else {
+      window.center()
+    }
+    window.makeKeyAndOrderFront(nil)
+  }
+
+  func windowWillClose(_ notification: Notification) {
+    closed(self)
+  }
+
+  func windowDidBecomeKey(_ notification: Notification) {
+    keyChanged(model, true)
+  }
+
+  func windowDidResignKey(_ notification: Notification) {
+    keyChanged(model, false)
+  }
+}
+
+/// The confirmation shown before opening a repository named by a link.
+enum TrustAlert {
+  static func run(path: String) -> Bool {
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = "Open “\((path as NSString).lastPathComponent)”?"
+    alert.informativeText = """
+      A link asked Diffraction to open the repository at:
+      \(path)
+
+      Diffraction has not opened this repository before. Opening it runs git there, and git reads the \
+      repository's own configuration. Only open repositories you trust.
+      """
+    alert.addButton(withTitle: "Open")
+    alert.addButton(withTitle: "Cancel")
+    NSApp.activate()
+    return alert.runModal() == .alertFirstButtonReturn
+  }
+}

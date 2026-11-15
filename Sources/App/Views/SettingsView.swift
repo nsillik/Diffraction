@@ -1,0 +1,143 @@
+import Git
+import SwiftUI
+
+struct SettingsView: View {
+  @State private var model = SettingsModel()
+
+  var body: some View {
+    TabView {
+      Tab("Tools", systemImage: "hammer") {
+        ToolsSettingsView(model: model)
+      }
+      Tab("Command Line", systemImage: "terminal") {
+        CommandLineSettingsView(model: model)
+      }
+    }
+    .frame(width: 560)
+    .task { await model.task() }
+  }
+}
+
+struct ToolsSettingsView: View {
+  let model: SettingsModel
+
+  var body: some View {
+    Form {
+      Section {
+        ForEach(Tool.allCases, id: \.self) { tool in
+          ToolRow(tool: tool, model: model)
+        }
+      } footer: {
+        VStack(alignment: .leading, spacing: 8) {
+          Text(pathSourceDescription)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          HStack {
+            Spacer()
+            Button("Look Up Again") {
+              Task { await model.lookUpAgainButtonTapped() }
+            }
+          }
+        }
+      }
+    }
+    .formStyle(.grouped)
+  }
+
+  private var pathSourceDescription: String {
+    switch model.environment?.pathSource {
+    case nil: "Looking up tools…"
+    case let .loginShell(shell): "Searched the PATH from your login shell (\(shell)), then common install locations."
+    case .processEnvironment: "Searched this process's PATH, then common install locations."
+    case let .fallback(reason): "Your login shell's PATH could not be read (\(reason)). Searched common install locations."
+    }
+  }
+}
+
+struct ToolRow: View {
+  let tool: Tool
+  let model: SettingsModel
+
+  var body: some View {
+    LabeledContent {
+      VStack(alignment: .trailing, spacing: 4) {
+        status
+        TextField(
+          "Path override",
+          text: Binding(
+            get: { model.overrides[tool] ?? "" },
+            set: { model.overrideChanged(tool, to: $0) }
+          ),
+          prompt: Text("Automatic")
+        )
+        .labelsHidden()
+        .textFieldStyle(.roundedBorder)
+        .frame(maxWidth: 280)
+      }
+    } label: {
+      Text(tool.displayName)
+        .font(.body.monospaced())
+    }
+  }
+
+  @ViewBuilder
+  private var status: some View {
+    switch model.environment?.tools[tool] {
+    case nil:
+      ProgressView().controlSize(.small)
+    case let .success(resolved):
+      Text(resolved.path)
+        .font(.caption.monospaced())
+        .foregroundStyle(.secondary)
+        .textSelection(.enabled)
+    case let .failure(error):
+      Label(error.errorDescription ?? "Not found", systemImage: "exclamationmark.triangle")
+        .font(.caption)
+        .foregroundStyle(.red)
+    }
+  }
+}
+
+struct CommandLineSettingsView: View {
+  let model: SettingsModel
+
+  var body: some View {
+    Form {
+      Section {
+        LabeledContent("Status") {
+          Text(statusDescription)
+            .foregroundStyle(.secondary)
+        }
+        LabeledContent("Link") {
+          Text(model.installer.link.path)
+            .font(.caption.monospaced())
+            .textSelection(.enabled)
+        }
+      } footer: {
+        VStack(alignment: .leading, spacing: 8) {
+          if let message = model.installMessage {
+            Text(message)
+              .font(.caption)
+              .textSelection(.enabled)
+          }
+          HStack {
+            Spacer()
+            Button("Install Command Line Tool") {
+              Task { await model.installCommandLineToolButtonTapped() }
+            }
+          }
+        }
+      }
+    }
+    .formStyle(.grouped)
+  }
+
+  private var statusDescription: String {
+    switch model.commandLineToolStatus {
+    case .notInstalled: "Not installed"
+    case .installed: "Installed"
+    case let .linkedElsewhere(path): "Linked to another copy at \(path)"
+    case .blocked: "A file that is not a link is in the way"
+    }
+  }
+}
