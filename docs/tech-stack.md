@@ -1,0 +1,352 @@
+# Tech Stack
+
+Diffraction is a native Swift app for macOS 26.
+The minimum version rises to macOS 27 only if a must-have feature needs it.
+
+## Choices
+
+| Area | Choice | Reason |
+|---|---|---|
+| UI shell | SwiftUI | Windows, sidebar, toolbars, and comment threads are standard UI. |
+| Diff view | A custom row-based AppKit view drawn with Core Text, wrapped for SwiftUI | A spike showed it stays aligned and fast up to 100,000 diff lines, where TextKit 2 does not. |
+| Architecture | Observable models with the Dependencies library | Testable logic without forcing the AppKit diff view into a reducer. |
+| Git access | Shell out to `git` and `gh` | Respects the user's config and credentials, and avoids libgit2. |
+| Diff computation | Git's line diff, plus in-app word-level highlights | Output matches what git shows everywhere else. |
+| Syntax highlighting | Tree-sitter through our own thin wrapper over its C API | A spike showed it is faster than SwiftTreeSitter, cancellable, and current with the core. |
+| Image diff | Core Image | Difference and split modes map to built-in filters. |
+| Storage | SQLite via SQLiteData | One database shared by the app, the CLI, and the MCP server. |
+| CLI and MCP | One Swift executable with a hand-rolled MCP server | `diffraction mcp` serves MCP over stdio from the same binary as the CLI, with no MCP dependency. |
+| Live refresh | FSEvents, debounced and filtered | Native watching of the working tree and `.git`. |
+| Distribution | Developer ID, notarised, not sandboxed | The sandbox fights running `git` and `gh` against arbitrary repos. |
+
+## Project and modules
+
+The project is managed by Tuist, which is installed and pinned through mise.
+
+| Module | Contents |
+|---|---|
+| Git | Running `git` and `gh`, resolving comparisons and PRs, and the parsed diff model. No UI. |
+| Diff viewer | UI only: the AppKit diff view, word-level highlights, and syntax highlighting. |
+| Review store | The SQLite database, comments, reviews, anchoring, and change signalling. |
+| App | SwiftUI shell, window models, image diff views. |
+| CLI | Launcher, review commands, MCP server. |
+
+- The CLI works when the app is not running.
+- The CLI links the Git and review store modules, and never the diff viewer.
+- The app has one observable model per window, with child models for the sidebar, the diff document, and the review.
+- Testing strategy is decided per module.
+
+## Diff view
+
+A spike on 2026-11-14 prototyped two foundations and measured them up to 100,000 diff lines across 175 files.
+The full findings are in `nsillik-tmp/spikes/diff-view/FINDINGS.md`.
+
+The diff view is one scroll view of recycled row views drawn with Core Text.
+Comment threads and sticky file headers are real views placed among the rows.
+Each row holds both sides, so side-by-side alignment holds by construction.
+
+| At 100,000 lines | Custom rows | TextKit 2 |
+|---|---|---|
+| Jump to a row (median) | 18 ms | 354 ms |
+| Insert a comment | 9 ms | 276 ms |
+| Relayout after a refresh, with the row mapping given | 41 ms | 2,941 ms |
+| Slow scroll, frames over budget (of 576) | 8 | 1 |
+| Fast fling, frames over budget (of 576) | 39 | 136 |
+| Memory after scrolling | 97 MB | 447 MB |
+| Memory at end of run | 358 MB | 623 MB |
+| Rows misaligned after jumps | 0 | 2,240 of 2,240 |
+
+- TextKit 2 was rejected because two side-by-side text views estimate unseen heights differently and drift out of alignment.
+- The custom view must implement what a text view gives for free: selection behaviours, find, and accessibility.
+- Find uses the system find bar through a custom `NSTextFinderClient`.
+- Accessibility is the hardest part, and VoiceOver testing starts in the first diff milestone.
+- The spike estimated 9 to 10 weeks to bring the custom view to v1 quality.
+
+The figures need these caveats.
+
+- The refresh figure is view-side relayout only. The harness told the view how many rows were inserted above the viewport.
+- A real refresh must work out which new rows match which old rows. That mapping was not built.
+- Running git, parsing, and highlighting were not part of the refresh figure.
+- About 240 MB appeared at the first comment insert at every size. A follow-up spike showed it is a transient that is avoidable (see [Inline threads](#inline-threads)), so the end-of-run memory figures overstate both candidates.
+- On slow scrolling the custom view missed the frame budget more often than TextKit 2: 4 to 10 frames against 1 to 2.
+- Those misses come from drawing rows as they enter the viewport. Real highlighting adds cost at that moment unless it is ready beforehand.
+- Horizontal flings on long lines missed the budget on almost every frame (13 ms median), because every visible row redraws.
+
+The spike measured 1,000, 10,000, and 100,000 diff lines, plus one file of very long lines.
+It used synthetic diffs, random colours in place of Tree-sitter, and programmatic scrolling.
+All results came from macOS 27 on an M4 Max, while the target is macOS 26.
+Unified layout was built but not benchmarked.
+Find, gutter drag-select, and most selection behaviours were assessed but not built.
+
+## Inline threads
+
+A follow-up spike on 2026-11-14 tested comment threads inside the custom view.
+The full findings are in `nsillik-tmp/spikes/diff-view/THREADS-FINDINGS.md`.
+
+Inline threads are SwiftUI, hosted through one `NSHostingView` wrapper, and the inspector shares the same view.
+
+| Thread built with | Resizes with a visible glitch | Longest glitch |
+|---|---|---|
+| AppKit | 0 of 480 | None |
+| SwiftUI with the wrapper's workarounds | 20 of 480 | 6 ms |
+| SwiftUI hosted plainly | 117 of 480 | 86 ms |
+
+- Plain hosting is not acceptable, because rows move a frame before SwiftUI draws the new layout.
+- The wrapper moves rows from inside the hosting view's layout pass, pins content to the top, lays out twice when resized, and clears `safeAreaRegions`.
+- The remaining glitches all occur when a reply arrives, and each lasts under one frame at 120 Hz.
+- Focus, text, and selection survived growth, scrolling away, live refresh, and twenty threads, in every run.
+- SwiftUI costs about 3.5 ms more per resize and about 0.4 MB more per thread than AppKit.
+- Thread views are not recycled when off screen, which is why focus survives.
+- The workarounds rely on observed, undocumented timing of `NSHostingView`. AppKit threads are the fallback if that timing changes.
+
+The 240 MB jump from the first spike is explained.
+
+- It is a transient of 28 GPU buffers of 8 MiB each, not a per-comment cost.
+- It appears while a text view that draws its own background is on screen in the scroll view and content moves.
+- It is released about one second after movement stops.
+- Setting `drawsBackground = false` on the text view removes it. The SwiftUI composer does not trigger it.
+- A comment's real cost is 1 to 3 MB.
+
+The spike used synthetic input, not real key events, and did not test accessibility, animation, or more than twenty threads.
+
+## Row identity and live refresh
+
+A spike on 2026-11-15 built the matching that live refresh and comment re-anchoring both need.
+The full findings are in `nsillik-tmp/spikes/row-identity/FINDINGS.md`.
+
+- A row is identified by the old-side and new-side lines it shows, not by its index.
+- For each side of each file, a line map says where every line of the previous version went.
+- The line map is an in-process patience diff that ignores whitespace. It agreed with git's own diff on 99.92% of lines.
+- The old side needs no diff, because a review pins its base. Only changed files on the new side are diffed, about 2.4 per refresh on real history.
+- The new side is rebuilt from the base plus the patch, not read from disk. The mapping therefore always matches what git compared, even if the agent writes mid-diff.
+- Comment re-anchoring uses the same line map (see [agentic features](agentic-features.md)).
+
+| Test | Result |
+|---|---|
+| Row identity on 176 real refreshes, 254,000 rows | 0 rows wrongly kept, 0 duplicate identities |
+| End-to-end refresh at 1,200 diff lines | 24 ms median |
+| End-to-end refresh at 7,200 diff lines | 43 ms median |
+| End-to-end refresh at 101,000 diff lines | 96 ms median |
+| View demo over 19 real refreshes | Reader's place kept with no drift, composer focus kept |
+
+- Running git is 75 to 90% of a refresh. The mapping takes about 1 ms.
+- Only applying the result runs on the main thread, at 1 ms for 7,200 lines and 8 ms for 101,000.
+- Syntax highlighting is not in these figures and arrives after the refresh.
+
+Refreshes are scheduled as follows.
+
+- One refresh job runs at a time.
+- Events during a job set a flag, and one follow-up job starts when the result is applied.
+- The delay is timed from the first event of a burst, not the last. A trailing debounce starves the view while an agent writes continuously.
+- A new event never cancels a running job, for the same reason.
+- Each mapping carries the generation of the document it was built from, and a stale mapping is never applied.
+
+The spike used tracked files only, and did not test a base that moves, binaries, submodules, unified layout, or macOS 26.
+
+## Syntax highlighting
+
+A spike on 2026-11-15 chose the Tree-sitter setup.
+The full findings are in `nsillik-tmp/spikes/tree-sitter/FINDINGS.md`.
+
+- Highlighting is first-party Swift in the diff viewer module: a wrapper of about 1,350 lines over Tree-sitter's C API.
+- Tree-sitter core 0.27.2 is vendored as C source and pinned exactly. Minor versions of the core are not interchangeable.
+- Each grammar's generated C is vendored into one local package of C targets, compiled with warnings off.
+- A vendoring script copies the grammars, applies local patches, and assembles the query files into one resource folder.
+- Adding a language is a script entry, a file-extension mapping, and its query files.
+- SwiftTreeSitter was rejected: it is pinned to core 0.25, has no cancellation, and was 1.7 to 2.6 times slower on the same files.
+
+The v1 language list has 27 grammars, at about 22 MB per architecture.
+
+| Group | Languages |
+|---|---|
+| Apple and systems | Swift, C, C++, Rust, Go |
+| Web | TypeScript, TSX, JavaScript, HTML, CSS, JSDoc, regex |
+| Scripting and JVM | Python, Ruby, Lua, shell, Java, Kotlin |
+| Data and config | JSON, YAML, TOML, XML, Dockerfile, Makefile |
+| Text | Markdown (block and inline), diff |
+
+- SQL, C#, Objective-C, and PHP are deferred on size. SCSS is dropped because its grammar is unmaintained.
+- A file's language comes from its name, then its extension, then a shebang. Unsupported files are shown uncoloured.
+
+| Measure | Result |
+|---|---|
+| A 2,800-line Swift file | 15 ms |
+| A 53,000-line TypeScript file | 406 ms |
+| Both versions of 50 changed files, 12 workers | 61 ms |
+| Both versions of 500 changed files, 12 workers | 187 ms |
+| Colour lookup for one line | Under 10 ns |
+
+The component works as follows.
+
+- A pool of workers, one per performance core, highlights visible files first, then nearby files, then the rest.
+- The output for a file is an immutable value holding colour runs per line, which the view reads as rows are drawn.
+- A row drawn before its colours arrive is drawn uncoloured, then redrawn.
+- Results are cached by content: the blob id for committed versions and a content hash for working-tree files.
+- Syntax trees are discarded after highlighting, because a tree costs 17 to 72 times the size of its text.
+- Every refresh reparses changed files in full. Incremental reparsing saves under a millisecond on a typical file.
+- Each file has a time limit of one second of CPU time, after which it is shown uncoloured. Several grammars take tens of seconds on hostile input.
+
+Grammar code is C that runs in the app's process on untrusted input.
+
+- The YAML grammar wrote past a buffer on deeply nested input and crashed the process. The vendoring script patches it, and the bug is open upstream as tree-sitter-yaml issue 48.
+- Assertions stay on in grammar targets, because a crash is better than silent memory corruption.
+- Grammars must be fuzzed before the app is distributed to other people.
+- The Swift grammar reported parse errors on 24% of files in `swift-syntax`, which uses keywords as names far more than app code does.
+
+The spike ran on macOS 27 on a machine shared with other spikes, and did not draw colours in the real diff view or review each language's output by eye.
+
+## Diff model
+
+- The model loads both full versions of each file, lazily, as files near the viewport.
+- Committed versions come from `git cat-file --batch`. Working-tree versions come from the file system.
+- Tree-sitter highlights full files, not hunk text, so multi-line strings and comments colour correctly.
+- Expanding context reads the same full files.
+- Highlighting and word-level highlights run off the main thread, ahead of the viewport.
+
+The parser and model must handle these cases:
+
+- Binary files that are not images.
+- Renames and copies.
+- Mode changes.
+- Symlinks.
+- Submodules.
+- Git LFS pointer files.
+- Text that is not UTF-8.
+- CRLF line endings.
+
+## Running git
+
+- Diff commands pin their output format: `--no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/`.
+- Path lists use `-z`.
+- Plumbing commands (`diff-index`, `diff-tree`, `diff-files`) are preferred where they fit, because they ignore most porcelain config.
+- Git processes are not waited on with `Process.waitUntilExit()`, which added about 135 ms to every call in a spike on macOS 27. The module reads output to the end and then reaps the child.
+- Diff commands also pass `--full-index`, so each file's blob ids are complete.
+- Every git call sets `GIT_OPTIONAL_LOCKS=0`. Without it, `git status` rewrites the index and can lock out the agent's `git add` or `git commit`.
+- "Respects the user's config" means credentials, `diff.algorithm`, rename settings, and `.gitattributes`. It does not extend to output format.
+- File events are debounced.
+- Events under `.git` are ignored, except `HEAD`, `refs/`, `packed-refs`, and `index`.
+- Paths that git ignores do not trigger a refresh.
+
+### Finding tools
+
+An app launched from Finder or the Dock gets a minimal `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`).
+`gh` and `claude` are usually outside it, for example in `/opt/homebrew/bin` or `~/.local/bin`.
+
+- The app resolves `git`, `gh`, and `claude` itself.
+- It reads `PATH` from a login shell once, then probes known install locations.
+- The user can override each path in settings.
+- A missing tool shows an error that names the tool, not "no sessions" or "PR not found".
+- Tool resolution is part of milestone 0.
+
+## MCP server
+
+A spike on 2026-11-15 compared the official Swift MCP SDK with a hand-rolled server.
+The full findings are in `nsillik-tmp/spikes/mcp-library/FINDINGS.md`.
+
+The server is hand-rolled: about 280 lines of protocol code plus an 80-line JSON type.
+Diffraction needs only tools over stdio, which is about six protocol methods.
+
+| Case | Hand-rolled | SDK 0.12.1 |
+|---|---|---|
+| Six large responses while the client stops reading | 12 of 12 intact | 6 of 12, with 6 corrupt lines |
+| An 8 MB message | Rejected at a 4 MB cap with an error | 20 seconds |
+| A 64 MB line | Discarded in 0.02 s | 100% CPU for over 10 minutes |
+| Idle CPU per minute | None | 120 to 240 ms |
+| Ping round trip | 0.04 ms | 43 ms |
+| Parent process killed | Exits in 0.17 s | Keeps running |
+| Binary size, stripped | 317 KB | 2.4 MB |
+
+- The SDK's latest release does not support protocol revision 2026-07-28, which Claude Code already speaks.
+- The SDK's main branch crashes when its stdio is a socket pair, which is how Node-based clients spawn servers.
+- The hand-rolled server worked with Claude Code and the MCP inspector.
+
+The server must do these things, each learned in the spike.
+
+- Cap an input line at 4 MB, reply with an error, and discard to the next newline.
+- Serialise writes one frame at a time, finish partial writes, ignore SIGPIPE, and exit on a closed pipe.
+- Register a request before reading the next line, so an immediate cancel is not lost.
+- Exit when stdin closes, after answering calls in flight, and watch the parent process as well.
+- Answer `server/discover` with "method not found" by default, so Claude Code falls back to `initialize`. Support for revision 2026-07-28 sits behind a switch.
+- Commit each write as one transaction, because Claude Code stops servers with a signal and then kills them.
+
+The decision should be revisited if Diffraction needs more than tools over stdio, or if an SDK release fixes these failures.
+
+The spike did not test days of real uptime, two processes writing the database at once, or MCP clients other than Claude Code and the inspector.
+
+## Build settings
+
+- Swift 6 language mode with strict concurrency checking.
+- Approachable concurrency settings are on.
+- Warnings are treated as errors in first-party targets only, because Tree-sitter's C grammars produce warnings.
+- Parsing, diffing, and highlighting run off the main thread using Swift concurrency.
+
+## Cross-process changes
+
+Several processes write the same database.
+
+| Writer | Lifetime |
+|---|---|
+| The app | Long-lived. |
+| CLI calls | Short-lived. |
+| `diffraction mcp` | One per agent session, and can live for days across app updates. |
+
+SQLite observation only sees writes made by the observing process.
+The app therefore needs a signal when another process writes, or an agent's reply would not appear until the next reload.
+
+- Every write goes through the review store module, which posts a system-wide notification after committing.
+- The app listens for that notification and refreshes its observed queries.
+- The app also rechecks when it becomes active, as a safety net.
+- The database uses write-ahead logging and a busy timeout so two writers do not fail each other.
+- Writes must use immediate transactions. A deferred transaction that upgrades to a write can fail with `SQLITE_BUSY` despite the busy timeout.
+
+Schema changes follow these rules.
+
+- Only the app runs migrations.
+- Every process checks the schema version before writing.
+- A process that finds a newer schema than it knows refuses to write.
+- The CLI and MCP tools then return an error that asks for a restart of the agent session or an update.
+
+## URL scheme
+
+The CLI hands off to the app through the `diffraction://` scheme.
+The single `rev` parameter lets the CLI pass its argument straight through.
+
+| URL | Opens |
+|---|---|
+| `diffraction://diff?repo=<path>` | Working tree against HEAD. |
+| `diffraction://diff?repo=<path>&staged=1` | Staged changes. |
+| `diffraction://diff?repo=<path>&rev=<rev>` | A commit or range, using git's own revision syntax. |
+| `diffraction://diff?repo=<path>&pr=<number>` | A pull request. |
+| `diffraction://review/<id>` | A review, in its comparison. |
+| `diffraction://thread/<id>` | A comment thread, scrolled into view. |
+
+- `file`, `line`, and `side` parameters on a diff URL scroll to a location.
+- URLs only open and navigate. No URL sends a review or changes data, because any web page can invoke a URL scheme.
+- Opening a repo is not free of side effects, because git loads the repo's own config.
+- A URL that names a repo the app has not opened before asks the user to confirm first.
+- `core.fsmonitor` is honoured only as the built-in daemon (`true`). A command path is overridden with `-c core.fsmonitor=false`.
+- The pinned diff flags already disable `diff.external` and textconv commands.
+
+## Open questions
+
+- **Wrapped lines**: wrapping needs a height pass over every row; decide whether v1 wraps or only scrolls horizontally.
+- **Trackpad scrolling**: the spike scrolled programmatically; verify real trackpad scrolling early.
+- **Refresh cases not yet covered**: untracked files, a comparison whose base moves, expanded-context state, and selection across a refresh were not built in the row identity spike.
+- **Files that leave the diff**: decide what is shown for a file that has comments but is reverted to its base.
+- **Horizontal flings**: long lines redraw every visible row per frame; decide whether to render rows wider than the viewport.
+- **Unified selection**: the spike's selection model is per side; unified layout mixes old and new lines in one column and needs its own rule.
+- **Reply-arrival glitch**: a SwiftUI thread draws up to 6 ms late when a reply arrives; try removing text selection from messages first.
+- **Thread recycling**: threads stay in the view hierarchy off screen; decide what happens with hundreds of threads.
+- **Thread input**: test real key events, IME, undo, and VoiceOver in SwiftUI threads.
+- **MCP soak**: the spike made 40,000 calls in two minutes; test a server left idle for days, and the app and a server writing at once.
+- **Query quality**: some languages ship few highlight patterns; expect local query overrides for the main languages.
+- **Header files**: `.h` is ambiguous between C, C++, and Objective-C, and `.gitattributes` language overrides are not built.
+- **Theme**: choose the colour table for light, dark, and increased-contrast appearances, and check its contrast.
+- **Intel Macs**: building for Apple silicon only halves the installed size of the grammars.
+- **External-change refresh**: confirm the exact API for telling the database library that another process wrote, and choose between Darwin `notify_post` and `DistributedNotificationCenter`.
+- **Transaction kind**: confirm that SQLiteData's default write transaction is immediate, or set it.
+- **Older schema seen by the CLI**: after an app update, the CLI can be newer than the database until the app runs; decide whether the CLI launches the app to migrate or refuses to write.
+- **CLI install**: decide where the CLI binary lives and how it gets on `PATH`; milestone 0 depends on it.
+- **Testing**: choose the Git module's test approach before milestone 1, such as scripted fixture repos.
+- **macOS 26 testing**: development and the spike ran on macOS 27; set up a macOS 26 machine or VM.
+- **Updates**: an update mechanism is needed before distributing to other people.

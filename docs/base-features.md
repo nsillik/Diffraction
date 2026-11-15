@@ -1,0 +1,76 @@
+# Base Features
+
+The base feature set is modelled on [Kaleidoscope](https://kaleidoscope.app/), narrowed to git and code review.
+Diffraction is read-only: it never changes your working tree, index, or branches.
+Fetching a PR and storing review snapshots do write git objects, and snapshots are kept outside the repo.
+
+## Must-have (v1)
+
+### Comparisons
+
+- Working tree against HEAD, and staged changes.
+- Untracked files that are not git-ignored appear in the working-tree comparison as added files, marked "untracked" in the sidebar.
+- Untracked files are left out of the staged comparison.
+- A single commit.
+- Any two refs, including a branch against its merge-base.
+- A PR by number or URL, resolved and fetched through `gh`.
+- For any range, the combined diff plus stepping through individual commits.
+
+### Text diff
+
+- Side-by-side layout with aligned blocks.
+- Unified layout.
+- Syntax highlighting.
+- Word-level highlights within changed lines.
+- An ignore-whitespace toggle.
+- Expandable context and collapsed unchanged regions.
+
+### Image diff
+
+Image diff matters mainly for snapshot-test images.
+
+- Two-Up: old and new next to each other with synced zoom and pan.
+- Difference: a computed pixel difference.
+- Split: one image with a draggable divider.
+- One-Up: toggle between old and new in place.
+
+### Navigation and search
+
+- A sidebar of changed files with status, and "viewed" checkmarks.
+- Sidebar files grouped by directory, with a preference for a full-depth tree.
+- All files in one continuous scroll with sticky file headers.
+- Keyboard navigation between changes and between files, with standard and vim-style keys.
+- Filter the file list by path.
+- Find within the current file's diff.
+- Search across the whole changeset.
+
+### Entry points
+
+- CLI launcher, such as `diffraction .` and `diffraction main..feature`.
+- A `diffraction://` URL scheme that opens a specific diff or comment.
+- Registration as a `git difftool`. The CLI blocks until the window closes, because git waits for each file and, with `--dir-diff`, deletes its temporary directories when the tool exits.
+- A bare app launch opens a repo and shows working tree against HEAD.
+
+### Windows and refresh
+
+- One window per comparison, with native macOS window tabbing.
+- Live refresh when the working tree or refs change.
+
+## Nice-to-have
+
+- Fluid layout (unpadded side-by-side with connectors).
+- File history: step through one file's revisions.
+- Blame.
+- Case and regex text filters.
+- An in-app repo and ref picker.
+- A one-file-at-a-time mode as an alternative to continuous scroll.
+
+The layout and interaction design is in [user experience](ux.md).
+
+## Open questions
+
+- **`git difftool` and comments**: difftool hands over file pairs without repo context, so decide whether comments work there.
+- **Large diffs**: decide the behaviour for generated files and very large changesets.
+- **PR contents**: `gh pr diff` returns a patch without full files, so highlighting and expanded context need the PR's commits locally; decide how they are fetched.
+- **PRs without a local clone**: decide whether a PR can be opened for a repo that is not cloned locally.
+- **Find scope**: "the current file" is ambiguous in one continuous scroll, and the system find bar searches the whole document; decide whether find within a file stays separate from changeset search.

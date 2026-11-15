@@ -1,0 +1,205 @@
+# Agentic Features
+
+The review flow mirrors a GitHub PR review.
+You leave comments on a diff, then send them to an agent as one batch.
+Claude Code is the first target, and the design must work for other agents.
+
+## The loop
+
+1. You comment on the diff. Comments stay in a draft review.
+2. You choose "Send to agent".
+3. The agent reads the review, makes changes, replies per thread, and marks comments addressed.
+4. The diff refreshes. You see the replies and what changed since you sent the review.
+5. You resolve threads, reopen them with a follow-up, or send another round.
+
+## Review model
+
+- **A review pins its base.** Starting a review records the base commit, and the review always shows that base against the current code.
+- **The agent committing changes nothing.** A working-tree review shows the pinned base against the current working tree, wherever HEAD has moved.
+- **A pinned review does not follow a rebase.** A branch or PR review keeps the base it started with.
+- **A review is a sequence of rounds.** Each "Send to agent" closes a round and records the state of the code.
+- **There is one draft per comparison.** Opening the same comparison in another window shows the same draft.
+- **A review stores its comparison twice.** It keeps the symbolic spec, such as `main...feature`, and the resolved base and head for each round.
+
+## Comments
+
+- Comments are plain text in v1.
+- A comment anchors to a line or line range on either side of the diff.
+- File-level and review-level comments are supported.
+- The agent can reply in a thread and mark a comment addressed.
+- Only the user resolves a thread.
+- Threads appear inline in the diff and in a trailing inspector that lists them with their status.
+
+### Anchoring
+
+Each comment stores the file path, side, line range, and the quoted lines.
+Each comment also records the file content it was written against, captured when the comment is created and stored as a blob id in the app's object store.
+A comment drafted before the agent edits the file therefore still knows what it referred to.
+The quoted lines are kept for the inspector and the agent prompt.
+
+### Re-anchoring
+
+A spike on 2026-11-15 defined and tested these rules (see `nsillik-tmp/spikes/row-identity/FINDINGS.md`).
+Re-anchoring always starts from the comment's stored file version, so a comment outdated by a temporary deletion returns when the code returns.
+The rules apply in order, and the first match wins.
+
+| # | Condition | Status | Where the comment sits |
+|---|---|---|---|
+| 1 | Every line survives, ignoring whitespace | Current | The same lines, wherever they moved |
+| 2 | The exact block appears elsewhere in the same file | Moved | That block |
+| 3 | At least one distinctive line survives | Changed | From the first to the last surviving line |
+| 4 | All lines were replaced in place by similar lines | Changed | The best-matching replacement lines |
+| 5 | The exact block appears in exactly one other changed file | Moved | That block |
+| 6 | Otherwise | Outdated | The inspector only, with its quoted lines |
+
+- A moved or changed comment always shows its status, so no anchor changes silently.
+- Code that is moved and also edited goes outdated. A wrong anchor is worse than an outdated comment.
+- An open composer is never removed by a refresh. If its comment goes outdated, it stays at the deletion site, marked outdated, with its focus and draft.
+- A comment follows its file through a rename.
+
+| Test | Correct | Wrong anchor | Wrongly outdated |
+|---|---|---|---|
+| 600 synthetic edits, held-out set | 567 | 0 | 33 |
+| 80 real cases, labelled blind by model agents | 64, plus 4 in the right place under another status | 1 | 11 |
+
+GitHub's stricter rule, where any changed line outdates a comment, would have outdated 43 of the 80 real cases.
+
+## Storage
+
+- Comments never live in the repo.
+- One app-owned SQLite database lives in `~/Library/Application Support/Diffraction/`.
+- Reviews are keyed by the git common directory, so all worktrees of a repo share a store.
+- The app, the CLI, and the MCP server all use the same database.
+
+## Changes since my review
+
+- Closing a round snapshots the code, including uncommitted and untracked work.
+- "Changes since my review" is the diff from the previous round's snapshot to the current code.
+
+### Snapshots
+
+- Snapshots live in an app-owned git object store, one per repo, next to the database.
+- The store borrows the repo's existing objects, so a snapshot holds only what is new.
+- Nothing is written into the repo, and nothing appears in `git log` or a push.
+- The file content recorded for each comment uses the same store.
+- A snapshot is deleted with its review.
+- If the repo's borrowed objects disappear, for example after a re-clone, a review keeps its comments but loses "changes since".
+
+## Agent interface
+
+The MCP server and the CLI offer the same operations.
+
+| MCP tool | CLI command | Purpose |
+|---|---|---|
+| `show_review` | `diffraction review show [id]` | Read a whole review with every thread and its code context. |
+| `show_thread` | `diffraction thread show <comment>` | Read one thread, for a follow-up on a single comment. |
+| `reply` | `diffraction reply <comment> [--addressed] <text>` | Reply to a thread, optionally marking it addressed. |
+| `mark_addressed` | `diffraction addressed <comment>...` | Mark several comments addressed without a reply. |
+| None | `diffraction review list` | List reviews, for people and scripts. |
+
+These tools are a starting point, tested by a spike on 2026-11-15 (see `nsillik-tmp/spikes/mcp-library/FINDINGS.md`).
+
+- `show_review` with no id returns the newest review with open comments on the current worktree.
+- Reading a review marks it "picked up" and records the agent's session id.
+- One id names a comment and its thread.
+- Each thread carries its file, side, line range, the user's comment, the quoted lines, the surrounding diff, and whether that code has changed since.
+- `reply` and `mark_addressed` return the comments that are still open, which the agent uses to track progress.
+- A mistake the agent can fix, such as an unknown comment id, returns a tool error that names the next step.
+- Results are markdown only. Claude Code shows the model structured JSON in place of the text when a result has both, and the JSON is twice the size.
+- The CLI offers the same content, with `--json` for scripts.
+
+- **MCP is the primary interface for Claude Code.** The prompt sent to the agent names the MCP tools first.
+- **The CLI serves other agents and the user.** Any agent that can run shell commands can use it.
+- **A setup command configures Claude Code.** It registers the MCP server and adds the allow-list entries, so nobody edits settings by hand.
+- **The CLI fails helpfully.** If it cannot write the database, it prints what to change.
+
+MCP is preferred for two reasons.
+
+- Each CLI call from Claude Code raises a permission prompt unless it is allow-listed, and the user is looking at Diffraction, not the terminal.
+- Under Claude Code's optional sandbox, shell commands cannot write outside the working directory, so the CLI cannot reach the database. MCP servers run outside the sandbox.
+
+## The prompt
+
+"Send to agent" delivers this prompt, by live push or by clipboard.
+
+```text
+This is the user's code review from Diffraction, their diff review app. It is not from another Claude session.
+
+Review r1 has 6 open comments on your changes in this worktree. Read it with the diffraction MCP tool show_review (review_id "r1"). For each open comment, make the change it asks for, then call reply with the comment id, a one-line summary, and addressed: true. If you disagree or need an answer, reply with addressed: false and leave the code as it is.
+
+If the diffraction tools are not available, use the CLI: `diffraction review show r1`, then `diffraction reply <comment-id> --addressed "<summary>"`.
+```
+
+- The first sentence counters Claude Code's framing of a pushed message as coming from another session.
+- In three live runs on Haiku, the agent handled all six test comments with no further prompting.
+- On a comment that asked a question, every run left the code alone and replied without marking it addressed.
+
+The spike ran one session per variant, on Haiku only, and did not test a second round or large reviews.
+
+## Delivery targets
+
+| Order | Target | How it works | Status |
+|---|---|---|---|
+| 1 | Copy as prompt | "Send" copies a short prompt that points the agent at the review. | v1, and the fallback for every other target |
+| 2 | Live push | The app writes the prompt to a running Claude Code session's inbox socket. | v1, verified by spike on Claude Code v2.1.325 |
+| 3 | Embedded agent | The app hosts an agent session through Agent Client Protocol. | Future |
+
+The comment store and CLI are the same for all three targets.
+
+### Live push
+
+A spike on 2026-11-14 proved live push against Claude Code v2.1.325.
+It tested only that version, with Haiku sessions.
+The full findings are in `nsillik-tmp/spikes/live-push/FINDINGS.md`.
+
+- Every Claude Code session has an inbox socket for cross-session messaging, on by default since v2.1.224.
+- The app writes one JSON line to that socket. No launch flags or plugins are needed.
+- An idle session starts a new turn, and a busy session reads the message between tool calls.
+- A message never answers a permission prompt; it queues until the user responds.
+- The pushed text is a short pointer to the review, not the review itself.
+- The agent replies through the CLI or MCP tools, not through the socket.
+
+Sending works as follows.
+
+1. The app lists sessions with `claude agents --json` and keeps those whose directory is inside the diff's worktree.
+2. It reads each session's socket path from `~/.claude/sessions/<pid>.json`.
+3. If that file is missing or changed, it uses the socket path that `diffraction mcp` recorded from `CLAUDE_CODE_MESSAGING_SOCKET` at startup.
+4. With one match it pushes, with several it shows a picker, and with none it copies the prompt.
+5. The app shows delivery state: sent, waiting on a permission prompt, or picked up.
+6. Any failure falls back to copy as prompt.
+
+Delivery state works as follows.
+
+- The socket returns nothing, so "sent" does not prove the session read the message.
+- "Waiting on a permission prompt" comes from `waitingFor` in `claude agents --json`.
+- "Picked up" means the agent has read the review through the CLI or MCP tools.
+- A session's `busy` status is not used, because a session can be busy before the push.
+
+The limits are:
+
+- The message format and the session-to-socket registry are not formal public contracts.
+- The app keeps a tested range of Claude Code versions, starting with v2.1.325, and copies the prompt outside it.
+- The message arrives framed as coming from another Claude session, so the prompt must say it is the user's review.
+- Sessions in bypass-permissions mode hold pushes for approval unless the user sets `crossSessionInbound` to `accept`. This is from documentation and was not run.
+- Sessions inside containers cannot be reached.
+
+Claude Code channels also work, but they need a development flag on every launch and cannot attach to a running session.
+Channels are set aside unless custom channels leave that gate.
+A plugin monitor is a possible backup path if the inbox format changes, but it is unverified.
+
+- It ran only when loaded at launch with `--plugin-dir`.
+- Arming it in a running session with `/reload-plugins` was not tested.
+- It uses the `experimental.monitors` manifest key, which is also not a stable contract.
+- It needs a `diffraction watch` command, which is not planned.
+
+## Open questions
+
+- **Session matching**: decide how to pre-select "the session that wrote the code" when several sessions share a worktree, and which session receives a review of a PR that has no local worktree.
+- **Version range**: decide how the tested range of Claude Code versions widens as Claude Code releases.
+- **Bypass-permissions sessions**: confirm the documented hold-for-approval behaviour by running it.
+- **Snapshot consistency**: decide what happens when a snapshot is taken while the agent is mid-edit, and how large untracked directories are handled.
+- **Sandboxed CLI**: check whether a sandboxed shell command can post the cross-process change notification.
+- **Re-anchoring labels**: the real-history test set was labelled by model agents; tune further only against a fresh, human-checked set.
+- **Hidden anchors**: a comment anchored inside a collapsed region should force that context open; this is not built.
+- **Second round**: test the flow where the user answers a reply and the agent re-reads one thread.
+- **Large reviews**: Claude Code saves results over 50,000 characters to a file; decide how a very large review is split or capped.
