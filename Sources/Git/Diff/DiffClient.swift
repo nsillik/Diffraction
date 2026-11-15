@@ -68,7 +68,7 @@ extension DiffClient: DependencyKey {
     )
   }
 
-  private static let sharedCache = ContentCache()
+  static let sharedCache = ContentCache()
 
   public static var previewValue: DiffClient { .sample }
 

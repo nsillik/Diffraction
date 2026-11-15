@@ -1,8 +1,7 @@
 import Dependencies
 import Foundation
 
-// The live-refresh contract (see docs/diff-model.md, "Refresh"). The implementation follows in the next
-// pull request. These types are published first so the diff view can be built against them.
+// The live-refresh contract (see docs/diff-model.md, "Refresh").
 
 /// What happened to one row of the previous document.
 public enum RowFate: Hashable, Sendable {
@@ -32,11 +31,23 @@ public struct RowMapping: Sendable {
   public var toGeneration: Int
   /// One fate per row of the previous document, by its index.
   public var fates: [RowFate]
+  /// For each previous file, by its index, where its old side continues. Nil when it left the diff.
+  public var oldLinks: [FileLink?]
+  /// For each previous file, by its index, where its new side continues, following renames.
+  public var newLinks: [FileLink?]
 
-  public init(fromGeneration: Int, toGeneration: Int, fates: [RowFate]) {
+  public init(
+    fromGeneration: Int,
+    toGeneration: Int,
+    fates: [RowFate],
+    oldLinks: [FileLink?] = [],
+    newLinks: [FileLink?] = []
+  ) {
     self.fromGeneration = fromGeneration
     self.toGeneration = toGeneration
     self.fates = fates
+    self.oldLinks = oldLinks
+    self.newLinks = newLinks
   }
 }
 
@@ -84,7 +95,7 @@ public protocol DocumentRefresher: Sendable {
   func next(after document: DiffDocument) async throws -> DocumentUpdate
 }
 
-/// Starts a refresher for a window. The live value arrives with the refresh pipeline.
+/// Starts a refresher for a window. The live value is ``LiveDocumentRefresher`` over FSEvents.
 public struct RefreshClient: Sendable {
   public var refresher: @Sendable (_ repository: Repository, _ comparison: Comparison) -> any DocumentRefresher
 
@@ -94,7 +105,7 @@ public struct RefreshClient: Sendable {
 }
 
 extension RefreshClient: DependencyKey {
-  public static var liveValue: RefreshClient { unimplementedClient }
+  public static var liveValue: RefreshClient { .live }
   public static var testValue: RefreshClient { unimplementedClient }
 
   /// Never refreshes: each call waits until its task is cancelled.
