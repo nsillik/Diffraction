@@ -1,0 +1,109 @@
+# Diffraction
+
+Diffraction is a native macOS git diff viewer for reviewing agent-written code.
+See [PLAN.md](PLAN.md) for the plan and [docs/](docs/) for the design.
+
+Milestone 0 is a skeleton.
+`diffraction .` opens a window that lists the repository's changed files, and the diff view comes in milestone 1.
+
+## Requirements
+
+- macOS 26 or later.
+- Xcode 27.1 or later.
+- [mise](https://mise.jdx.dev), which installs the pinned Tuist version from `mise.toml`.
+
+## Set up
+
+Run these once in a fresh clone.
+
+```sh
+mise trust
+mise install
+mise exec -- tuist install
+mise exec -- tuist generate --no-open
+```
+
+Run `tuist generate` again after adding or removing source files, or after changing `Project.swift`.
+Run `tuist install` again after changing `Tuist/Package.swift`.
+
+## Build
+
+```sh
+xcodebuild -workspace Diffraction.xcworkspace -scheme Diffraction \
+  -destination 'platform=macOS,arch=arm64' -derivedDataPath build/DerivedData build
+```
+
+The app is at `build/DerivedData/Build/Products/Debug/Diffraction.app`.
+The CLI is inside it, at `Diffraction.app/Contents/Helpers/diffraction`.
+
+To check for warnings, add `-resultBundlePath build/build.xcresult` and read the counts:
+
+```sh
+xcrun xcresulttool get build-results --path build/build.xcresult
+```
+
+Do not pass `SWIFT_TREAT_WARNINGS_AS_ERRORS` on the command line.
+It reaches the external packages, which Tuist builds with warnings suppressed, and the build fails.
+
+## Test
+
+```sh
+xcodebuild test -workspace Diffraction.xcworkspace -scheme Diffraction \
+  -destination 'platform=macOS,arch=arm64' -derivedDataPath build/DerivedData
+```
+
+The Git tests create real repositories in temporary folders and ignore your git config.
+
+## Run
+
+Open the app with no repository, and it offers to open one:
+
+```sh
+open build/DerivedData/Build/Products/Debug/Diffraction.app
+```
+
+Or run the CLI in a repository:
+
+```sh
+build/DerivedData/Build/Products/Debug/Diffraction.app/Contents/Helpers/diffraction .
+```
+
+The CLI opens the app that contains it, and launches it if needed.
+Running it again for the same repository focuses the existing window.
+
+## Put the CLI on PATH
+
+In the app, choose **Diffraction › Install Command Line Tool…**.
+It links `~/.local/bin/diffraction` to the CLI inside the app, and says if `~/.local/bin` is not on your `PATH`.
+
+For a development build, link it yourself:
+
+```sh
+mkdir -p ~/.local/bin
+ln -sf "$PWD/build/DerivedData/Build/Products/Debug/Diffraction.app/Contents/Helpers/diffraction" ~/.local/bin/diffraction
+```
+
+If `~/.local/bin` is not on your `PATH`, add this line to your shell profile:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `Sources/Git` | Running git, finding tools, locating repositories, and listing changes. No UI. |
+| `Sources/ReviewStore` | The `diffraction://` URL format and CLI handoff tokens. The database arrives in milestone 2. |
+| `Sources/DiffViewer` | UI only. A placeholder until milestone 1. |
+| `Sources/App` | The SwiftUI app: windows, the trust prompt, and settings. |
+| `Sources/CLI` | The `diffraction` command. It links Git and ReviewStore, never DiffViewer. |
+| `Tests/` | Unit tests for each module, plus app tests hosted by the app. |
+
+## Logs
+
+The app logs window and launch decisions under the `dev.diffraction.Diffraction` subsystem:
+
+```sh
+/usr/bin/log show --last 5m --info --predicate 'subsystem == "dev.diffraction.Diffraction"'
+```
