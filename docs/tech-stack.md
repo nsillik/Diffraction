@@ -149,6 +149,12 @@ Refreshes are scheduled as follows.
 
 The spike used tracked files only, and did not test a base that moves, binaries, submodules, unified layout, or macOS 26.
 
+The Git module ports the spike's line maps and row matching, and checks the spike's invariants on every refresh in its tests.
+
+- The tests replay this repository's own history as working-tree states.
+- An opt-in test replays the spike's swift-syntax sequences. On 2026-11-15 it ran 89 refreshes over 170,547 rows with 0 failures.
+- Untracked files are covered, with their previous version taken from the content cache.
+
 ## Syntax highlighting
 
 A spike on 2026-11-15 chose the Tree-sitter setup.
@@ -259,9 +265,15 @@ The parser and model must handle these cases:
 - Reading a split index updates the timestamp of its shared index file. This is accepted, because git offers no way to avoid it.
 - Inherited variables that redirect git, such as `GIT_DIR` and `GIT_CONFIG_PARAMETERS`, are removed from its environment.
 - "Respects the user's config" means credentials, `diff.algorithm`, rename settings, and `.gitattributes`. It does not extend to output format.
-- File events are debounced.
+- File events are debounced: a refresh starts 30 ms after the first event of a burst.
+- Lock files under `.git` are ignored; git renames each into place, which reports the final path.
 - Events under `.git` are ignored, except `HEAD`, `refs/`, `packed-refs`, and `index`.
+- In a linked worktree, `HEAD` and `index` come from the worktree's own git directory, and only `refs/` and `packed-refs` count in the shared common directory.
 - Paths that git ignores do not trigger a refresh.
+- Event batches are merged and filtered one at a time with `git check-ignore`, which also asks about each path's directories.
+- An ignored directory with no tracked files under it is remembered, so later events under it cost no git call. A change to a `.gitignore`, `info/exclude`, the index, or `HEAD` forgets them, because a file under an ignored directory can become tracked.
+- More than 5,000 pending paths, or events FSEvents dropped, trigger a refresh without filtering.
+- A repository that is moved or deleted stops its refresher with an error that says so.
 
 ### Finding tools
 
@@ -405,7 +417,7 @@ The CLI proves to the app that the user ran it, so a repo opened from the termin
 
 - **Wrapped lines**: wrapping needs a height pass over every row; decide whether v1 wraps or only scrolls horizontally.
 - **Trackpad scrolling**: the spike scrolled programmatically; verify real trackpad scrolling early.
-- **Refresh cases not yet covered**: untracked files, a comparison whose base moves, expanded-context state, and selection across a refresh were not built in the row identity spike.
+- **Refresh cases not yet covered**: expanded-context state and selection across a refresh are not built. A comparison whose base moves is mapped but not tested against real history.
 - **Files that leave the diff**: decide what is shown for a file that has comments but is reverted to its base.
 - **Horizontal flings**: long lines redraw every visible row per frame; decide whether to render rows wider than the viewport.
 - **Unified selection**: the spike's selection model is per side; unified layout mixes old and new lines in one column and needs its own rule.

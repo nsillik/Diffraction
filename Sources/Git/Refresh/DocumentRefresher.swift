@@ -1,8 +1,7 @@
 import Dependencies
 import Foundation
 
-// The live-refresh contract (see docs/diff-model.md, "Refresh"). The implementation follows in the next
-// pull request. These types are published first so the diff view can be built against them.
+// The live-refresh contract (see docs/diff-model.md, "Refresh").
 
 /// What happened to one row of the previous document.
 public enum RowFate: Hashable, Sendable {
@@ -32,11 +31,23 @@ public struct RowMapping: Sendable {
   public var toGeneration: Int
   /// One fate per row of the previous document, by its index.
   public var fates: [RowFate]
+  /// For each previous file, by its index, where its old side continues. Nil when it left the diff.
+  public var oldLinks: [FileLink?]
+  /// For each previous file, by its index, where its new side continues, following renames.
+  public var newLinks: [FileLink?]
 
-  public init(fromGeneration: Int, toGeneration: Int, fates: [RowFate]) {
+  public init(
+    fromGeneration: Int,
+    toGeneration: Int,
+    fates: [RowFate],
+    oldLinks: [FileLink?] = [],
+    newLinks: [FileLink?] = []
+  ) {
     self.fromGeneration = fromGeneration
     self.toGeneration = toGeneration
     self.fates = fates
+    self.oldLinks = oldLinks
+    self.newLinks = newLinks
   }
 }
 
@@ -70,11 +81,13 @@ public struct DocumentUpdate: Sendable {
 /// Four more rules complete the contract (see docs/diff-model.md, "Refresh"):
 ///
 /// 1. A window creates its refresher before it loads its first document. The refresher records changes
-///    from the moment it exists, so a change made during the first load is not lost.
-/// 2. A job that fails throws its error from ``next(after:)`` once. The next call waits for the next
-///    change, and a change that arrived during the failed job counts.
-/// 3. Cancelling the task that waits in ``next(after:)`` ends only that call. Pending changes are kept, and
-///    a job that was cancelled part way is run again by the next call.
+///    from the moment it exists, so a change made during the first load is not lost. Each call keeps what
+///    the next job needs from the given document, such as its untracked files, before it waits.
+/// 2. A job that fails runs again: after the changes that arrived during it, or else once more after a
+///    short pause, because a file caught mid-write can fail git. An error that persists is thrown from
+///    ``next(after:)`` once, and the next call waits for the next change.
+/// 3. Cancelling the task that waits in ``next(after:)`` ends only that call, with `CancellationError`.
+///    Pending changes are kept, and a job that was cancelled part way is run again by the next call.
 /// 4. Every job resolves the comparison again, including `HEAD` for working-tree and staged comparisons.
 ///    A base that moves is mapped like any other change, through old-side line maps.
 ///
@@ -84,7 +97,7 @@ public protocol DocumentRefresher: Sendable {
   func next(after document: DiffDocument) async throws -> DocumentUpdate
 }
 
-/// Starts a refresher for a window. The live value arrives with the refresh pipeline.
+/// Starts a refresher for a window. The live value is ``LiveDocumentRefresher`` over FSEvents.
 public struct RefreshClient: Sendable {
   public var refresher: @Sendable (_ repository: Repository, _ comparison: Comparison) -> any DocumentRefresher
 
@@ -94,7 +107,7 @@ public struct RefreshClient: Sendable {
 }
 
 extension RefreshClient: DependencyKey {
-  public static var liveValue: RefreshClient { unimplementedClient }
+  public static var liveValue: RefreshClient { .live }
   public static var testValue: RefreshClient { unimplementedClient }
 
   /// Never refreshes: each call waits until its task is cancelled.

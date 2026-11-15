@@ -83,12 +83,24 @@ The live values arrive with the Git and highlighting work in milestone 1.
 
 The contract has four more rules.
 
-1. A window creates its refresher before it loads its first document. The refresher records changes from the moment it exists, so a change made during the first load is not lost.
-2. A job that fails throws its error from `next(after:)` once. The next call waits for the next change, and a change that arrived during the failed job counts.
-3. Cancelling the task that waits in `next(after:)` ends only that call. Pending changes are kept, and a job that was cancelled part way is run again by the next call.
+1. A window creates its refresher before it loads its first document. The refresher records changes from the moment it exists, so a change made during the first load is not lost. Each call keeps what the next job needs from the given document, such as its untracked files, before it waits.
+2. A job that fails runs again: after the changes that arrived during it, or else once more after a short pause, because a file caught mid-write can fail git. An error that persists is thrown from `next(after:)` once, and the next call waits for the next change.
+3. Cancelling the task that waits in `next(after:)` ends only that call, with `CancellationError`. Pending changes are kept, and a job that was cancelled part way is run again by the next call.
 4. Every job resolves the comparison again, including `HEAD` for working-tree and staged comparisons. A base that moves is mapped like any other change, through old-side line maps.
 
 The refresher stops watching when it is released.
+
+The live refresher works as follows.
+
+- `LiveDocumentRefresher` is fed by `RepositoryWatcherClient`, which uses FSEvents.
+- A job starts 30 ms after the first change of a burst.
+- A refresh loads the next document in full, following the previous one, then maps rows with per-side `LineMap`s. The old side is an identity map while its blob is unchanged.
+- A new side whose path vanished is linked to an appeared one at 50% line similarity, as a rename.
+- The previous version of an untracked file cannot be read again once the file changes, so each refresher keeps its own copy of its window's untracked text files. The untracked byte budget bounds it.
+- A refresher that stops for a reason other than cancellation throws `RefreshError`: `watcherStopped` or `repositoryMoved`.
+- Exact means the same bytes, carriage return included. Line hashes only find candidates, and equal hashes are confirmed byte by byte.
+- A line-map gap whose edit distance passes 1,000 is treated as replaced, which bounds its trace near 8 MB. Patience anchoring runs on an explicit stack, not recursion.
+- `RowMapping.row(forPreviousRow:side:in:current:)` carries a cursor or a selection end to the row that shows the same line.
 
 ## Threading
 
