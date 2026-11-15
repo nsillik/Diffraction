@@ -34,6 +34,9 @@ The project is managed by Tuist, which is installed and pinned through mise.
 - The CLI works when the app is not running.
 - The CLI links the Git and review store modules, and never the diff viewer.
 - The app has one observable model per window, with child models for the sidebar, the diff document, and the review.
+- The app creates each window itself, as an `NSWindow` hosting SwiftUI, so a repeated request focuses the existing window.
+- SwiftUI scenes provide only settings and menus. A `WindowGroup` could not reliably focus a window for a URL that arrives before any window exists.
+- A window's style is set before its SwiftUI content, or the toolbar lacks the sidebar toggle.
 - Testing strategy is decided per module.
 - Git module tests run real git against repositories that each test creates in a temporary folder, with the user's and system config ignored.
 - App tests are hosted by the app, which skips its bare-launch open panel under tests.
@@ -287,6 +290,7 @@ The spike did not test days of real uptime, two processes writing the database a
 
 - Swift 6 language mode with strict concurrency checking.
 - Approachable concurrency settings are on.
+- The app and diff viewer modules default to main-actor isolation. Git, the review store, and the CLI stay nonisolated.
 - Warnings are treated as errors in first-party targets only, because Tree-sitter's C grammars produce warnings.
 - Parsing, diffing, and highlighting run off the main thread using Swift concurrency.
 
