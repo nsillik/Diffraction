@@ -107,6 +107,14 @@ var path: String?
 while let argument = arguments.first {
   arguments.removeFirst()
   switch argument {
+  case LFSPointerFilter.subcommand where path == nil && arguments.isEmpty:
+    // Hidden: git runs this as its LFS clean filter during working-tree diffs (see LFSPointerFilter).
+    do {
+      try LFSPointerFilter.serve()
+      exit(ExitCode.success.rawValue)
+    } catch {
+      fail("lfs-pointer-filter: \(error)")
+    }
   case "-h", "--help", "help":
     print(usage)
     exit(ExitCode.success.rawValue)

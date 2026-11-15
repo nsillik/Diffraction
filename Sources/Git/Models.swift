@@ -35,6 +35,8 @@ public struct Repository: Hashable, Sendable {
   public var disablesFSMonitor: Bool
   /// The user's `diff.renames` setting, which plumbing commands need passed explicitly.
   public var renameDetection: RenameDetection
+  /// The user's `diff.algorithm` setting, which plumbing commands also ignore. Nil means git's default.
+  public var diffAlgorithm: String?
 
   public init(
     topLevel: String,
@@ -42,7 +44,8 @@ public struct Repository: Hashable, Sendable {
     commonDirectory: String,
     head: Head,
     disablesFSMonitor: Bool,
-    renameDetection: RenameDetection = .renames
+    renameDetection: RenameDetection = .renames,
+    diffAlgorithm: String? = nil
   ) {
     self.topLevel = topLevel
     self.gitDirectory = gitDirectory
@@ -50,6 +53,7 @@ public struct Repository: Hashable, Sendable {
     self.head = head
     self.disablesFSMonitor = disablesFSMonitor
     self.renameDetection = renameDetection
+    self.diffAlgorithm = diffAlgorithm
   }
 
   /// The repository's folder name.
@@ -155,6 +159,14 @@ public enum GitError: Error, Equatable, Sendable, LocalizedError {
   case launchFailed(String)
   /// The comparison is not built yet.
   case unsupportedComparison(Comparison)
+  /// A revision that does not name a commit.
+  case unknownRevision(String)
+  /// A file's content is missing from the object store, as in a partial clone. It is never fetched.
+  case contentUnavailable(path: String)
+  /// A file changed on disk after the document was built. The next refresh shows the new version.
+  case contentChanged(path: String)
+  /// Rebuilding a new side from its base and patch did not give the blob id git printed.
+  case rebuildMismatch(path: String)
 
   public var errorDescription: String? {
     switch self {
@@ -168,6 +180,10 @@ public enum GitError: Error, Equatable, Sendable, LocalizedError {
     case let .tool(error): error.errorDescription
     case let .launchFailed(message): message
     case let .unsupportedComparison(comparison): "This comparison is not supported yet: \(comparison.title)."
+    case let .unknownRevision(revision): "\(revision) does not name a commit in this repository."
+    case let .contentUnavailable(path): "The content of \(path) is not available locally."
+    case let .contentChanged(path): "\(path) changed on disk. It updates on the next refresh."
+    case let .rebuildMismatch(path): "Diffraction could not rebuild \(path) from git's patch."
     }
   }
 }
