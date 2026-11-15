@@ -26,7 +26,7 @@ The generated C is committed rather than fetched at build time.
 - A clean clone builds without network access.
 - The pinned code is reviewable, and a grammar update shows up as a diff.
 - Builds cannot change because an upstream tag moved or a release asset was replaced.
-- The cost is about 130 MB of checkout and about 8 MB of compressed history per full set.
+- The cost is about 130 MB of checkout and about 7 MB of compressed history for the full set.
 - Most of that is `parser.c` parse tables, which `.gitattributes` marks as generated and hides from `git diff`.
 - The largest file is Kotlin's `parser.c` at about 23 MB, under GitHub's 50 MB warning size.
 - SQL, if added, has a 45 MB `parser.c`, close to that limit.

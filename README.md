@@ -101,6 +101,7 @@ export PATH="$HOME/.local/bin:$PATH"
 | `Sources/App` | The SwiftUI app: windows, the trust prompt, and settings. |
 | `Sources/CLI` | The `diffraction` command. It links Git and ReviewStore, never DiffViewer. |
 | `Tests/` | Unit tests for each module, plus app tests hosted by the app. |
+| `Grammars` | Tree-sitter core and grammars, vendored as C by `scripts/vendor-grammars.py` (see [its README](Grammars/README.md)). |
 
 ## Logs
 
