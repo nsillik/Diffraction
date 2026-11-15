@@ -5,3 +5,6 @@
 #ifdef NDEBUG
 #error "Tree-sitter targets must be built with assertions on. See Packages/Grammars/README.md."
 #endif
+
+// A symbol, so archiving the static library does not warn about an empty object file.
+const int diffraction_TSSwift_assertions_enabled = 1;
