@@ -26,7 +26,8 @@ The project is managed by Tuist, which is installed and pinned through mise.
 | Module | Contents |
 |---|---|
 | Git | Running `git` and `gh`, resolving comparisons and PRs, and the parsed diff model. No UI. |
-| Diff viewer | UI only: the AppKit diff view, word-level highlights, and syntax highlighting. |
+| Diff viewer | UI only: the AppKit diff view and word-level highlights. |
+| Highlighting | Syntax highlighting: the Tree-sitter wrapper and its query files. No UI. |
 | Review store | The SQLite database, comments, reviews, anchoring, and change signalling. |
 | App | SwiftUI shell, window models, image diff views. |
 | CLI | Launcher, review commands, MCP server. |
@@ -153,7 +154,8 @@ The spike used tracked files only, and did not test a base that moves, binaries,
 A spike on 2026-11-15 chose the Tree-sitter setup.
 The full findings are in `nsillik-tmp/spikes/tree-sitter/FINDINGS.md`.
 
-- Highlighting is first-party Swift in the diff viewer module: a wrapper of about 1,350 lines over Tree-sitter's C API.
+- Highlighting is first-party Swift in its own module, which the diff viewer depends on: a wrapper of about 1,350 lines over Tree-sitter's C API.
+- The module is separate from the diff viewer so it can stay nonisolated, because it runs on worker threads.
 - Tree-sitter core 0.27.2 is vendored as C source and pinned exactly. Minor versions of the core are not interchangeable.
 - Each grammar's generated C is vendored into one local package of C targets, compiled with warnings off.
 - A vendoring script copies the grammars, applies local patches, and assembles the query files into one resource folder.
@@ -186,7 +188,7 @@ The component works as follows.
 - A pool of workers, one per performance core, highlights visible files first, then nearby files, then the rest.
 - The output for a file is an immutable value holding colour runs per line, which the view reads as rows are drawn.
 - A row drawn before its colours arrive is drawn uncoloured, then redrawn.
-- Results are cached by content: the blob id for committed versions and a content hash for working-tree files.
+- Results are cached by blob id and language. Working-tree new sides use the blob id git reports, and untracked files are hashed with `git hash-object`.
 - Syntax trees are discarded after highlighting, because a tree costs 17 to 72 times the size of its text.
 - Every refresh reparses changed files in full. Incremental reparsing saves under a millisecond on a typical file.
 - Each file has a time limit of one second of CPU time, after which it is shown uncoloured. Several grammars take tens of seconds on hostile input.
@@ -201,6 +203,8 @@ Grammar code is C that runs in the app's process on untrusted input.
 The spike ran on macOS 27 on a machine shared with other spikes, and did not draw colours in the real diff view or review each language's output by eye.
 
 ## Diff model
+
+The types, identity rules, and threading rules are in [diff model](diff-model.md).
 
 - The model loads both full versions of each file, lazily, as files near the viewport.
 - Committed versions come from `git cat-file --batch`. Working-tree versions come from the file system.

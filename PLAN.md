@@ -16,6 +16,7 @@ The agent replies and makes changes, and the diff refreshes.
 |---|---|
 | [Tech stack](docs/tech-stack.md) | Languages, frameworks, package layout, distribution. |
 | [Base features](docs/base-features.md) | The diff viewer: must-haves and nice-to-haves. |
+| [Diff model](docs/diff-model.md) | The diff document, file content, and highlight types shared by the Git module, the highlighter, and the diff view. |
 | [User experience](docs/ux.md) | Window layout, design principles, and keyboard model. |
 | [Agentic features](docs/agentic-features.md) | Comments, reviews, and delivery to agents. |
 | [Future features](docs/future-features.md) | Ideas deferred past v1, and things ruled out. |

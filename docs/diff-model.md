@@ -1,0 +1,98 @@
+# Diff Model
+
+The diff model is the contract between the Git module, the highlighter, and the diff view.
+The code is in `Sources/Git/Diff` and `Sources/Highlighting`.
+
+## Types
+
+| Type | Module | Built by | Read by |
+|---|---|---|---|
+| `Comparison` | Git | The URL scheme and the CLI | The window model |
+| `ResolvedComparison` | Git | The Git module, per document | The window model, the view's title |
+| `DiffDocument` | Git | The Git module, through `DiffDocumentBuilder` | The window model, the diff view |
+| `DiffFile`, `FileSide`, `Hunk` | Git | The Git module | The sidebar, the diff view |
+| `DiffRow` | Git | `DiffDocumentBuilder` | The diff view |
+| `FileContent` | Git | The Git module, on request | The diff view, the highlighter |
+| `HighlightedText` | Highlighting | The highlighter | The diff view |
+
+- `Comparison` is what the user asked for, as the URL carries it.
+- `ResolvedComparison` pins both sides: a base commit, merge base, or empty tree, and a head commit, the index, or the working tree.
+- A `rev` with `...` compares the merge base with the right side. A `rev` with `..` compares the left side with the right side. Any other `rev` is one commit against its first parent, or the empty tree for a root commit.
+- A document lists files in display order, which is also the sidebar's order.
+- A file's `content` says whether it has text rows or is shown as a notice: binary, too large, a collapsed untracked directory, a submodule, or not available locally.
+- Untracked files have status `untracked` and no old side.
+- A rename or copy keeps its source in the status and in the old side's path.
+
+## Rows
+
+- Every file starts with a header row.
+- A text file then has collapsed rows for unchanged regions, and line rows for each hunk.
+- Any other file has one notice row after its header.
+- A line row shows at most one old-side line and one new-side line.
+- A context row shows the same line on both sides.
+- A change row shows a removed line, an added line, or both. A side without a line is filler.
+- A run of removed lines and the run of added lines after it are paired row by row.
+- A pure rename or mode change has no hunks, and shows the whole file as one collapsed row.
+- A collapsed row stores the first hidden line on each side. The count comes from the next hunk or the end of the file.
+- Line numbers are 1-based everywhere, as git prints them.
+
+A row is 20 bytes: an id, a file index, two line numbers, and a kind.
+A 100,000-line diff holds about 2 MB of rows.
+Text, colours, and hidden counts are derived, not stored.
+
+## Identity
+
+- A row is identified by the old-side and new-side lines it shows, not by its index.
+- Each row also has a `RowID` for caches and placed views, such as comment threads.
+- A new document gives every row a fresh id.
+- A refresh keeps the id of each row that the row mapping marks as the same, and gives every other row a fresh id.
+- `nextRowID` carries over between documents, so an id is never reused in a window.
+- A file is identified by its display path, which is unique within a document.
+- File content is identified by its full blob id.
+- Working-tree new sides use the blob id git reports, because they are rebuilt from the base plus the patch.
+- Untracked files are hashed with `git hash-object`, which writes nothing.
+- A highlight is identified by the blob id and the language, because one blob can appear under two names.
+
+The row mapping and line maps belong to the Git module (see [tech stack](tech-stack.md#row-identity-and-live-refresh)).
+
+## Loading
+
+- `DiffClient.document` resolves a comparison and builds its document.
+- `DiffClient.content` loads one side of one file, and is called as files near the viewport.
+- Each side's line count is known when the document is built, so rows never change when content arrives.
+- `HighlightClient.highlight` takes requests in priority order and yields one result per request, in completion order.
+- Every request gets a result. A file that cannot be coloured gets plain text and says why.
+- Cancelling the task that reads the results cancels the remaining work.
+
+Previews use sample values: `DiffClient.sample` and `HighlightClient.preview`.
+Tests must set each client they use, because the test values report an issue when called.
+The live values arrive with the Git and highlighting work in milestone 1.
+
+## Threading
+
+- Documents, file content, and highlights are immutable `Sendable` values.
+- Running git, parsing, building documents, loading content, and highlighting all run off the main actor.
+- The main actor holds the current document, a cache of loaded content by blob id, and a cache of highlights by key.
+- The main actor applies a refresh only if its mapping was built from the document on screen.
+- The Git and Highlighting modules are nonisolated. The diff viewer and app default to the main actor.
+
+## Sample
+
+`SampleDiff` is a real working-tree diff, recorded from a scratch repository with the pinned diff flags.
+It covers a modified file with two hunks, a 1,100-line file with three hunks, a rename with edits, added, deleted, and untracked files, a mode-only change, and a binary file.
+It also has an untracked file over the size limit and a collapsed untracked directory, added by hand.
+New sides are rebuilt from the base plus the patch, and the tests check them against git's blob ids.
+
+## Modules
+
+| Target | Contents | Isolation |
+|---|---|---|
+| Git | The diff model, `DiffClient`, and the sample. | Nonisolated |
+| Highlighting | `HighlightedText`, `HighlightClient`, the Tree-sitter wrapper, and the query files. | Nonisolated |
+| DiffViewer | The diff view. Depends on Git and Highlighting. | Main actor |
+| `Packages/Grammars` | A local package of C targets: Tree-sitter core and the grammars. | Not Swift |
+
+- Highlighting is a first-party target, because Tuist adds `-suppress-warnings` to external packages, which conflicts with warnings as errors.
+- The Grammars package holds only C, compiled with warnings off.
+- Until the vendoring script fills it, the package is a placeholder with the same two products.
+- The CLI never links Highlighting, DiffViewer, or Grammars.
