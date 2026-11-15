@@ -63,8 +63,8 @@ public struct HighlightResult: Sendable {
 
 /// Highlights file versions off the main actor. The seam between the highlighter and the diff viewer.
 ///
-/// The live value arrives with the Tree-sitter work in milestone 1. Previews get ``preview``, which colours
-/// a few token kinds by pattern so the view can be built first. Tests must set what they use.
+/// The live value highlights with Tree-sitter and caches results by key. Previews get ``preview``, which
+/// colours a few token kinds by pattern. Tests must set what they use.
 public struct HighlightClient: Sendable {
   /// The language for a path, then the first line for a shebang.
   public var language: @Sendable (_ path: String, _ firstLine: String?) -> LanguageID?
@@ -82,7 +82,7 @@ public struct HighlightClient: Sendable {
 }
 
 extension HighlightClient: DependencyKey {
-  public static var liveValue: HighlightClient { unimplementedClient }
+  public static var liveValue: HighlightClient { .live() }
   public static var previewValue: HighlightClient { .preview }
   public static var testValue: HighlightClient { unimplementedClient }
 

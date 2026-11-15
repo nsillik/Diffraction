@@ -4178,6 +4178,7 @@ static inline bool ts_query_cursor__advance(
         TSFieldId field_id = 0;
         TSSymbol supertypes[8] = {0};
         unsigned supertype_count = 8;
+        unsigned status_work = 0;
         ts_tree_cursor_current_status(
           &self->cursor,
           &field_id,
@@ -4185,8 +4186,12 @@ static inline bool ts_query_cursor__advance(
           &has_later_named_siblings,
           &can_have_later_siblings_with_this_field,
           supertypes,
-          &supertype_count
+          &supertype_count,
+          &status_work
         );
+        // Charge the walks over invisible ancestors and later siblings to the progress check, twice,
+        // because ts_tree_cursor_parent_node above walks the same ancestors again.
+        self->work_count += 2 * status_work;
         LOG(
           "enter node. depth:%u, type:%s, field:%s, row:%u state_count:%u, finished_state_count:%u\n",
           self->depth,

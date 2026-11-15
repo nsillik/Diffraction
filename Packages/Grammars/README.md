@@ -85,9 +85,11 @@ Updating the core means checking the highlighter's use of the C API too.
 
 | Patch | Why |
 |---|---|
+| `core-query-progress-work.patch` | Core's query cursor did not count its walks over invisible ancestors and later siblings toward its progress check, so time limits overshot by hundreds of milliseconds on deep trees ([tree-sitter #6066](https://github.com/tree-sitter/tree-sitter/issues/6066)). |
 | `yaml-serialization-overflow.patch` | The YAML scanner wrote past a 1,024-byte buffer on deeply nested input ([tree-sitter-yaml #48](https://github.com/tree-sitter-grammars/tree-sitter-yaml/issues/48)). |
 
 A patch is a unified diff with paths relative to the target's folder, such as `a/src/scanner.c`.
+A patch to core targets `CTreeSitter`.
 
 ## Build settings
 

@@ -364,7 +364,8 @@
       "highlights": [
         "tree-sitter-javascript:queries/highlights.scm",
         "tree-sitter-javascript:queries/highlights-jsx.scm",
-        "tree-sitter-typescript:queries/highlights.scm"
+        "tree-sitter-typescript:queries/highlights.scm",
+        "local:typescript/highlights.scm"
       ],
       "injections": ["tree-sitter-javascript:queries/injections.scm"]
     },
@@ -375,7 +376,8 @@
       "path": "typescript",
       "highlights": [
         "tree-sitter-javascript:queries/highlights.scm",
-        "tree-sitter-typescript:queries/highlights.scm"
+        "tree-sitter-typescript:queries/highlights.scm",
+        "local:typescript/highlights.scm"
       ],
       "injections": ["tree-sitter-javascript:queries/injections.scm"]
     },
@@ -394,6 +396,12 @@
     }
   ],
   "patches": [
+    {
+      "target": "CTreeSitter",
+      "file": "Patches/core-query-progress-work.patch",
+      "reason": "The query cursor's progress check did not count its walks over invisible ancestors and later siblings, so on deep or wide trees a time limit or cancellation overshot by hundreds of milliseconds.",
+      "upstream": "https://github.com/tree-sitter/tree-sitter/issues/6066"
+    },
     {
       "target": "TSYAML",
       "file": "Patches/yaml-serialization-overflow.patch",
