@@ -104,6 +104,14 @@ The code is in `Sources/DiffViewer`.
 - The model loads both sides of the files nearest the viewport, at most four at a time, then highlights them in one batch, nearest first.
 - The model calls `DiffClient` and `HighlightClient` from `@concurrent` functions. With approachable concurrency, a nonisolated async closure runs on its caller's actor, and the preview highlighter does all its work when called.
 - DiffViewer is a static framework. The linker drops an object file nothing references, with the Objective-C overrides in it, so `NSView` overrides live in files that are referenced.
+- A live refresh is applied only if its mapping starts from the document on screen. The cursor and the selection follow their lines through the mapping.
+- When the cursor's line is gone, the next surviving row takes its place. A selection none of whose lines survive is cleared.
+- The view anchors on the cursor's row if it is on screen, and otherwise the top row, keeps it at the same height, and tiles once after restoring the scroll position.
+- Row views are kept by row id. A text bitmap is keyed by a fingerprint of the line's bytes and colours, not its blob, so a line kept by a refresh redraws only if its line number changed.
+- Before swapping documents, the window loads the visible files' new text and colours for up to 250 ms, so an edited file does not flash placeholders.
+- A reload has no mapping, so the cursor follows the same file and line, preferring the old side, whose numbers do not shift when lines are added above.
+- The window creates its refresher before its first load. A failed job is logged and the next change is waited for; a refresher that stops for good is reported in the sidebar.
+- On a real 5,450-row working tree, applying a refresh took 2 to 9 ms on the main thread, after 0 to 7 ms of prefetch.
 - Accessibility exposes each visible line side as static text, each header as a view, and the cursor as the focused element. The per-side `NSAccessibilityNavigableStaticText` is still to build.
 
 Benchmark runs on 2026-11-15 measured the built view at 100,015 diff lines in 85 files, against the spike's custom view at 100,000.

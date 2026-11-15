@@ -140,9 +140,13 @@ final class ComparisonWindowModel {
       let previous = diff.document
       do {
         let update = try await Self.next(refresher, after: previous)
+        let received = ContinuousClock.now
         await diff.prefetch(for: update)
+        let prefetched = ContinuousClock.now
         if diff.apply(update) {
           documentDidRefresh(from: previous, to: update.document)
+          logger.info(
+            "Applied generation \(update.document.generation): prefetch \((prefetched - received).milliseconds) ms, apply \((ContinuousClock.now - prefetched).milliseconds) ms, \(update.document.rows.count) rows")
         } else {
           logger.info("Refused a refresh from generation \(update.mapping.fromGeneration); showing \(diff.document.generation)")
         }
@@ -259,4 +263,9 @@ final class SidebarModel {
     let count = files.count == 1 ? "1 changed file" : "\(files.count) changed files"
     return untracked == 0 ? count : "\(count), \(untracked) untracked"
   }
+}
+
+extension Duration {
+  /// Whole milliseconds, for logs.
+  fileprivate var milliseconds: Int64 { components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000 }
 }

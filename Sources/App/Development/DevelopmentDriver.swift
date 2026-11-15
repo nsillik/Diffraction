@@ -23,6 +23,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `wait:0.5` | Waits that many seconds. |
 /// | `shot:/path.png` | Captures the window with `screencapture`. |
 /// | `ax:/path.txt` | Writes the window's accessibility tree, as assistive apps would read it. |
+/// | `run:command` | Runs a shell command and waits for it, such as an edit for live refresh to pick up. |
 /// | `quit` | Quits. |
 @MainActor
 enum DevelopmentDriver {
@@ -67,6 +68,7 @@ enum DevelopmentDriver {
       case "wait": try? await Task.sleep(for: .seconds(Double(argument) ?? 0.5))
       case "shot": capture(window, to: argument)
       case "ax": writeAccessibilityTree(of: window, to: argument)
+      case "run": runShell(argument)
       case "quit": NSApp.terminate(nil)
       default: logger.error("Unknown step \(step, privacy: .public)")
       }
@@ -223,6 +225,18 @@ enum DevelopmentDriver {
     DiffScrollView.increasedContrastOverride = name.hasSuffix("contrast") ? true : nil
   }
 
+  private static func runShell(_ command: String) {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    process.arguments = ["-c", command]
+    do {
+      try process.run()
+      process.waitUntilExit()
+    } catch {
+      logger.error("Could not run \(command, privacy: .public): \(error.localizedDescription, privacy: .public)")
+    }
+  }
+
   // MARK: Output
 
   private static func capture(_ window: NSWindow, to path: String) {
@@ -261,7 +275,8 @@ enum DevelopmentDriver {
       describe(diff, depth: 1)
     }
     if let focused = window.firstResponder?.accessibilityFocusedUIElement, let node = AccessibilityNode(focused) {
-      lines.append("Focused element: \(node.role) \(node.value)")
+      let frame = (focused as? NSAccessibilityElement)?.accessibilityFrame() ?? .zero
+      lines.append("Focused element: \(node.role) \(node.value) at y=\(Int(frame.minY))")
     }
     try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
   }

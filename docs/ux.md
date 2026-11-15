@@ -53,7 +53,8 @@ The diff updates automatically when the code changes, with no refresh banner.
 - A comment whose lines disappear is marked outdated and stays visible in the inspector.
 - A file's "viewed" checkmark resets when the file changes after it was ticked.
 - Each checkmark stores the file's content hash in the database, so the app can detect the change.
-- The sidebar marks files that have just updated.
+- The sidebar marks files that have just updated with a dot in the accent colour, for eight seconds after each update.
+- If live updates stop for good, such as when the repository moves, the sidebar's footer says so.
 
 ## Toolbar
 
