@@ -94,9 +94,34 @@ The draft review's comment count shows in the toolbar or inspector.
 
 Shift-arrow extends a range in standard mode.
 
+### Cursor
+
+- The cursor sits on one side of one row, because a comment anchors to one side.
+- It stops on lines, collapsed rows, and notices, and skips file headers and filler.
+- Collapsed rows and notices span both sides, and the cursor keeps its side across them.
+- `j` and `k`, or the up and down arrows, move it one stop.
+- `h` and `l`, or the left and right arrows, switch sides on the same row.
+- On a row where the other side is filler, switching goes to the nearest line of the same file on that side, preferring the one below.
+- Switching does nothing in a file without that side, such as the old side of an added file.
+- When the cursor is scrolled out of view, the next move starts from the first or last stop on screen.
+- A line range stays on one side, and switching sides ends it.
+- A mouse selection also stays on the side where it started.
+- Copying skips filler, headers, collapsed rows, and notices. A line range copies whole lines.
+- Space and Shift-Space scroll by a page.
+
+| Command | Shortcut |
+|---|---|
+| Next Change | ⌥⌘↓ |
+| Previous Change | ⌥⌘↑ |
+| Next File | ⌃⌘↓ |
+| Previous File | ⌃⌘↑ |
+
+- A change is a run of changed rows, or a notice, which stands for a whole file.
+- Previous Change and Previous File go to the start of the current change or file first.
+- The sidebar shows the file under the sticky header. A file chosen in the sidebar stays selected until the reader scrolls, even when it is too near the end to reach the top.
+
 ## Open questions
 
-- **Side-by-side cursor**: decide how the current line picks a side in side-by-side layout, since a comment anchors to one side.
 - **Narrow windows**: decide when the sidebar auto-collapses and whether side-by-side falls back to unified.
-- **Content insets**: sticky file headers sit under the toolbar's scroll edge effect, and text scrolls under the sidebar; decide insets so headers and the line-number gutter are not hidden under glass.
+- **Content insets**: text should scroll under the sidebar; decide insets so the line-number gutter is not hidden under glass. In milestone 1 the diff sits beside the sidebar, and the sticky header sits just below the toolbar, at the scroll view's automatic top inset.
 - **Touch**: the HIG added touch guidance for Macs with touch displays in October 2026; check target sizes once the views exist.

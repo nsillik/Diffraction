@@ -3,8 +3,8 @@
 Diffraction is a native macOS git diff viewer for reviewing agent-written code.
 See [PLAN.md](PLAN.md) for the plan and [docs/](docs/) for the design.
 
-Milestone 0 is a skeleton.
-`diffraction .` opens a window that lists the repository's changed files, and the diff view comes in milestone 1.
+Milestone 1 is in progress.
+The window shows the diff view, and the live diff client and highlighter are arriving.
 
 ## Requirements
 
@@ -71,6 +71,28 @@ build/DerivedData/Build/Products/Debug/Diffraction.app/Contents/Helpers/diffract
 The CLI opens the app that contains it, and launches it if needed.
 Running it again for the same repository focuses the existing window.
 
+## Run against a sample document
+
+The app can show a sample document without running git, for development and measurements.
+Pass `-DiffractionSample` with a value, or set `DIFFRACTION_SAMPLE`:
+
+```sh
+build/DerivedData/Build/Products/Debug/Diffraction.app/Contents/MacOS/Diffraction -DiffractionSample sample
+```
+
+| Value | Document |
+|---|---|
+| `sample` | The small recorded diff in `Sources/Git/Diff/Sample`. |
+| `synthetic:<lines>` | A generated diff of about that many lines, such as `synthetic:100000`. |
+| `long` | One generated file of very long lines. |
+
+A bare launch then opens one window for the sample, and highlighting uses the preview highlighter.
+
+Two more arguments work with a sample:
+
+- `-DiffractionBenchmark <file.json>` measures the diff view in a floating window, writes the results, and quits. Use a Release build and an otherwise idle machine.
+- `-DiffractionDrive "<steps>"` sends real key and mouse events to the window and captures screenshots. The steps are listed in `Sources/App/Development/DevelopmentDriver.swift`.
+
 ## Put the CLI on PATH
 
 In the app, choose **Diffraction › Install Command Line Tool…**.
@@ -96,9 +118,9 @@ export PATH="$HOME/.local/bin:$PATH"
 | `Sources/Git` | Running git, finding tools, locating repositories, listing changes, and the diff model (see [diff model](docs/diff-model.md)). No UI. |
 | `Sources/ReviewStore` | The `diffraction://` URL format and CLI handoff tokens. The database arrives in milestone 2. |
 | `Sources/Highlighting` | Syntax highlighting results and the highlighter. No UI. |
-| `Sources/DiffViewer` | UI only. A placeholder until milestone 1. |
+| `Sources/DiffViewer` | UI only: the diff view and its model (see [tech stack](docs/tech-stack.md#diff-view)). |
 | `Packages/Grammars` | Tree-sitter core and grammars, vendored as C by `scripts/vendor-grammars.py` (see [its README](Packages/Grammars/README.md)). |
-| `Sources/App` | The SwiftUI app: windows, the trust prompt, and settings. |
+| `Sources/App` | The SwiftUI app: windows, the trust prompt, and settings. `Development` holds the sample launch, the benchmark hook, and the event driver. |
 | `Sources/CLI` | The `diffraction` command. It links Git and ReviewStore, never DiffViewer. |
 | `Tests/` | Unit tests for each module, plus app tests hosted by the app. |
 

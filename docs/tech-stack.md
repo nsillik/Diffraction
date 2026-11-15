@@ -84,6 +84,34 @@ All results came from macOS 27 on an M4 Max, while the target is macOS 26.
 Unified layout was built but not benchmarked.
 Find, gutter drag-select, and most selection behaviours were assessed but not built.
 
+### How milestone 1 builds it
+
+The code is in `Sources/DiffViewer`.
+
+- `RowLayout` holds row tops as a prefix sum. Finding a row, the visible rows, and the sticky header are binary searches.
+- Row views are recycled by `RowID`. A row draws only when something it shows changes: text, colours, line numbers, the cursor, the selection, the width, or the theme.
+- A row's flat colours are layer backgrounds and cost no bitmap. Only the gutter and each side's text are bitmaps.
+- The cursor is a tint layer and a bar layer, so moving it draws nothing.
+- Each side's text is a layer inside a clipping layer. Both sides scroll sideways together, and the gutters stay put.
+- Scrolling sideways moves the text layers. A line up to 4,096 points wide is drawn whole, so it never redraws.
+- A wider line draws a window three viewports wide around the visible part, and redraws when the window is left.
+- Lines over 1,024 UTF-16 units are typeset in chunks of about 256. A chunk is typeset only when drawn or hit-tested.
+- A chunk of printable ASCII is as wide as its length times the font's advance. Other chunks are measured. Chunks never split a composed character.
+- Tabs are four characters wide from the start of the line. In a chunked line they are measured from the chunk's start, which can misplace them slightly.
+- A horizontal trackpad gesture keeps the axis of its first event, through its momentum. Shift with a mouse wheel scrolls sideways.
+- File headers are real views among the rows. One more view sticks below the toolbar, at the scroll view's automatic top inset.
+- The model loads both sides of the files nearest the viewport, at most four at a time, then highlights them in one batch, nearest first.
+- The model calls `DiffClient` and `HighlightClient` from `@concurrent` functions. With approachable concurrency, a nonisolated async closure runs on its caller's actor, and the preview highlighter does all its work when called.
+- DiffViewer is a static framework. The linker drops an object file nothing references, with the Objective-C overrides in it, so `NSView` overrides live in files that are referenced.
+- Accessibility exposes each visible line side as static text, each header as a view, and the cursor as the focused element. The per-side `NSAccessibilityNavigableStaticText` is still to build.
+
+The colours are four fixed palettes: light, dark, and an increased-contrast variant of each.
+
+- Text, line numbers, and every syntax colour reach 4.5:1 on each background they are drawn on, and 7:1 with increased contrast. A test checks every pair.
+- High-contrast appearances cannot be created by name, so the view also reads the system's Increase Contrast setting.
+- Selection and the cursor use the system accent colour, and turn grey when the view is not focused.
+- Filler is striped as well as tinted, so it differs from an empty line by more than colour.
+
 ## Inline threads
 
 A follow-up spike on 2026-11-14 tested comment threads inside the custom view.
@@ -476,7 +504,6 @@ The CLI proves to the app that the user ran it, so a repo opened from the termin
 - **Trackpad scrolling**: the spike scrolled programmatically; verify real trackpad scrolling early.
 - **Refresh cases not yet covered**: expanded-context state and selection across a refresh are not built. A comparison whose base moves is mapped but not tested against real history.
 - **Files that leave the diff**: decide what is shown for a file that has comments but is reverted to its base.
-- **Horizontal flings**: long lines redraw every visible row per frame; decide whether to render rows wider than the viewport.
 - **Unified selection**: the spike's selection model is per side; unified layout mixes old and new lines in one column and needs its own rule.
 - **Reply-arrival glitch**: a SwiftUI thread draws up to 6 ms late when a reply arrives; try removing text selection from messages first.
 - **Thread recycling**: threads stay in the view hierarchy off screen; decide what happens with hundreds of threads.
