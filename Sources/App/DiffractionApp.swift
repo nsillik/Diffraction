@@ -32,11 +32,10 @@ struct DiffractionApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
   let coordinator = WindowCoordinator()
+  private var receivedURL = false
 
   func applicationWillFinishLaunching(_ notification: Notification) {
     NSWindow.allowsAutomaticWindowTabbing = true
-    let event = NSAppleEventManager.shared().currentAppleEvent
-    logger.info("Will finish launching; event \(event.map { "\($0.eventClass) \($0.eventID)" } ?? "none", privacy: .public)")
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -45,18 +44,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       @Dependency(\.tools) var tools
       _ = await tools.environment()
     }
-    // A URL arrives after this method, so the launch notification tells a bare launch apart.
-    // It is false when Launch Services started the app to open a URL.
-    let isBareLaunch = notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool ?? true
-    logger.info("Finished launching; bare launch: \(isBareLaunch)")
+    // A URL arrives after this method, so the launch notification tells a bare launch apart. It is
+    // false for a URL launch, but also after some unclean exits, so a launch it calls non-default
+    // still offers the panel if no URL arrives within a second.
+    let isDefaultLaunch = notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool ?? true
+    logger.info("Finished launching; default launch: \(isDefaultLaunch)")
     @Dependency(\.context) var context
-    if isBareLaunch && coordinator.windows.isEmpty && context != .test {
-      coordinator.openRepositoryMenuItemSelected()
+    guard context != .test else { return }
+    if isDefaultLaunch {
+      offerToOpenRepositoryIfIdle()
+    } else {
+      Task {
+        try? await Task.sleep(for: .seconds(1))
+        offerToOpenRepositoryIfIdle()
+      }
     }
+  }
+
+  private func offerToOpenRepositoryIfIdle() {
+    guard !receivedURL && coordinator.windows.isEmpty else { return }
+    logger.info("Bare launch; offering to open a repository")
+    coordinator.openRepositoryMenuItemSelected()
   }
 
   func application(_ application: NSApplication, open urls: [URL]) {
     logger.info("Received \(urls.count) URL(s)")
+    receivedURL = true
     Task {
       for url in urls {
         await coordinator.urlOpened(url)

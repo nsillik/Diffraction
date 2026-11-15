@@ -196,10 +196,18 @@ final class ComparisonWindow: NSObject, NSWindowDelegate {
     controller.sceneBridgingOptions = [.toolbars, .title]
     // The window sets its own size; SwiftUI's ideal sizes would otherwise shrink it.
     controller.sizingOptions = []
-    window = NSWindow(contentViewController: controller)
+    // The style must be set before the content: SwiftUI bridges the toolbar, including the sidebar
+    // toggle, when the controller is installed.
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
+      styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+      backing: .buffered,
+      defer: false
+    )
+    window.toolbarStyle = .automatic
+    window.contentViewController = controller
+    self.window = window
     super.init()
-    window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-    window.toolbarStyle = .unified
     window.tabbingMode = .automatic
     window.tabbingIdentifier = "Comparison"
     window.isReleasedWhenClosed = false
@@ -245,8 +253,11 @@ enum TrustAlert {
       Diffraction has not opened this repository before. Opening it runs git there, and git reads the \
       repository's own configuration. Only open repositories you trust.
       """
-    alert.addButton(withTitle: "Open")
-    alert.addButton(withTitle: "Cancel")
+    let open = alert.addButton(withTitle: "Open")
+    let cancel = alert.addButton(withTitle: "Cancel")
+    // Return cancels, so a stray key press never opens an untrusted repository.
+    open.keyEquivalent = ""
+    cancel.keyEquivalent = "\r"
     NSApp.activate()
     return alert.runModal() == .alertFirstButtonReturn
   }

@@ -167,7 +167,7 @@ public enum GitError: Error, Equatable, Sendable, LocalizedError {
     case let .unexpectedOutput(arguments): "git \(arguments.joined(separator: " ")) printed output Diffraction cannot read."
     case let .tool(error): error.errorDescription
     case let .launchFailed(message): message
-    case let .unsupportedComparison(comparison): "\(comparison.title) comparisons are not supported yet."
+    case let .unsupportedComparison(comparison): "This comparison is not supported yet: \(comparison.title)."
     }
   }
 }

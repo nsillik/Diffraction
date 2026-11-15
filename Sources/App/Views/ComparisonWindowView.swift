@@ -142,11 +142,11 @@ struct DiffPlaceholderView: View {
         .controlSize(.small)
     case .loaded:
       DiffPlaceholder(fileCount: model.sidebar.files.count)
-    case let .unsupported(comparison):
+    case .unsupported:
       ContentUnavailableView(
         "Not Yet Supported",
         systemImage: "clock",
-        description: Text("\(comparison.title) comparisons are not supported yet.")
+        description: Text("Diffraction cannot show this comparison yet. It arrives in a later milestone.")
       )
     case let .failed(message):
       ContentUnavailableView {
