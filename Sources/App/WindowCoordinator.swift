@@ -2,8 +2,11 @@ import AppKit
 import Dependencies
 import Git
 import Observation
+import OSLog
 import ReviewStore
 import SwiftUI
+
+private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: "windows")
 
 /// Owns one window per comparison, and decides whether a request may open.
 @MainActor
@@ -38,7 +41,11 @@ final class WindowCoordinator {
   /// request carries a valid handoff token from the CLI.
   func requestOpened(_ request: DiffRequest) async {
     let path = canonicalPath(request.repositoryPath)
-    switch decision(for: request, canonicalPath: path) {
+    let decision = decision(for: request, canonicalPath: path)
+    logger.info(
+      "Request for \(path, privacy: .public) (\(request.comparison.title, privacy: .public)), handoff token: \(request.handoffToken != nil), decision: \(String(describing: decision), privacy: .public)"
+    )
+    switch decision {
     case .focus:
       focusWindow(path: path, comparison: request.comparison)
     case .open:
@@ -50,17 +57,20 @@ final class WindowCoordinator {
         presentError(title: "Diffraction Cannot Open This Link", message: "There is no folder at \(path).")
         return
       }
-      guard await trustPrompt.confirm(path) else { return }
+      guard await trustPrompt.confirm(path) else {
+        logger.info("User declined to open \(path, privacy: .public)")
+        return
+      }
       trust.trust([path])
       openWindow(path: path, comparison: request.comparison)
     }
   }
 
-  /// The handoff token is redeemed, and so used up, only when no window is already open.
+  /// A handoff token is always redeemed, so it is used up even when the window already exists.
   func decision(for request: DiffRequest, canonicalPath path: String) -> Decision {
+    let hasValidToken = request.handoffToken.map { trust.redeemHandoff($0, request.repositoryPath) } ?? false
     if window(path: path, comparison: request.comparison) != nil { return .focus }
-    if let token = request.handoffToken, trust.redeemHandoff(token, request.repositoryPath) { return .open }
-    if trust.isTrusted(path) { return .open }
+    if hasValidToken || trust.isTrusted(path) { return .open }
     return .confirm
   }
 
@@ -83,8 +93,11 @@ final class WindowCoordinator {
     panel.prompt = "Open"
     panel.message = "Choose a git repository to see its working tree against HEAD."
     NSApp.activate()
-    guard panel.runModal() == .OK, let url = panel.url else { return }
-    folderChosen(url)
+    // Not modal, so URLs from the CLI are still handled while the panel is open.
+    panel.begin { [weak self, panel] response in
+      guard response == .OK, let url = panel.url else { return }
+      self?.folderChosen(url)
+    }
   }
 
   func installCommandLineToolMenuItemSelected() async {
@@ -121,6 +134,7 @@ final class WindowCoordinator {
 
   private func focusWindow(path: String, comparison: Comparison) {
     guard let window = window(path: path, comparison: comparison) else { return }
+    logger.info("Focusing window \(window.window.windowNumber) for \(path, privacy: .public)")
     if window.window.isMiniaturized { window.window.deminiaturize(nil) }
     window.window.makeKeyAndOrderFront(nil)
     NSApp.activate()
@@ -140,6 +154,7 @@ final class WindowCoordinator {
     }
     windows.append(window)
     window.show(cascadingFrom: windows.dropLast().last?.window)
+    logger.info("Opened window \(window.window.windowNumber) for \(path, privacy: .public); \(self.windows.count) open")
     NSApp.activate()
   }
 
@@ -179,13 +194,17 @@ final class ComparisonWindow: NSObject, NSWindowDelegate {
     self.keyChanged = keyChanged
     let controller = NSHostingController(rootView: ComparisonWindowView(model: model))
     controller.sceneBridgingOptions = [.toolbars, .title]
+    // The window sets its own size; SwiftUI's ideal sizes would otherwise shrink it.
+    controller.sizingOptions = []
     window = NSWindow(contentViewController: controller)
     super.init()
     window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
     window.toolbarStyle = .unified
-    window.tabbingMode = .preferred
+    window.tabbingMode = .automatic
     window.tabbingIdentifier = "Comparison"
     window.isReleasedWhenClosed = false
+    // Comparison windows are not restored at launch; a relaunch starts from the CLI or the open panel.
+    window.isRestorable = false
     window.setContentSize(NSSize(width: 1100, height: 720))
     window.contentMinSize = NSSize(width: 640, height: 400)
     window.delegate = self

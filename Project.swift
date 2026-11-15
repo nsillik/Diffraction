@@ -129,12 +129,23 @@ let project = Project(
     ),
     tests("Git", testing: "Git"),
     tests("ReviewStore", testing: "ReviewStore"),
+    // Hosted by the app, which skips its bare-launch open panel under tests.
+    .target(
+      name: "DiffractionTests",
+      destinations: .macOS,
+      product: .unitTests,
+      bundleId: "dev.diffraction.DiffractionTests",
+      deploymentTargets: macOS,
+      sources: ["Tests/DiffractionTests/**"],
+      dependencies: [.target(name: "Diffraction")],
+      settings: .settings(base: mainActorByDefault)
+    ),
   ],
   schemes: [
     .scheme(
       name: "Diffraction",
       buildAction: .buildAction(targets: ["Diffraction", "DiffractionCLI"]),
-      testAction: .targets(["GitTests", "ReviewStoreTests"]),
+      testAction: .targets(["GitTests", "ReviewStoreTests", "DiffractionTests"]),
       runAction: .runAction(executable: "Diffraction")
     ),
     .scheme(

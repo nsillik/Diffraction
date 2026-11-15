@@ -1,13 +1,18 @@
 import AppKit
 import Dependencies
 import Git
+import OSLog
 import SwiftUI
+
+private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: "launch")
 
 @main
 struct DiffractionApp: App {
   @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
   init() {
+    @Dependency(\.context) var context
+    guard context != .test else { return }
     prepareDependencies {
       // Launched from Finder or the Dock, the app has a minimal PATH, so tools are found through the login shell.
       $0.tools = .loginShell(overrides: { ToolOverrides.current() })
@@ -27,29 +32,31 @@ struct DiffractionApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
   let coordinator = WindowCoordinator()
-  private var receivedURLAtLaunch = false
-  private var isLaunching = true
 
   func applicationWillFinishLaunching(_ notification: Notification) {
     NSWindow.allowsAutomaticWindowTabbing = true
+    let event = NSAppleEventManager.shared().currentAppleEvent
+    logger.info("Will finish launching; event \(event.map { "\($0.eventClass) \($0.eventID)" } ?? "none", privacy: .public)")
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    isLaunching = false
     // Warm the tool lookup, which reads PATH from the login shell once.
     Task {
       @Dependency(\.tools) var tools
       _ = await tools.environment()
     }
-    // A bare launch offers to open a repository. A launch from a URL opens that URL's window instead.
-    guard !receivedURLAtLaunch else { return }
-    DispatchQueue.main.async { [coordinator] in
-      if coordinator.windows.isEmpty { coordinator.openRepositoryMenuItemSelected() }
+    // A URL arrives after this method, so the launch notification tells a bare launch apart.
+    // It is false when Launch Services started the app to open a URL.
+    let isBareLaunch = notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool ?? true
+    logger.info("Finished launching; bare launch: \(isBareLaunch)")
+    @Dependency(\.context) var context
+    if isBareLaunch && coordinator.windows.isEmpty && context != .test {
+      coordinator.openRepositoryMenuItemSelected()
     }
   }
 
   func application(_ application: NSApplication, open urls: [URL]) {
-    if isLaunching { receivedURLAtLaunch = true }
+    logger.info("Received \(urls.count) URL(s)")
     Task {
       for url in urls {
         await coordinator.urlOpened(url)
