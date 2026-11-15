@@ -47,7 +47,7 @@ struct ResolvedTheme {
       palette.addedMark, palette.removedBackground, palette.removedGutter, palette.removedMark, palette.filler,
       palette.fillerStripe, palette.collapsedBackground, palette.headerBackground, palette.separator,
       palette.placeholder,
-    ] + palette.syntax.all {
+    ] + palette.syntaxColors {
       colors[color] = color.cgColor
     }
     self.colors = colors

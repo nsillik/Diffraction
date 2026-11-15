@@ -241,7 +241,7 @@ final class DiffRenderer {
         let baseline = metrics.baseline(inRowOfHeight: key.height)
         for segment in line.segments(overlapping: minX, maxX) {
           context.textPosition = CGPoint(x: segment.x, y: baseline)
-          CTLineDraw(segment.line, context)
+          CTLineDraw(line.line(segment), context)
         }
       case let .placeholder(number):
         let height = max(4, floor(metrics.lineHeight * 0.42))

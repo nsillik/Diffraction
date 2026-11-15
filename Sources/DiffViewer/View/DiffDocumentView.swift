@@ -348,7 +348,15 @@ final class DiffDocumentView: NSView {
     guard let source = model.textSource(blob: key.blob), key.line <= source.content.lineCount else { return nil }
     return renderer.typeset.line(key) {
       let runs = key.highlighted ? (source.highlight?.runs(line: key.line) ?? []) : []
-      return TypesetLine(text: source.content.line(key.line) as NSString, runs: runs, attributes: renderer.attributes)
+      // A native string from the bytes, not a bridged Swift string, so UTF-16 access does not transcode.
+      let bytes = source.content.lineBytes(key.line)
+      let text =
+        bytes.withUnsafeBufferPointer { buffer in
+          // An empty line's buffer can have no address.
+          buffer.baseAddress.flatMap { NSString(bytes: $0, length: buffer.count, encoding: NSUTF8StringEncoding) }
+        }
+        ?? (source.content.line(key.line) as NSString)
+      return TypesetLine(text: text, runs: runs, attributes: renderer.attributes)
     }
   }
 

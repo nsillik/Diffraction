@@ -1,4 +1,5 @@
 import AppKit
+import Git
 import Highlighting
 import Testing
 
@@ -56,5 +57,28 @@ import Testing
     #expect(runs.clipped(to: 256..<512).map(\.start) == [250])
     #expect(runs.clipped(to: 0..<256).map(\.start) == [0, 250])
     #expect(runs.clipped(to: 700..<800).isEmpty)
+  }
+
+  @Test func theCacheIsBoundedByTotalLength() {
+    let cache = TypesetCache(limit: 100, unitLimit: 5_000)
+    let blob = ObjectID(String(repeating: "a", count: 40))
+    let long = String(repeating: "x", count: 2_000) as NSString
+    for line in 1...2 {
+      _ = cache.line(.init(blob: blob, line: line, highlighted: false)) {
+        TypesetLine(text: long, runs: [], attributes: attributes)
+      }
+    }
+    #expect(cache.size == (2, 4_000))
+
+    // A third line would pass 5,000 units, so the cache starts again with only that line.
+    _ = cache.line(.init(blob: blob, line: 3, highlighted: false)) { TypesetLine(text: long, runs: [], attributes: attributes) }
+    #expect(cache.size == (1, 2_000))
+  }
+
+  @Test func longLinesStyleChunksOnlyWhenDrawn() {
+    let line = TypesetLine(text: String(repeating: "abcdefghij", count: 300) as NSString, runs: [], attributes: attributes)
+    // Plain ASCII chunks are placed without typesetting; asking for one typesets it.
+    let segment = line.segments[3]
+    #expect(abs(CGFloat(CTLineGetTypographicBounds(line.line(segment), nil, nil, nil)) - segment.width) < 0.5)
   }
 }

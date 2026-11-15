@@ -264,6 +264,17 @@ final class RowView: NSView {
     }
   }
 
+  /// The bytes of every bitmap this row holds, for measurements.
+  var bitmapBytes: Int {
+    var layers = [spanLabel]
+    for side in sides { layers += [side.background, side.gutter, side.text] }
+    return layers.reduce(0) { total, layer in
+      guard let contents = layer.contents else { return total }
+      let image = contents as! CGImage
+      return total + image.bytesPerRow * image.height
+    }
+  }
+
   /// The text key last drawn on a side, for tests.
   func drawnTextKey(_ side: DiffSide) -> DiffRenderer.TextKey? {
     sides[side.index].clip.isHidden ? nil : sides[side.index].textKey

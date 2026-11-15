@@ -13,45 +13,39 @@ final class TypesetLine {
   static let chunkThreshold = 1024
   static let chunkLength = 256
 
-  final class Segment {
+  /// A chunk of the line: its UTF-16 range, and where it sits.
+  struct Segment {
+    let index: Int
     let range: Range<Int>
     let x: CGFloat
     let width: CGFloat
-    private let string: NSAttributedString
-    private var typeset: CTLine?
-
-    init(range: Range<Int>, x: CGFloat, width: CGFloat, string: NSAttributedString, line: CTLine?) {
-      self.range = range
-      self.x = x
-      self.width = width
-      self.string = string
-      self.typeset = line
-    }
-
-    var line: CTLine {
-      if let typeset { return typeset }
-      let line = CTLineCreateWithAttributedString(string)
-      typeset = line
-      return line
-    }
   }
 
   let segments: [Segment]
   /// The length in UTF-16 units.
   let length: Int
   let width: CGFloat
+  private let text: NSString
+  private let runs: ArraySlice<StyleRun>
+  private let attributes: TextAttributes
+  /// Each segment's Core Text line, made when it is first drawn or hit-tested.
+  private var typeset: [CTLine?]
 
   init(text: NSString, runs: ArraySlice<StyleRun>, attributes: TextAttributes) {
+    self.text = text
+    self.runs = runs
+    self.attributes = attributes
     length = text.length
     if length <= Self.chunkThreshold {
-      let string = attributes.string(text, runs: runs, offset: 0)
-      let line = CTLineCreateWithAttributedString(string)
+      let line = CTLineCreateWithAttributedString(attributes.string(text, runs: runs, offset: 0))
       let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-      segments = [Segment(range: 0..<length, x: 0, width: width, string: string, line: line)]
+      segments = [Segment(index: 0, range: 0..<length, x: 0, width: width)]
+      typeset = [line]
       self.width = width
       return
     }
     var segments: [Segment] = []
+    var typeset: [CTLine?] = []
     var start = 0
     var x: CGFloat = 0
     let buffer = UnsafeMutableBufferPointer<unichar>.allocate(capacity: Self.chunkLength * 2)
@@ -63,24 +57,38 @@ final class TypesetLine {
       if end <= start { end = NSMaxRange(text.rangeOfComposedCharacterSequence(at: start)) }
       text.getCharacters(buffer.baseAddress!, range: NSRange(location: start, length: end - start))
       let isPlainASCII = buffer[0..<(end - start)].allSatisfy { $0 >= 0x20 && $0 < 0x7F }
-      let string = attributes.string(
-        text.substring(with: NSRange(location: start, length: end - start)) as NSString,
-        runs: runs.clipped(to: start..<end), offset: start)
-      let segment: Segment
       if isPlainASCII {
-        let width = CGFloat(end - start) * attributes.advance
-        segment = Segment(range: start..<end, x: x, width: width, string: string, line: nil)
+        // Printable ASCII in a monospaced font: the width is known without typesetting.
+        segments.append(Segment(index: segments.count, range: start..<end, x: x, width: CGFloat(end - start) * attributes.advance))
+        typeset.append(nil)
       } else {
-        let line = CTLineCreateWithAttributedString(string)
-        let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-        segment = Segment(range: start..<end, x: x, width: width, string: string, line: line)
+        let line = CTLineCreateWithAttributedString(Self.string(text, runs, attributes, start..<end))
+        segments.append(
+          Segment(index: segments.count, range: start..<end, x: x, width: CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))))
+        typeset.append(line)
       }
-      segments.append(segment)
-      x += segment.width
+      x += segments[segments.count - 1].width
       start = end
     }
     self.segments = segments
+    self.typeset = typeset
     width = x
+  }
+
+  /// A segment's Core Text line, typeset on first use.
+  func line(_ segment: Segment) -> CTLine {
+    if let line = typeset[segment.index] { return line }
+    let line = CTLineCreateWithAttributedString(Self.string(text, runs, attributes, segment.range))
+    typeset[segment.index] = line
+    return line
+  }
+
+  private static func string(
+    _ text: NSString, _ runs: ArraySlice<StyleRun>, _ attributes: TextAttributes, _ range: Range<Int>
+  ) -> NSAttributedString {
+    attributes.string(
+      text.substring(with: NSRange(location: range.lowerBound, length: range.count)) as NSString,
+      runs: runs.clipped(to: range), offset: range.lowerBound)
   }
 
   /// The segments that overlap a horizontal span, in line coordinates.
@@ -95,7 +103,7 @@ final class TypesetLine {
   func x(at offset: Int) -> CGFloat {
     let offset = min(max(0, offset), length)
     guard let segment = segments.last(where: { $0.range.lowerBound <= offset }) else { return 0 }
-    return segment.x + CTLineGetOffsetForStringIndex(segment.line, offset - segment.range.lowerBound, nil)
+    return segment.x + CTLineGetOffsetForStringIndex(line(segment), offset - segment.range.lowerBound, nil)
   }
 
   /// The UTF-16 offset nearest to an x position, in line coordinates.
@@ -103,7 +111,7 @@ final class TypesetLine {
     guard x > 0 else { return 0 }
     guard x < width else { return length }
     let segment = segments[index(atX: x)]
-    let index = CTLineGetStringIndexForPosition(segment.line, CGPoint(x: x - segment.x, y: 0))
+    let index = CTLineGetStringIndexForPosition(line(segment), CGPoint(x: x - segment.x, y: 0))
     return index == kCFNotFound ? segment.range.lowerBound : segment.range.lowerBound + index
   }
 
@@ -123,6 +131,7 @@ struct TextAttributes {
   let advance: CGFloat
   private let regular: [NSAttributedString.Key: Any]
   private let bold: CTFont
+  private let italic: CTFont
   private let colors: [HighlightStyle: CGColor]
   private let textColor: CGColor
 
@@ -133,6 +142,7 @@ struct TextAttributes {
   init(metrics: DiffMetrics, theme: ResolvedTheme) {
     advance = metrics.advance
     bold = metrics.boldFont
+    italic = CTFontCreateCopyWithSymbolicTraits(metrics.font, 0, nil, .traitItalic, .traitItalic) ?? metrics.font
     textColor = theme.cg(theme.palette.text)
     var colors: [HighlightStyle: CGColor] = [:]
     for style in HighlightStyle.allCases {
@@ -166,7 +176,12 @@ struct TextAttributes {
       guard end > start else { continue }
       let range = NSRange(location: start, length: end - start)
       if let color = colors[run.style] { string.addAttribute(Self.colorKey, value: color, range: range) }
-      if run.style == .heading || run.style == .strong { string.addAttribute(Self.fontKey, value: bold, range: range) }
+      // Colour never carries meaning alone, so the theme's bold and italic styles change the font too.
+      if HighlightTheme.isBold(run.style) {
+        string.addAttribute(Self.fontKey, value: bold, range: range)
+      } else if HighlightTheme.isItalic(run.style) {
+        string.addAttribute(Self.fontKey, value: italic, range: range)
+      }
     }
     return string
   }
@@ -189,6 +204,9 @@ extension ArraySlice<StyleRun> {
 
 /// Typeset lines by content, line, and whether they were coloured, so scrolling back does not typeset
 /// again and hit-testing reuses what drawing made.
+///
+/// It holds at most `limit` lines and `unitLimit` UTF-16 units of text in all, because a file of very long
+/// lines would otherwise keep hundreds of megabytes of text and typesetting.
 final class TypesetCache {
   struct Key: Hashable {
     var blob: ObjectID
@@ -197,20 +215,30 @@ final class TypesetCache {
   }
 
   private var lines: [Key: TypesetLine] = [:]
+  private var units = 0
   private let limit: Int
+  private let unitLimit: Int
 
-  init(limit: Int = 3_000) {
+  init(limit: Int = 3_000, unitLimit: Int = 8_000_000) {
     self.limit = limit
+    self.unitLimit = unitLimit
   }
 
   func line(_ key: Key, make: () -> TypesetLine) -> TypesetLine {
     if let line = lines[key] { return line }
     let line = make()
-    // Visible rows are a few hundred at most, so dropping everything at the limit costs one retypeset.
-    if lines.count >= limit { lines.removeAll(keepingCapacity: true) }
+    // The rows on screen need far less than the limits, so dropping everything costs one retypeset.
+    if lines.count >= limit || units + line.length > unitLimit { removeAll() }
     lines[key] = line
+    units += line.length
     return line
   }
 
-  func removeAll() { lines.removeAll() }
+  func removeAll() {
+    lines.removeAll(keepingCapacity: true)
+    units = 0
+  }
+
+  /// The cached lines and their total length in UTF-16 units, for measurements.
+  var size: (lines: Int, units: Int) { (lines.count, units) }
 }

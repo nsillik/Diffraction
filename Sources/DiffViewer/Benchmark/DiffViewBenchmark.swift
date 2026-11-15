@@ -67,6 +67,9 @@ public enum DiffViewBenchmark {
       clock: clock, window: window, view: view, step: 400, limit: { view.maximumHorizontalOffset },
       apply: { view.scrollHorizontally(to: $0) })
 
+    memory["afterFlingMB"] = round(footprintMB())
+    memory["afterFlingRowBitmapsMB"] = round(Double(view.tiledRowViews.reduce(0) { $0 + $1.bitmapBytes }) / 1_048_576)
+
     // Random jumps, as a scroller drag or go-to-line would make.
     var random = SystemRandomNumberGenerator()
     var jumps: [Double] = []
@@ -81,6 +84,12 @@ public enum DiffViewBenchmark {
     }
     results["jumpsBusy3FramesMs"] = stats(jumps)
     memory["endMB"] = round(footprintMB())
+    // Where the memory is: bitmaps held by tiled rows, and lines held by the typesetting cache.
+    memory["rowBitmapsMB"] = round(Double(view.tiledRowViews.reduce(0) { $0 + $1.bitmapBytes }) / 1_048_576)
+    memory["tiledRows"] = Double(view.tiledRowViews.count)
+    let typeset = view.renderer.typeset.size
+    memory["typesetLines"] = Double(typeset.lines)
+    memory["typesetMegaUnits"] = round(Double(typeset.units) / 1_000_000)
     results["memory"] = memory
     window.close()
     return results
