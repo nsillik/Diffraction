@@ -35,7 +35,7 @@ The project is managed by Tuist, which is installed and pinned through mise.
 - The CLI links the Git and review store modules, and never the diff viewer.
 - The app has one observable model per window, with child models for the sidebar, the diff document, and the review.
 - The app creates each window itself, as an `NSWindow` hosting SwiftUI, so a repeated request focuses the existing window.
-- SwiftUI scenes provide only settings and menus. A `WindowGroup` could not reliably focus a window for a URL that arrives before any window exists.
+- SwiftUI scenes provide only settings and menus. SwiftUI's `openWindow` is a view action, and URLs arrive at the app delegate, sometimes before any view exists.
 - A window's style is set before its SwiftUI content, or the toolbar lacks the sidebar toggle.
 - Testing strategy is decided per module.
 - Git module tests run real git against repositories that each test creates in a temporary folder, with the user's and system config ignored.
