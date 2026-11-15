@@ -268,7 +268,12 @@ The parser and model must handle these cases:
 - File events are debounced: a refresh starts 30 ms after the first event of a burst.
 - Lock files under `.git` are ignored; git renames each into place, which reports the final path.
 - Events under `.git` are ignored, except `HEAD`, `refs/`, `packed-refs`, and `index`.
+- In a linked worktree, `HEAD` and `index` come from the worktree's own git directory, and only `refs/` and `packed-refs` count in the shared common directory.
 - Paths that git ignores do not trigger a refresh.
+- Event batches are merged and filtered one at a time with `git check-ignore`, which also asks about each path's directories.
+- An ignored directory with no tracked files under it is remembered, so later events under it cost no git call. A change to a `.gitignore` or `info/exclude` forgets them.
+- More than 5,000 pending paths, or events FSEvents dropped, trigger a refresh without filtering.
+- A repository that is moved or deleted stops its refresher with an error that says so.
 
 ### Finding tools
 

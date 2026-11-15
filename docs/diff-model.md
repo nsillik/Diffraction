@@ -96,7 +96,10 @@ The live refresher works as follows.
 - A job starts 30 ms after the first change of a burst.
 - A refresh loads the next document in full, following the previous one, then maps rows with per-side `LineMap`s. The old side is an identity map while its blob is unchanged.
 - A new side whose path vanished is linked to an appeared one at 50% line similarity, as a rename.
-- The previous version of an untracked file comes only from the content cache, because the file on disk has moved on. If it was evicted, that file's rows count as gone.
+- The previous version of an untracked file cannot be read again once the file changes, so each refresher keeps its own copy of its window's untracked text files. The untracked byte budget bounds it.
+- A refresher that stops for a reason other than cancellation throws `RefreshError`: `watcherStopped` or `repositoryMoved`.
+- Exact means the same bytes, carriage return included. Line hashes only find candidates, and equal hashes are confirmed byte by byte.
+- A line-map gap whose edit distance passes 1,000 is treated as replaced, which bounds its trace near 8 MB. Patience anchoring runs on an explicit stack, not recursion.
 - `RowMapping.row(forPreviousRow:side:in:current:)` carries a cursor or a selection end to the row that shows the same line.
 
 ## Threading
