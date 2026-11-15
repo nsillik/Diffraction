@@ -71,7 +71,7 @@ The row mapping and line maps belong to the Git module (see [tech stack](tech-st
 
 Previews use sample values: `DiffClient.sample` and `HighlightClient.preview`.
 Tests must set each client they use, because the test values report an issue when called.
-The live values arrive with the Git and highlighting work in milestone 1.
+The live highlighting value uses Tree-sitter (see [tech stack](tech-stack.md#syntax-highlighting)). The live Git value arrives with the Git work in milestone 1.
 
 ## Refresh
 

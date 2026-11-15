@@ -214,6 +214,50 @@ Grammar code is C that runs in the app's process on untrusted input.
 
 The spike ran on macOS 27 on a machine shared with other spikes, and did not draw colours in the real diff view or review each language's output by eye.
 
+### Implementation
+
+The module is in `Sources/Highlighting`, and the live `HighlightClient` uses it.
+
+- The wrapper evaluates `#eq?`, `#match?`, `#any-of?`, their `not-` and `any-` forms, and `#set!`.
+- Other predicates pass. Only `#is-not?` and `#offset!` appear in the vendored queries, and a test fails if a new one does.
+- A `#match?` regex that does not compile disables its pattern, so a bad regex never over-colours.
+- An injection excludes only the named children of its content node, because the Markdown block grammar gives `inline` nodes anonymous children such as `*`.
+- For one node captured by several patterns, the last pattern wins, as in tree-sitter-highlight 0.27.
+- Injections nest at most three deep, such as Markdown, then a fenced JavaScript block, then a JSDoc comment.
+- The time limit counts the worker thread's CPU time, read with `CLOCK_THREAD_CPUTIME_ID`. A file is highlighted synchronously on one thread, so that clock covers exactly its work.
+- Parsing and queries check the limit and `Task.isCancelled` from Tree-sitter's progress callbacks. Flattening and splitting into lines do not.
+- The pool takes requests in the order given, so the caller's order is the priority order.
+- Requests with the same key are highlighted once, and each gets the result.
+- The live client caches every result by key, least recently used out, up to 256 MB of runs. Cached results are yielded first.
+- TypeScript's `((identifier) @type (#match? @type "^[A-Z]"))` comes last and would colour constants, values, and functions as types. A local query, `Packages/Grammars/LocalQueries/typescript/highlights.scm`, repeats JavaScript's two capitalisation rules after it, and a test checks that TypeScript then colours shared code as JavaScript does.
+
+A benchmark in `HighlightingTests` reruns the spike's measurements on the spike's corpus (see `HighlightBenchmark.swift` for the command).
+It ran on 2026-11-15 on an Apple M4 Max under macOS 27, with load averages of 12 to 49 from other agents.
+
+| Measure | Spike | Module |
+|---|---|---|
+| Single files, one thread | 15 to 406 ms | 0.9 to 2.4 times the spike's time |
+| Runs per file | | Identical, except TypeScript files after the local query |
+| Both versions of 50 swift-syntax files, one worker | 527 ms | 587 to 1,435 ms |
+| Both versions of 50 swift-syntax files, 12 workers | 61 ms | 94 to 442 ms |
+| Both versions of 500 ruff files, 12 workers | 187 ms | 948 to 1,245 ms |
+| Colour lookup for one line | 7.4 ns | 1.2 to 2.3 ns |
+
+- Process CPU time per changeset stayed flat from 1 to 12 workers, so the workers do not contend. The wall-clock losses came from other processes.
+- The figures should be retaken on a quiet machine.
+
+### Theme
+
+`HighlightTheme.standard` is the first theme, in the spirit of Xcode's default colours.
+
+- It has one palette each for light, dark, and both with Increase Contrast.
+- A palette maps a few base colours onto every `HighlightStyle`. Styles without a colour use the text colour.
+- Every colour reaches 4.5:1 contrast, or 7:1 with Increase Contrast, the WCAG AA and AAA targets. Each colour has a little margin above its target.
+- Contrast is checked against the text background and against the added and removed line backgrounds the palette names. A test checks every pair.
+- The diff view must keep its line tints at least as light as those backgrounds in light mode, or as dark in dark mode, or rerun the check.
+- Xcode's dark comment colour reached only 3.96:1 against `#1E1E1E`, so the dark comment is lighter.
+- Headings and strong text are also bold, and emphasis is italic, so colour never carries meaning alone.
+
 ## Diff model
 
 The types, identity rules, and threading rules are in [diff model](diff-model.md).
@@ -413,9 +457,9 @@ The CLI proves to the app that the user ran it, so a repo opened from the termin
 - **Thread recycling**: threads stay in the view hierarchy off screen; decide what happens with hundreds of threads.
 - **Thread input**: test real key events, IME, undo, and VoiceOver in SwiftUI threads.
 - **MCP soak**: the spike made 40,000 calls in two minutes; test a server left idle for days, and the app and a server writing at once.
-- **Query quality**: some languages ship few highlight patterns; expect local query overrides for the main languages.
+- **Query quality**: some languages ship few highlight patterns; expect more local queries for the main languages, like TypeScript's.
 - **Header files**: `.h` is ambiguous between C, C++, and Objective-C, and `.gitattributes` language overrides are not built.
-- **Theme**: choose the colour table for light, dark, and increased-contrast appearances, and check its contrast.
+- **Highlighting threads**: workers run on Swift's cooperative thread pool, one per performance core, and each holds its thread for up to a second per file; two windows highlighting at once could hold every cooperative thread, so decide whether to cap workers across the process or use dedicated threads.
 - **Intel Macs**: building for Apple silicon only halves the installed size of the grammars.
 - **External-change refresh**: confirm the exact API for telling the database library that another process wrote, and choose between Darwin `notify_post` and `DistributedNotificationCenter`.
 - **Transaction kind**: confirm that SQLiteData's default write transaction is immediate, or set it.
