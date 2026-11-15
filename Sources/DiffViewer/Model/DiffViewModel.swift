@@ -166,6 +166,9 @@ public final class DiffViewModel {
       loading[blob] = nil
     }
     highlightQueue = []
+    // These name files by index in the old document, so they would load the wrong files now.
+    wanted = []
+    priorityOfFile = [:]
     pruneCaches(keeping: used)
     prepare(fallbacks: fallbacks)
   }
@@ -683,7 +686,7 @@ public final class DiffViewModel {
 
   /// Runs work for at most `limit` on `clock`, returning nil if the limit comes first. At the limit the work
   /// is cancelled, and whatever it was doing is dropped.
-  private static func withDeadline<Result: Sendable>(
+  nonisolated private static func withDeadline<Result: Sendable>(
     _ limit: Duration, clock: any Clock<Duration>, _ work: @escaping @Sendable () async -> Result
   ) async -> Result? {
     let finished = OnceFlag()

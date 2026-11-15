@@ -265,7 +265,7 @@ import Testing
 
 /// A refresher that returns scripted results, then waits until cancelled.
 actor ScriptedRefresher: DocumentRefresher {
-  typealias Step = @Sendable (DiffDocument) throws -> DocumentUpdate
+  typealias Step = @Sendable (DiffDocument) async throws -> DocumentUpdate
   private var steps: [Step]
   private(set) var askedAfter: [Int] = []
 
@@ -279,7 +279,8 @@ actor ScriptedRefresher: DocumentRefresher {
       try await Task.sleep(for: .seconds(1_000))
       throw CancellationError()
     }
-    return try steps.removeFirst()(document)
+    let step = steps.removeFirst()
+    return try await step(document)
   }
 }
 
@@ -301,6 +302,22 @@ actor ScriptedRefresher: DocumentRefresher {
         fates.append(.same(index))
       }
     }
+    return mapping(previous, next, fates, fromGeneration: fromGeneration)
+  }
+
+  /// The next sample document where one file only lost a row: every row keeps its id, and one is gone.
+  nonisolated static func update(deletingIn file: Int, after previous: DiffDocument) -> DocumentUpdate {
+    var next = SampleDiff.document(following: previous)
+    for index in previous.rows.indices { next.rows[index].id = previous.rows[index].id }
+    var fates: [RowFate] = previous.rows.indices.map { .same($0) }
+    let gone = previous.files[file].rows.upperBound - 1
+    fates[gone] = .gone(before: gone - 1, after: nil)
+    return mapping(previous, next, fates)
+  }
+
+  nonisolated static func mapping(
+    _ previous: DiffDocument, _ next: DiffDocument, _ fates: [RowFate], fromGeneration: Int? = nil
+  ) -> DocumentUpdate {
     let links = [FileLink?](repeating: nil, count: previous.files.count)
     return DocumentUpdate(
       document: next,
@@ -309,12 +326,14 @@ actor ScriptedRefresher: DocumentRefresher {
         oldLinks: links, newLinks: links))
   }
 
+  /// Runs a window with refreshers made in turn from `refreshers`, then cancels its task.
   func run(
-    _ refresher: ScriptedRefresher, clock: any Clock<Duration> = ImmediateClock(),
+    _ refreshers: [ScriptedRefresher], clock: any Clock<Duration> = TestClock(),
     calls: LockIsolated<[String]> = LockIsolated([]),
     _ body: (ComparisonWindowModel) async -> Void
   ) async {
     let repository = repository
+    let made = LockIsolated(0)
     await withDependencies {
       $0.git = GitClient(locateRepository: { _ in repository }, changedFiles: { _, _ in [] })
       $0.diff = DiffClient(
@@ -326,7 +345,11 @@ actor ScriptedRefresher: DocumentRefresher {
       $0.highlighter = .preview
       $0.refresh = RefreshClient { _, _ in
         calls.withValue { $0.append("refresher") }
-        return refresher
+        let index = made.withValue { made in
+          defer { made += 1 }
+          return made
+        }
+        return refreshers[min(index, refreshers.count - 1)]
       }
       $0.continuousClock = clock
     } operation: {
@@ -338,14 +361,23 @@ actor ScriptedRefresher: DocumentRefresher {
     }
   }
 
-  func eventually(_ condition: () -> Bool) async {
-    for _ in 0..<300 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
+  /// Waits until `condition` holds, as Track A's refresh tests do. The limit only bounds a failing test.
+  func eventually(_ what: String, sourceLocation: SourceLocation = #_sourceLocation, _ condition: () async -> Bool) async {
+    let deadline = ContinuousClock.now + .seconds(60)
+    while !(await condition()) {
+      if ContinuousClock.now >= deadline {
+        Issue.record("Timed out waiting until \(what)", sourceLocation: sourceLocation)
+        return
+      }
+      try? await Task.sleep(for: .milliseconds(5))
+    }
   }
 
   @Test func theRefresherExistsBeforeTheFirstDocumentLoads() async {
     let calls = LockIsolated<[String]>([])
-    await run(ScriptedRefresher([]), calls: calls) { model in
-      await eventually { model.content == .loaded }
+    let refresher = ScriptedRefresher([])
+    await run([refresher], calls: calls) { model in
+      await eventually("the refresher is asked for an update") { await refresher.askedAfter == [0] }
     }
     #expect(calls.value == ["refresher", "document"])
   }
@@ -354,17 +386,24 @@ actor ScriptedRefresher: DocumentRefresher {
     let clock = TestClock()
     let file = 3
     let refresher = ScriptedRefresher([{ Self.update(changing: file, after: $0) }])
-    await run(refresher, clock: clock) { model in
-      await eventually { model.diff?.document.generation == 1 }
+    await run([refresher], clock: clock) { model in
+      // Asked after generation 1 means generation 1 was applied.
+      await eventually("generation 1 is applied") { await refresher.askedAfter == [0, 1] }
       #expect(model.diff?.document.generation == 1)
-      let path = SampleDiff.document.files[file].path
-      #expect(model.sidebar.updatedFiles.keys.sorted() == [path])
+      #expect(model.sidebar.updatedFiles.keys.sorted() == [SampleDiff.document.files[file].path])
 
       await clock.advance(by: ComparisonWindowModel.updateMarkDuration)
-      await eventually { model.sidebar.updatedFiles.isEmpty }
-      #expect(model.sidebar.updatedFiles.isEmpty)
+      await eventually("the mark clears") { model.sidebar.updatedFiles.isEmpty }
     }
-    #expect(await refresher.askedAfter == [0, 1])
+  }
+
+  @Test func aFileThatOnlyLostLinesIsMarked() async {
+    let file = 3
+    let refresher = ScriptedRefresher([{ Self.update(deletingIn: file, after: $0) }])
+    await run([refresher]) { model in
+      await eventually("generation 1 is applied") { await refresher.askedAfter == [0, 1] }
+      #expect(model.sidebar.updatedFiles.keys.sorted() == [SampleDiff.document.files[file].path])
+    }
   }
 
   @Test func aStaleUpdateIsRefusedAndTheLoopGoesOn() async {
@@ -372,33 +411,70 @@ actor ScriptedRefresher: DocumentRefresher {
       { Self.update(changing: 0, after: $0, fromGeneration: 9) },
       { Self.update(changing: 0, after: $0) },
     ])
-    await run(refresher) { model in
-      await eventually { model.diff?.document.generation == 1 }
+    await run([refresher]) { model in
+      await eventually("the second update is applied") { await refresher.askedAfter == [0, 0, 1] }
       #expect(model.diff?.document.generation == 1)
     }
-    #expect(await refresher.askedAfter == [0, 0, 1])
   }
 
-  @Test func aFailedJobIsSkippedAndTheNextChangeApplies() async {
+  @Test func repeatedFailuresAreReportedUntilOneSucceeds() async {
     struct GitFailed: Error {}
+    let gate = AsyncStream<Void>.makeStream()
     let refresher = ScriptedRefresher([
-      { _ in throw GitFailed() },
-      { Self.update(changing: 0, after: $0) },
+      { _ in throw GitFailed() }, { _ in throw GitFailed() }, { _ in throw GitFailed() },
+      { previous in
+        // Held until the test has seen the problem reported.
+        for await _ in gate.stream { break }
+        return Self.update(changing: 0, after: previous)
+      },
     ])
-    await run(refresher) { model in
-      await eventually { model.diff?.document.generation == 1 }
+    await run([refresher]) { model in
+      await eventually("three failures are reported") { model.liveUpdatesProblem != nil }
+      if case .failing = model.liveUpdatesProblem {} else { Issue.record("Expected a failing notice") }
+
+      gate.continuation.yield()
+      await eventually("the next update is applied") { await refresher.askedAfter.count == 5 }
       #expect(model.diff?.document.generation == 1)
       #expect(model.liveUpdatesProblem == nil)
     }
   }
 
-  @Test func aRefresherThatStopsForGoodIsReported() async {
-    let refresher = ScriptedRefresher([{ _ in throw RefreshError.repositoryMoved }])
-    await run(refresher) { model in
-      await eventually { model.liveUpdatesProblem != nil }
-      #expect(model.liveUpdatesProblem == "The repository was moved or deleted.")
+  @Test func aFewFailuresAreNotReported() async {
+    struct GitFailed: Error {}
+    let refresher = ScriptedRefresher([{ _ in throw GitFailed() }, { _ in throw GitFailed() }])
+    await run([refresher]) { model in
+      await eventually("two failures") { await refresher.askedAfter.count == 3 }
+      #expect(model.liveUpdatesProblem == nil)
     }
-    #expect(await refresher.askedAfter == [0])
+  }
+
+  @Test func liveUpdatesRecoverAfterTheRepositoryComesBack() async {
+    let clock = TestClock()
+    let calls = LockIsolated<[String]>([])
+    let stopping = ScriptedRefresher([{ _ in throw RefreshError.repositoryMoved }])
+    let second = ScriptedRefresher([{ Self.update(changing: 0, after: $0) }])
+    await run([stopping, second], clock: clock, calls: calls) { model in
+      await eventually("live updates stop") { model.liveUpdatesProblem != nil }
+      #expect(model.liveUpdatesProblem == .stopped("The repository was moved or deleted."))
+
+      // The window checks again after the retry interval, makes a new refresher, and reloads.
+      await clock.advance(by: ComparisonWindowModel.retryInterval)
+      await eventually("the new refresher's update is applied") { await second.askedAfter.count == 2 }
+      #expect(model.liveUpdatesProblem == nil)
+    }
+    #expect(calls.value == ["refresher", "document", "refresher", "document"])
+  }
+
+  @Test func tryAgainRestartsLiveUpdatesAtOnce() async {
+    let stopping = ScriptedRefresher([{ _ in throw RefreshError.watcherStopped }])
+    let second = ScriptedRefresher([])
+    await run([stopping, second]) { model in
+      await eventually("live updates stop") { model.liveUpdatesProblem != nil }
+
+      await model.liveUpdatesRetryTapped()
+
+      #expect(model.liveUpdatesProblem == nil)
+    }
   }
 }
 
