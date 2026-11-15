@@ -26,8 +26,28 @@ final class ComparisonWindowModel {
   private(set) var diff: DiffViewModel?
   let sidebar = SidebarModel()
   var isInspectorPresented = false
-  /// Why live updates stopped, when they cannot continue, such as after the repository moved.
-  private(set) var liveUpdatesProblem: String?
+  /// What is wrong with live updates, if anything.
+  private(set) var liveUpdatesProblem: LiveUpdatesProblem?
+
+  enum LiveUpdatesProblem: Equatable {
+    /// The refresher stopped for good, such as after the repository moved. The window retries on its own,
+    /// and Try Again retries at once.
+    case stopped(String)
+    /// Several refreshes in a row failed, such as during a rebase. Updates resume when one succeeds.
+    case failing(String)
+
+    var message: String {
+      switch self {
+      case let .stopped(reason): "Live updates stopped. \(reason)"
+      case let .failing(reason): "Live updates are failing. \(reason)"
+      }
+    }
+  }
+
+  /// Failed refreshes in a row before the sidebar says so. One failure is often a file caught mid-write.
+  static let failuresBeforeNotice = 3
+  /// How often a window whose live updates stopped checks whether the repository is back.
+  static let retryInterval: Duration = .seconds(5)
 
   @ObservationIgnored @Dependency(\.git) var git
   @ObservationIgnored @Dependency(\.diff) var diffClient
@@ -107,7 +127,11 @@ final class ComparisonWindowModel {
     do {
       let repository = try await Self.locateRepository(git, repositoryPath)
       self.repository = repository
-      if refresher == nil { refresher = refreshClient.refresher(repository, comparison) }
+      if refresher == nil {
+        refresher = refreshClient.refresher(repository, comparison)
+        // A new refresher, after one stopped, means live updates are back.
+        if case .stopped = liveUpdatesProblem { liveUpdatesProblem = nil }
+      }
       // A later document follows the one on screen, so generations and row ids never repeat in a window.
       let document = try await Self.loadDocument(diffClient, repository, comparison, following: diff?.document)
       if let diff, diff.repository == repository, diff.document.comparison.comparison == document.comparison.comparison {
@@ -129,12 +153,22 @@ final class ComparisonWindowModel {
   /// Asks the refresher for the next document after the one on screen, applies it, and asks again.
   ///
   /// It waits for a first document if none has loaded. A failed job is logged and the loop waits for the
-  /// next change, as the refresh contract says. The loop ends when its task is cancelled, or when the
-  /// refresher stops for good, such as after the repository moved.
+  /// next change, as the refresh contract says; after several failures in a row the sidebar says so. A
+  /// refresher that stops for good is replaced: the window checks every ``retryInterval`` whether the
+  /// repository is back, and Try Again or Reload starts again at once. The loop ends when its task is
+  /// cancelled.
   private func refreshLoop() async {
+    var failures = 0
     while !Task.isCancelled {
       guard let refresher, let diff else {
-        for await _ in documentLoaded { break }
+        if case .stopped = liveUpdatesProblem {
+          try? await clock.sleep(for: Self.retryInterval)
+          if !Task.isCancelled, self.refresher == nil, (try? await Self.locateRepository(git, repositoryPath)) != nil {
+            await load()
+          }
+        } else {
+          for await _ in documentLoaded { break }
+        }
         continue
       }
       let previous = diff.document
@@ -142,9 +176,13 @@ final class ComparisonWindowModel {
         let update = try await Self.next(refresher, after: previous)
         let received = ContinuousClock.now
         await diff.prefetch(for: update)
+        // A drag keeps its anchor as a row of the document on screen, so the swap waits for the mouse.
+        await diff.waitForMouseUp()
         let prefetched = ContinuousClock.now
         if diff.apply(update) {
-          documentDidRefresh(from: previous, to: update.document)
+          failures = 0
+          if case .failing = liveUpdatesProblem { liveUpdatesProblem = nil }
+          documentDidRefresh(update, from: previous)
           logger.info(
             "Applied generation \(update.document.generation): prefetch \((prefetched - received).milliseconds) ms, apply \((ContinuousClock.now - prefetched).milliseconds) ms, \(update.document.rows.count) rows")
         } else {
@@ -154,24 +192,42 @@ final class ComparisonWindowModel {
         return
       } catch let error as RefreshError {
         logger.error("Live updates stopped: \(String(describing: error), privacy: .public)")
-        liveUpdatesProblem = error.localizedDescription
-        return
+        liveUpdatesProblem = .stopped(error.localizedDescription)
+        self.refresher = nil
       } catch {
-        logger.error("A refresh failed: \(error.localizedDescription, privacy: .public)")
+        failures += 1
+        logger.error("A refresh failed (\(failures) in a row): \(error.localizedDescription, privacy: .public)")
+        if failures >= Self.failuresBeforeNotice {
+          liveUpdatesProblem = .failing((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+        }
       }
     }
   }
 
+  /// Starts live updates again after they stopped, by reloading, which also catches up on changes.
+  func liveUpdatesRetryTapped() async {
+    await load()
+  }
+
   /// Updates the sidebar after a refresh: its files, and a mark on each file that changed.
-  private func documentDidRefresh(from previous: DiffDocument, to document: DiffDocument) {
+  ///
+  /// A file changed if it has a row the previous document did not, or if one of its previous rows changed
+  /// or is gone, as when lines are only deleted.
+  private func documentDidRefresh(_ update: DocumentUpdate, from previous: DiffDocument) {
+    let document = update.document
     sidebar.files = document.files.map { ChangedFile(path: $0.path, status: $0.status) }
-    // Rows keep their ids unless they changed, so a file with a new id changed or is new.
-    var updated: [String] = []
+    var updated = Set<String>()
     for file in document.files where file.rows.contains(where: { document.rows[$0].id >= previous.nextRowID }) {
-      updated.append(file.path)
+      updated.insert(file.path)
     }
-    guard !updated.isEmpty else { return }
-    let marks = sidebar.markUpdated(updated)
+    for (index, fate) in update.mapping.fates.enumerated() where index < previous.rows.count {
+      if case .same = fate { continue }
+      updated.insert(previous.files[previous.rows[index].fileIndex].path)
+    }
+    let present = Set(document.files.map(\.path))
+    let marked = updated.filter(present.contains).sorted()
+    guard !marked.isEmpty else { return }
+    let marks = sidebar.markUpdated(marked)
     let clock = clock
     Task { [weak self] in
       try? await clock.sleep(for: Self.updateMarkDuration)

@@ -41,8 +41,27 @@ public final class DiffViewModel {
     var content: FileContent?
     var highlight: HighlightedText?
     var failed = false
+    /// The previous version's text, shown while this version's text loads or if it fails to load.
+    var fallback: Fallback?
     /// Increases whenever the content or colours change, so the view knows to redraw.
     var version: UInt32 = 0
+  }
+
+  /// A previous version of a side, and which of its lines each current line came from.
+  ///
+  /// After a refresh, an edited file's new text loads asynchronously, and under a writer that never stops it
+  /// can fail to rebuild because git read the file mid-write. Showing the previous version's lines until
+  /// the new text arrives keeps the file readable instead of flashing placeholders or failures.
+  struct Fallback {
+    var content: FileContent
+    var highlight: HighlightedText?
+    /// For current line `n`, the previous line it came from at index `n - 1`, or 0 when it is new.
+    var sources: [Int32]
+
+    func line(forCurrent line: Int) -> Int? {
+      guard line >= 1, line <= sources.count, sources[line - 1] > 0 else { return nil }
+      return Int(sources[line - 1])
+    }
   }
 
   @ObservationIgnored private var sides: [SideText] = []
@@ -57,6 +76,15 @@ public final class DiffViewModel {
   @ObservationIgnored private var highlightQueue: [HighlightRequest] = []
   @ObservationIgnored private var highlightTask: Task<Void, Never>?
   @ObservationIgnored private var priorityOfFile: [Int: Int] = [:]
+  /// Fallback text by blob, so the view can typeset a fallback line by its blob as it does any other.
+  @ObservationIgnored private var fallbackSources: [ObjectID: (content: FileContent, highlight: HighlightedText?)] = [:]
+  /// Where the cursor was before a refresh moved it to another file, such as when a file is caught empty
+  /// mid-write. A later refresh returns the cursor there if that line comes back and the reader has not
+  /// moved it since.
+  @ObservationIgnored private var displacedCursor: (path: String, side: DiffSide, line: Int, cursor: DiffCursor?, refreshesLeft: Int)?
+  /// While the mouse is down, refreshes wait, so a drag's anchor keeps its row (see ``waitForMouseUp()``).
+  @ObservationIgnored private(set) var isTrackingMouse = false
+  @ObservationIgnored private var mouseUpWaiters: [CheckedContinuation<Void, Never>] = []
 
   /// At most this many sides load at once, so a long scroll does not queue up the whole document.
   @ObservationIgnored var maximumConcurrentLoads = 4
@@ -65,6 +93,7 @@ public final class DiffViewModel {
 
   @ObservationIgnored @Dependency(\.diff) private var diffClient
   @ObservationIgnored @Dependency(\.highlighter) private var highlighter
+  @ObservationIgnored @Dependency(\.continuousClock) private var clock
 
   struct SideIndex: Hashable {
     var file: Int
@@ -128,22 +157,30 @@ public final class DiffViewModel {
 
   /// Makes `document` current: stops loads for the old one, releases text and colours no file uses any
   /// more, and rebuilds the per-file state from what is kept.
-  private func swapDocument(_ document: DiffDocument) {
+  private func swapDocument(_ document: DiffDocument, fallbacks: [SideIndex: Fallback] = [:]) {
     self.document = document
-    for task in loading.values { task.cancel() }
-    loading = [:]
+    let used = usedBlobs()
+    // Loads for blobs the new document still shows keep going; the rest stop.
+    for (blob, task) in loading where !used.contains(blob) {
+      task.cancel()
+      loading[blob] = nil
+    }
     highlightQueue = []
-    pruneCaches()
-    prepare()
+    pruneCaches(keeping: used)
+    prepare(fallbacks: fallbacks)
   }
 
-  /// Keeps only the text and colours of blobs the current document shows, so a long session of reloads
-  /// and refreshes does not hold every version of every edited file.
-  private func pruneCaches() {
+  private func usedBlobs() -> Set<ObjectID> {
     var used = Set<ObjectID>()
     for file in document.files {
       for side in DiffSide.allCases { if let blob = needsText(file, side) { used.insert(blob) } }
     }
+    return used
+  }
+
+  /// Keeps only the text and colours of blobs the current document shows, so a long session of reloads
+  /// and refreshes does not hold every version of every edited file.
+  private func pruneCaches(keeping used: Set<ObjectID>) {
     contents = contents.filter { used.contains($0.key) }
     highlights = highlights.filter { used.contains($0.key.content) }
     failedContent.formIntersection(used)
@@ -153,10 +190,11 @@ public final class DiffViewModel {
   /// The number of blobs whose text and colours are held, for tests.
   var cachedBlobCount: (contents: Int, highlights: Int) { (contents.count, highlights.count) }
 
-  private func prepare() {
+  private func prepare(fallbacks: [SideIndex: Fallback] = [:]) {
     changeStarts = DiffNavigation.changeStarts(in: document.rows)
     sides = Array(repeating: SideText(), count: document.files.count * 2)
     sidesByBlob = [:]
+    fallbackSources = [:]
     for (fileIndex, file) in document.files.enumerated() {
       for side in DiffSide.allCases {
         guard let blob = needsText(file, side) else { continue }
@@ -166,6 +204,9 @@ public final class DiffViewModel {
         sides[index.slot].failed = failedContent.contains(blob)
         if let content = contents[blob] {
           sides[index.slot].highlight = highlights[highlightKey(content, path: file.side(side)?.path ?? "")]
+        } else if let fallback = fallbacks[index] {
+          sides[index.slot].fallback = fallback
+          fallbackSources[fallback.content.id] = (fallback.content, fallback.highlight)
         }
       }
     }
@@ -188,7 +229,7 @@ public final class DiffViewModel {
     for index in sidesByBlob[blob] ?? [] {
       if let content = sides[index.slot].content { return (content, sides[index.slot].highlight) }
     }
-    return nil
+    return fallbackSources[blob]
   }
 
   /// A row's line on a side, or nil when its text is not loaded or the side is filler.
@@ -270,6 +311,7 @@ public final class DiffViewModel {
       contents[blob] = content
       for index in sidesByBlob[blob] ?? [] {
         sides[index.slot].content = content
+        sides[index.slot].fallback = nil
         sides[index.slot].version &+= 1
         queueHighlight(content, path: document.files[index.file].side(index.side)?.path ?? path, file: index.file)
         view?.modelDidLoadText(fileIndex: index.file)
@@ -407,16 +449,19 @@ public final class DiffViewModel {
     let previous = document
     let previousCursor = cursor
     let current = update.document
-    let newCursor = cursor.flatMap { carry($0, mapping: mapping, from: previous, to: current) }
+    var newCursor = cursor.flatMap { carry($0, mapping: mapping, from: previous, to: current) }
     let newSelection = selection.flatMap { carry($0, mapping: mapping, from: previous, to: current) }
     let newFile = currentFileIndex.flatMap { index -> Int? in
       guard previous.files.indices.contains(index) else { return nil }
       return (mapping.newLinks.indices.contains(index) ? mapping.newLinks[index]?.file : nil)
         ?? (mapping.oldLinks.indices.contains(index) ? mapping.oldLinks[index]?.file : nil)
     }
+    let fallbacks = fallbacks(for: mapping, from: previous, to: current)
+    newCursor = followDisplacedCursor(newCursor, from: previousCursor, previous: previous, current: current)
 
-    swapDocument(current)
+    swapDocument(current, fallbacks: fallbacks)
     cursor = newCursor
+    if let displaced = displacedCursor { displacedCursor?.cursor = newCursor ?? displaced.cursor }
     selection = newSelection
     if newSelection?.granularity != .line { isExtendingLines = false }
     if let newFile { currentFileIndex = newFile } else if let currentFileIndex, currentFileIndex >= current.files.count {
@@ -452,8 +497,50 @@ public final class DiffViewModel {
     return DiffNavigation.firstStop(ofFile: rows[min(row, rows.count - 1)].fileIndex, preferring: cursor.side, in: current)
   }
 
-  /// Where a selection goes in the next document. Each end follows its line. If none of its lines
-  /// survives, the selection is cleared.
+  /// Remembers the cursor's file and line when a refresh moves it to another file, and returns it there
+  /// when a later refresh shows that line again.
+  ///
+  /// A file caught empty or missing mid-write loses every row, so the cursor moves to the next file. The
+  /// file usually comes back on the next refresh. The cursor returns for up to ``displacementRefreshes``
+  /// refreshes, unless the reader moves it first.
+  private func followDisplacedCursor(
+    _ carried: DiffCursor?, from previousCursor: DiffCursor?, previous: DiffDocument, current: DiffDocument
+  ) -> DiffCursor? {
+    if let displaced = displacedCursor {
+      // The reader moved the cursor since, so it stays where they put it.
+      guard displaced.cursor == previousCursor else {
+        displacedCursor = nil
+        return carried
+      }
+      if let file = current.files.firstIndex(where: { $0.path == displaced.path }),
+        let row = current.rowIndex(fileIndex: file, side: displaced.side, line: displaced.line),
+        DiffNavigation.isStop(current.rows[row], side: displaced.side)
+      {
+        displacedCursor = nil
+        return DiffCursor(row: row, side: displaced.side)
+      }
+      displacedCursor?.refreshesLeft -= 1
+      if (displacedCursor?.refreshesLeft ?? 0) <= 0 { displacedCursor = nil }
+      return carried
+    }
+    guard let previousCursor, let carried, previous.rows.indices.contains(previousCursor.row) else { return carried }
+    let row = previous.rows[previousCursor.row]
+    let path = previous.files[row.fileIndex].path
+    guard current.files[current.rows[carried.row].fileIndex].path != path,
+      let line = row.line(on: previousCursor.side)
+    else { return carried }
+    displacedCursor = (path, previousCursor.side, line, carried, Self.displacementRefreshes)
+    return carried
+  }
+
+  /// How many refreshes a displaced cursor waits for its line to come back.
+  static let displacementRefreshes = 20
+
+  /// Where a selection goes in the next document, shrinking to the part that survives.
+  ///
+  /// An end whose line survives follows it. A gone first end moves to the next surviving row, and a gone
+  /// last end to the previous one, so the selection never grows to lines the reader did not select. If
+  /// none of its lines survives, the selection is cleared.
   private func carry(
     _ selection: DiffSelection, mapping: RowMapping, from previous: DiffDocument, to current: DiffDocument
   ) -> DiffSelection? {
@@ -461,19 +548,87 @@ public final class DiffViewModel {
       index < previous.rows.count && previous.rows[index].cell(on: selection.side) != nil
         && mapping.fates[index].row != nil
     }
-    guard survives,
-      let anchor = mapping.row(forPreviousRow: selection.anchor.row, side: selection.side, in: previous, current: current),
-      let head = mapping.row(forPreviousRow: selection.head.row, side: selection.side, in: previous, current: current)
+    guard survives else { return nil }
+    func carryEnd(_ position: TextPosition, isFirst: Bool) -> TextPosition? {
+      guard mapping.fates.indices.contains(position.row) else { return nil }
+      if case let .gone(before, after) = mapping.fates[position.row] {
+        // A whole line is gone, so the end covers the whole surviving neighbour.
+        return (isFirst ? after : before).map { TextPosition(row: $0, offset: isFirst ? 0 : Int.max) }
+      }
+      return mapping.row(forPreviousRow: position.row, side: selection.side, in: previous, current: current)
+        .map { TextPosition(row: $0, offset: position.offset) }
+    }
+    let anchorIsFirst = selection.anchor <= selection.head
+    guard let anchor = carryEnd(selection.anchor, isFirst: anchorIsFirst),
+      let head = carryEnd(selection.head, isFirst: !anchorIsFirst)
     else { return nil }
+    let first = anchorIsFirst ? anchor : head
+    let last = anchorIsFirst ? head : anchor
+    guard first.row <= last.row else { return nil }
     var carried = selection
-    carried.anchor.row = anchor
-    carried.head.row = head
+    carried.anchor = anchor
+    carried.head = head
     return carried.isEmpty ? nil : carried
   }
 
+  /// The previous version's text for each side of the next document whose own text is not loaded yet.
+  ///
+  /// A side's previous version is found through the mapping's file links, and its lines through the
+  /// link's line map. If the previous side was itself showing a fallback, the line maps chain.
+  private func fallbacks(for mapping: RowMapping, from previous: DiffDocument, to current: DiffDocument)
+    -> [SideIndex: Fallback]
+  {
+    var fallbacks: [SideIndex: Fallback] = [:]
+    for side in DiffSide.allCases {
+      for (previousFile, link) in mapping.links(side).enumerated() {
+        guard let link, let map = link.map, current.files.indices.contains(link.file),
+          previous.files.indices.contains(previousFile),
+          let blob = needsText(current.files[link.file], side), contents[blob] == nil
+        else { continue }
+        let before = sides[SideIndex(file: previousFile, side: side).slot]
+        var sources = [Int32](repeating: 0, count: map.currentLineCount)
+        let source: Fallback
+        if let content = before.content {
+          source = Fallback(content: content, highlight: before.highlight, sources: [])
+          for line in stride(from: 1, through: map.currentLineCount, by: 1) {
+            sources[line - 1] = Int32(map.source(of: line) ?? 0)
+          }
+        } else if let chained = before.fallback {
+          source = chained
+          for line in stride(from: 1, through: map.currentLineCount, by: 1) {
+            sources[line - 1] = Int32(map.source(of: line).flatMap(chained.line(forCurrent:)) ?? 0)
+          }
+        } else {
+          continue
+        }
+        fallbacks[SideIndex(file: link.file, side: side)] = Fallback(
+          content: source.content, highlight: source.highlight, sources: sources)
+      }
+    }
+    return fallbacks
+  }
+
+  // MARK: Mouse tracking
+
+  /// Called by the view when a drag starts and ends. Refreshes wait while the mouse is down, because a
+  /// drag keeps its anchor as a row of the document on screen.
+  func mouseTrackingChanged(_ isTracking: Bool) {
+    isTrackingMouse = isTracking
+    guard !isTracking else { return }
+    let waiters = mouseUpWaiters
+    mouseUpWaiters = []
+    for waiter in waiters { waiter.resume() }
+  }
+
+  /// Returns once no drag is in progress.
+  public func waitForMouseUp() async {
+    guard isTrackingMouse else { return }
+    await withCheckedContinuation { mouseUpWaiters.append($0) }
+  }
+
   /// Loads the text and colours the update's files near the viewport need, so swapping documents does not
-  /// show placeholders or uncoloured text for a moment. It gives up after `limit`, and whatever is still
-  /// missing arrives after the swap as usual.
+  /// show placeholders or uncoloured text for a moment. Loading and highlighting each get at most `limit` on
+  /// the injected clock; whatever is still missing arrives after the swap as usual.
   public func prefetch(for update: DocumentUpdate, limit: Duration = .milliseconds(250)) async {
     let mapping = update.mapping
     guard mapping.fromGeneration == document.generation, mapping.fates.count == document.rows.count else { return }
@@ -491,11 +646,11 @@ public final class DiffViewModel {
       }
     }
     guard !requests.isEmpty else { return }
-    let deadline = ContinuousClock.now + limit
+    let clock = clock
     let client = diffClient
     let repository = repository
     let pending = requests
-    let loaded = await Self.withDeadline(deadline) {
+    let loaded = await Self.withDeadline(limit, clock: clock) {
       await withTaskGroup(of: (ObjectID, FileContent?).self) { group in
         for (blob, request) in pending {
           group.addTask { (blob, try? await Self.loadContent(client, repository, request)) }
@@ -515,7 +670,7 @@ public final class DiffViewModel {
     guard !batch.isEmpty else { return }
     let highlighter = highlighter
     let requested = batch
-    let results = await Self.withDeadline(deadline) {
+    let results = await Self.withDeadline(limit, clock: clock) {
       var results: [HighlightResult] = []
       for await result in await Self.startHighlighting(highlighter, requested) { results.append(result) }
       return results
@@ -526,19 +681,20 @@ public final class DiffViewModel {
     }
   }
 
-  /// Runs work until a deadline, returning nil if the deadline comes first. The work is not awaited
-  /// past the deadline: it finishes in the background and its result is dropped.
+  /// Runs work for at most `limit` on `clock`, returning nil if the limit comes first. At the limit the work
+  /// is cancelled, and whatever it was doing is dropped.
   private static func withDeadline<Result: Sendable>(
-    _ deadline: ContinuousClock.Instant, _ work: @escaping @Sendable () async -> Result
+    _ limit: Duration, clock: any Clock<Duration>, _ work: @escaping @Sendable () async -> Result
   ) async -> Result? {
     let finished = OnceFlag()
     return await withCheckedContinuation { (continuation: CheckedContinuation<Result?, Never>) in
       let resume = { @Sendable (result: Result?) in
         if finished.claim() { continuation.resume(returning: result) }
       }
-      Task { resume(await work()) }
+      let worker = Task { resume(await work()) }
       Task {
-        try? await Task.sleep(until: deadline, clock: .continuous)
+        try? await clock.sleep(for: limit)
+        worker.cancel()
         resume(nil)
       }
     }
@@ -645,6 +801,7 @@ public final class DiffViewModel {
   }
 
   private func setCursor(_ cursor: DiffCursor?, selection: DiffSelection?, reveal: Bool) {
+    if cursor != self.cursor { displacedCursor = nil }
     let oldCursor = self.cursor
     let oldSelection = self.selection
     if oldCursor != cursor { self.cursor = cursor }

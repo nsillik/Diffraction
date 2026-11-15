@@ -9,6 +9,7 @@ struct ComparisonWindowView: View {
     NavigationSplitView {
       SidebarView(
         model: model.sidebar, content: model.content, liveUpdatesProblem: model.liveUpdatesProblem,
+        retryLiveUpdates: { Task { await model.liveUpdatesRetryTapped() } },
         selection: Binding(get: { model.selectedFilePath }, set: { model.sidebarFileSelected($0) })
       )
       .navigationSplitViewColumnWidth(min: 200, ideal: 260, max: 420)
@@ -62,7 +63,8 @@ struct ComparisonWindowView: View {
 struct SidebarView: View {
   let model: SidebarModel
   let content: ComparisonWindowModel.Content
-  let liveUpdatesProblem: String?
+  let liveUpdatesProblem: ComparisonWindowModel.LiveUpdatesProblem?
+  let retryLiveUpdates: () -> Void
   @Binding var selection: String?
 
   var body: some View {
@@ -82,7 +84,13 @@ struct SidebarView: View {
             Text(model.summary)
           }
           if let liveUpdatesProblem {
-            Label("Live updates stopped. \(liveUpdatesProblem)", systemImage: "exclamationmark.triangle")
+            HStack(alignment: .firstTextBaseline) {
+              Label(liveUpdatesProblem.message, systemImage: "exclamationmark.triangle")
+              Spacer(minLength: 4)
+              Button("Try Again", action: retryLiveUpdates)
+                .buttonStyle(.link)
+                .help("Reload the diff and start live updates again")
+            }
           }
         }
         .font(.caption)

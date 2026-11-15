@@ -320,18 +320,17 @@ final class DiffDocumentView: NSView {
 
   private func side(of row: DiffRow, index: Int, side: DiffSide, height: CGFloat) -> RowContent.Side? {
     guard let cell = row.cell(on: side) else { return nil }
-    let text = model.text(file: row.fileIndex, side: side)
     let content: DiffRenderer.TextContent
     var selection: Range<Int>?
     var continues = false
-    if let fileContent = text.content, cell.line <= fileContent.lineCount {
-      let key = TypesetCache.Key(blob: fileContent.id, line: cell.line, highlighted: text.highlight != nil)
+    if let source = drawnLine(row: row, side: side) {
+      let key = TypesetCache.Key(blob: source.content.id, line: source.line, highlighted: source.highlight != nil)
       // What the line draws: its bytes and colours. A refresh that changes the file elsewhere gives the
       // line a new blob but the same fingerprint, so its bitmap is kept.
       var hasher = Hasher()
-      fileContent.lineBytes(cell.line).withUnsafeBytes { hasher.combine(bytes: $0) }
-      hasher.combine(text.highlight != nil)
-      for run in text.highlight?.runs(line: cell.line) ?? [] {
+      source.content.lineBytes(source.line).withUnsafeBytes { hasher.combine(bytes: $0) }
+      hasher.combine(source.highlight != nil)
+      for run in source.highlight?.runs(line: source.line) ?? [] {
         hasher.combine(run.start)
         hasher.combine(run.length)
         hasher.combine(run.style)
@@ -342,7 +341,7 @@ final class DiffDocumentView: NSView {
         selection = selected.range(onRow: index, lineLength: length)
         continues = selected.continuesPastEnd(ofRow: index)
       }
-    } else if text.failed {
+    } else if model.text(file: row.fileIndex, side: side).failed {
       content = .failed
     } else {
       content = .placeholder(line: cell.line)
@@ -352,6 +351,20 @@ final class DiffDocumentView: NSView {
       text: DiffRenderer.TextKey(
         content: content, selection: selection, selectionContinues: continues, focused: isFocused, height: height,
         theme: renderer.theme.generation))
+  }
+
+  /// The text a side of a row draws: its own line, or while that has not arrived, the same line of the
+  /// previous version (see ``DiffViewModel/Fallback``).
+  func drawnLine(row: DiffRow, side: DiffSide) -> (content: FileContent, line: Int, highlight: HighlightedText?)? {
+    guard let line = row.line(on: side) else { return nil }
+    let text = model.text(file: row.fileIndex, side: side)
+    if let content = text.content {
+      return line <= content.lineCount ? (content, line, text.highlight) : nil
+    }
+    if let fallback = text.fallback, let previous = fallback.line(forCurrent: line), previous <= fallback.content.lineCount {
+      return (fallback.content, previous, fallback.highlight)
+    }
+    return nil
   }
 
   func typesetLine(_ key: TypesetCache.Key) -> TypesetLine? {
@@ -518,15 +531,11 @@ final class DiffDocumentView: NSView {
     guard let row = layout.row(at: point.y) else { return nil }
     let side = fixedSide ?? columns.side(at: point.x)
     var offset = 0
-    if let cell = model.document.rows[row].cell(on: side), let text = model.text(file: model.document.rows[row].fileIndex, side: side).content,
-      cell.line <= text.lineCount
+    if let source = drawnLine(row: model.document.rows[row], side: side),
+      let line = typesetLine(TypesetCache.Key(blob: source.content.id, line: source.line, highlighted: source.highlight != nil))
     {
-      let key = TypesetCache.Key(
-        blob: text.id, line: cell.line, highlighted: model.text(file: model.document.rows[row].fileIndex, side: side).highlight != nil)
-      if let line = typesetLine(key) {
-        let x = point.x - columns.text(side).minX - metrics.textInset + horizontalOffset
-        offset = line.offset(atX: x)
-      }
+      let x = point.x - columns.text(side).minX - metrics.textInset + horizontalOffset
+      offset = line.offset(atX: x)
     }
     return (row, side, offset)
   }
@@ -667,6 +676,9 @@ extension DiffDocumentView: NSMenuItemValidation {
   /// Periodic events keep it scrolling while the pointer is held above or below the view.
   private func trackSelection(from anchor: TextPosition, side: DiffSide, initial: NSEvent) {
     guard let window else { return }
+    // Refreshes wait until the button is released, because `anchor` is a row of the document on screen.
+    model.mouseTrackingChanged(true)
+    defer { model.mouseTrackingChanged(false) }
     NSEvent.startPeriodicEvents(afterDelay: 0.05, withPeriod: 0.05)
     defer { NSEvent.stopPeriodicEvents() }
     var last = initial
