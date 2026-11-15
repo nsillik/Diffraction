@@ -1,1 +1,10 @@
 tmp/
+
+# Tuist and Xcode
+*.xcodeproj/
+*.xcworkspace/
+Derived/
+.build/
+build/
+xcuserdata/
+.DS_Store

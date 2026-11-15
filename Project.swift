@@ -1,0 +1,146 @@
+import ProjectDescription
+
+let version = "0.1.0"
+let build = "1"
+let macOS: DeploymentTargets = .macOS("26.0")
+
+/// Settings for first-party targets only. External packages keep their own, because Tuist adds
+/// `-suppress-warnings` to them and Tree-sitter's C grammars produce warnings.
+let firstParty: SettingsDictionary = [
+  "SWIFT_VERSION": "6.0",
+  "SWIFT_STRICT_CONCURRENCY": "complete",
+  "SWIFT_APPROACHABLE_CONCURRENCY": "YES",
+  "SWIFT_TREAT_WARNINGS_AS_ERRORS": "YES",
+  "GCC_TREAT_WARNINGS_AS_ERRORS": "YES",
+  "ENABLE_USER_SCRIPT_SANDBOXING": "YES",
+  "MARKETING_VERSION": .string(version),
+  "CURRENT_PROJECT_VERSION": .string(build),
+]
+
+/// UI modules default to the main actor. Git, ReviewStore, and the CLI stay nonisolated.
+let mainActorByDefault: SettingsDictionary = ["SWIFT_DEFAULT_ACTOR_ISOLATION": "MainActor"]
+
+func framework(
+  _ name: String,
+  dependencies: [TargetDependency],
+  settings: SettingsDictionary = [:]
+) -> Target {
+  .target(
+    name: name,
+    destinations: .macOS,
+    product: .staticFramework,
+    bundleId: "dev.diffraction.\(name)",
+    deploymentTargets: macOS,
+    sources: ["Sources/\(name)/**"],
+    dependencies: dependencies,
+    settings: .settings(base: settings)
+  )
+}
+
+func tests(_ name: String, testing target: String) -> Target {
+  .target(
+    name: "\(name)Tests",
+    destinations: .macOS,
+    product: .unitTests,
+    bundleId: "dev.diffraction.\(name)Tests",
+    deploymentTargets: macOS,
+    sources: ["Tests/\(name)Tests/**"],
+    dependencies: [.target(name: target)]
+  )
+}
+
+let project = Project(
+  name: "Diffraction",
+  options: .options(
+    automaticSchemesOptions: .disabled,
+    developmentRegion: "en"
+  ),
+  settings: .settings(base: firstParty),
+  targets: [
+    framework("Git", dependencies: [.external(name: "Dependencies")]),
+    framework("ReviewStore", dependencies: [.target(name: "Git"), .external(name: "Dependencies")]),
+    framework("DiffViewer", dependencies: [], settings: mainActorByDefault),
+    .target(
+      // The target name must differ from the app's by more than case, because build paths collide on
+      // a case-insensitive disk. PRODUCT_NAME makes the binary `diffraction`.
+      name: "DiffractionCLI",
+      destinations: .macOS,
+      product: .commandLineTool,
+      bundleId: "dev.diffraction.cli",
+      deploymentTargets: macOS,
+      infoPlist: .extendingDefault(with: [:]),
+      sources: ["Sources/CLI/**"],
+      dependencies: [
+        .target(name: "Git"),
+        .target(name: "ReviewStore"),
+        .external(name: "Dependencies"),
+      ],
+      settings: .settings(base: [
+        "PRODUCT_NAME": "diffraction",
+        "PRODUCT_MODULE_NAME": "DiffractionCLI",
+        "CREATE_INFOPLIST_SECTION_IN_BINARY": "YES",
+      ])
+    ),
+    .target(
+      name: "Diffraction",
+      destinations: .macOS,
+      product: .app,
+      bundleId: "dev.diffraction.Diffraction",
+      deploymentTargets: macOS,
+      // A complete plist: Tuist's default adds NSMainStoryboardFile, which a SwiftUI app does not have.
+      infoPlist: .dictionary([
+        "CFBundleDevelopmentRegion": "$(DEVELOPMENT_LANGUAGE)",
+        "CFBundleExecutable": "$(EXECUTABLE_NAME)",
+        "CFBundleIdentifier": "$(PRODUCT_BUNDLE_IDENTIFIER)",
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleName": "$(PRODUCT_NAME)",
+        "CFBundleDisplayName": "Diffraction",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": "$(MARKETING_VERSION)",
+        "CFBundleVersion": "$(CURRENT_PROJECT_VERSION)",
+        "LSMinimumSystemVersion": "$(MACOSX_DEPLOYMENT_TARGET)",
+        "LSApplicationCategoryType": "public.app-category.developer-tools",
+        "NSPrincipalClass": "NSApplication",
+        "CFBundleURLTypes": [
+          [
+            "CFBundleURLName": "dev.diffraction.Diffraction",
+            "CFBundleURLSchemes": ["diffraction"],
+          ]
+        ],
+      ]),
+      sources: ["Sources/App/**"],
+      copyFiles: [
+        // The CLI ships inside the app at Contents/Helpers/diffraction (see docs/tech-stack.md, "CLI install").
+        .wrapper(
+          name: "Embed Command Line Tool",
+          subpath: "Contents/Helpers",
+          files: [.buildProduct(name: "DiffractionCLI", codeSignOnCopy: true)]
+        )
+      ],
+      dependencies: [
+        .target(name: "Git"),
+        .target(name: "ReviewStore"),
+        .target(name: "DiffViewer"),
+        // Build order only: the CLI is copied into the bundle, not linked.
+        .target(name: "DiffractionCLI"),
+        .external(name: "Dependencies"),
+      ],
+      settings: .settings(base: mainActorByDefault)
+    ),
+    tests("Git", testing: "Git"),
+    tests("ReviewStore", testing: "ReviewStore"),
+  ],
+  schemes: [
+    .scheme(
+      name: "Diffraction",
+      buildAction: .buildAction(targets: ["Diffraction", "DiffractionCLI"]),
+      testAction: .targets(["GitTests", "ReviewStoreTests"]),
+      runAction: .runAction(executable: "Diffraction")
+    ),
+    .scheme(
+      name: "diffraction-cli",
+      buildAction: .buildAction(targets: ["DiffractionCLI"]),
+      runAction: .runAction(executable: "DiffractionCLI", arguments: .arguments(launchArguments: [.launchArgument(name: "--help", isEnabled: true)]))
+    ),
+  ]
+)
