@@ -97,7 +97,8 @@ import Testing
     try await Task.sleep(for: .milliseconds(50))
     continuation.finish()
 
-    await #expect(throws: CancellationError.self) { try await waiting.value }
+    // A distinct error, so a window can tell "the watcher stopped" from "I was closed".
+    await #expect(throws: RefreshError.watcherStopped) { try await waiting.value }
   }
 
   @Test func refreshesARealRepository() async throws {
@@ -261,6 +262,61 @@ import Testing
   }
 }
 
+@Suite struct RefreshErrorTests {
+  @Test func aMovedRepositoryEndsRefreshing() async throws {
+    let (changes, continuation) = AsyncStream.makeStream(of: RepositoryChange.self)
+    let refresher = LiveDocumentRefresher(changes: changes) { _ in
+      Issue.record("No job should run")
+      throw CancellationError()
+    }
+    continuation.yield(RepositoryChange(time: .now, paths: [], kind: .rootChanged))
+    try await Task.sleep(for: .milliseconds(50))
+
+    await #expect(throws: RefreshError.repositoryMoved) { try await refresher.next(after: SampleDiff.document) }
+  }
+}
+
+/// The real pipeline with a writer that never stops: the reader still gets updates.
+@Suite(.serialized) struct ContinuousWriterTests {
+  @Test func aNeverStoppingWriterDoesNotStarveTheReader() async throws {
+    let repo = try await TestRepository()
+    try repo.write("a.txt", "0\n")
+    try await repo.commitAll()
+    let repository = try await repo.locate()
+    let git = repo.git
+    let cache = ContentCache()
+    let changes = RepositoryWatcher.changes(
+      in: repository, ignoring: { await git.ignored($0, in: repository) },
+      tracksFilesUnder: { await git.tracksFiles(under: $0, in: repository) })
+    let refresher = LiveDocumentRefresher(changes: changes) { previous in
+      try await git.update(from: previous, in: repository, cache: cache)
+    }
+    var document = try await repo.load(cache: cache)
+
+    let path = repo.path + "/a.txt"
+    let writer = Task.detached {
+      var count = 1
+      while !Task.isCancelled {
+        try? Data("\(count)\n".utf8).write(to: URL(fileURLWithPath: path))
+        count += 1
+        try? await Task.sleep(for: .milliseconds(5))
+      }
+    }
+    defer { writer.cancel() }
+
+    let start = ContinuousClock.now
+    for _ in 0..<5 {
+      let update = try await refresher.next(after: document)
+      #expect(update.mapping.fromGeneration == document.generation)
+      document = update.document
+    }
+    writer.cancel()
+
+    #expect(document.generation == 5)
+    #expect(start.duration(to: .now) < .seconds(10))
+  }
+}
+
 @Suite(.serialized) struct RepositoryWatcherTests {
   /// Collects changes from a real FSEvents watcher on one task, so waiting never cancels the stream.
   final class Collector: Sendable {
@@ -296,7 +352,10 @@ import Testing
   func watch(_ repo: TestRepository) async throws -> Collector {
     let repository = try await repo.locate()
     let git = repo.git
-    let collector = Collector(RepositoryWatcher.changes(in: repository) { await git.notIgnored($0, in: repository) })
+    let collector = Collector(
+      RepositoryWatcher.changes(
+        in: repository, ignoring: { await git.ignored($0, in: repository) },
+        tracksFilesUnder: { await git.tracksFiles(under: $0, in: repository) }))
     // FSEvents needs a moment before it reports events.
     try await Task.sleep(for: .milliseconds(300))
     return collector
@@ -322,6 +381,120 @@ import Testing
     #expect(git != nil)
     let all = collector.received.changes.withLock { $0.flatMap(\.paths) }
     #expect(!all.contains { $0.hasPrefix(".git/objects") || $0.hasPrefix(".git/logs") || $0.hasSuffix(".lock") })
+  }
+
+  /// A refresher released by its window stops its FSEvents stream and its filter work.
+  @Test func shutdownLeavesNothingRunning() async throws {
+    let repo = try await TestRepository()
+    try repo.write("a.txt", "a\n")
+    try await repo.commitAll()
+    let baseline = RepositoryWatcher.activeStreams.load(ordering: .relaxed)
+    do {
+      let repository = try await repo.locate()
+      let git = repo.git
+      let changes = RepositoryWatcher.changes(
+        in: repository, ignoring: { await git.ignored($0, in: repository) },
+        tracksFilesUnder: { await git.tracksFiles(under: $0, in: repository) })
+      #expect(RepositoryWatcher.activeStreams.load(ordering: .relaxed) == baseline + 1)
+      let refresher = LiveDocumentRefresher(changes: changes) { previous in
+        try await git.update(from: previous, in: repository, cache: ContentCache())
+      }
+      let document = try await repo.load()
+      try repo.write("a.txt", "b\n")
+      _ = try await refresher.next(after: document)
+    }
+    let deadline = ContinuousClock.now + .seconds(3)
+    while RepositoryWatcher.activeStreams.load(ordering: .relaxed) != baseline, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(RepositoryWatcher.activeStreams.load(ordering: .relaxed) == baseline)
+    #expect(childProcesses().isEmpty, "Left running: \(childProcesses())")
+  }
+
+  /// This process's children, by pid.
+  func childProcesses() -> [pid_t] {
+    var pids = [pid_t](repeating: 0, count: 256)
+    let count = proc_listchildpids(getpid(), &pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
+    return count > 0 ? Array(pids.prefix(Int(count))) : []
+  }
+
+  /// A flood of ignored files must not hold back a real change, and must cost few git calls.
+  @Test func ignoredFloodDoesNotBlockRealChanges() async throws {
+    let repo = try await TestRepository()
+    try repo.write(".gitignore", "node_modules/\n")
+    try repo.write("a.txt", "a\n")
+    try await repo.commitAll()
+    let repository = try await repo.locate()
+    let git = repo.git
+    let calls = Mutex(0)
+    let collector = Collector(
+      RepositoryWatcher.changes(
+        in: repository,
+        ignoring: { paths in
+          calls.withLock { $0 += 1 }
+          return await git.ignored(paths, in: repository)
+        },
+        tracksFilesUnder: { await git.tracksFiles(under: $0, in: repository) }))
+    try await Task.sleep(for: .milliseconds(300))
+
+    for index in 0..<20_000 { try repo.write("node_modules/p\(index % 50)/f\(index).js", "x") }
+    try repo.write("a.txt", "changed\n")
+
+    #expect(await collector.wait(within: .seconds(10)) { $0.contains("a.txt") } != nil)
+    let all = collector.received.changes.withLock { $0.flatMap(\.paths) }
+    #expect(!all.contains { $0.hasPrefix("node_modules/") })
+    #expect(calls.withLock { $0 } < 30)
+  }
+
+  /// A tracked file inside an ignored directory is still reported, because that directory is never cached.
+  @Test func trackedFilesInIgnoredDirectoriesStillCount() async throws {
+    let repo = try await TestRepository()
+    try repo.write(".gitignore", "vendor/\n")
+    try repo.write("vendor/kept.js", "a\n")
+    try await repo.run("add", "-f", "vendor/kept.js")
+    try await repo.commitAll()
+    let collector = try await watch(repo)
+
+    try repo.write("vendor/noise.js", "x")
+    try await Task.sleep(for: .milliseconds(500))
+    try repo.write("vendor/kept.js", "b\n")
+
+    #expect(await collector.wait(within: .seconds(5)) { $0.contains("vendor/kept.js") } != nil)
+  }
+
+  @Test func rescansAndMovedRootsAreReported() async throws {
+    let repository = Repository(
+      topLevel: "/r", gitDirectory: "/r/.git", commonDirectory: "/r/.git", head: .detached(commit: "0"),
+      disablesFSMonitor: true)
+    let (stream, continuation) = AsyncStream.makeStream(of: RepositoryChange.self)
+    let filter = RepositoryWatcher.ChangeFilter(
+      repository: repository, continuation: continuation, ignoring: { _ in [] }, tracksFilesUnder: { _ in false })
+    var iterator = stream.makeAsyncIterator()
+
+    filter.receive(paths: ["/r"], flags: [FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs)])
+    #expect(await iterator.next()?.kind == .rescan)
+    filter.receive(paths: (0...RepositoryWatcher.backlogLimit).map { "/r/f\($0)" }, flags: [])
+    #expect(await iterator.next()?.kind == .rescan)
+    filter.receive(paths: ["/r"], flags: [FSEventStreamEventFlags(kFSEventStreamEventFlagRootChanged)])
+    #expect(await iterator.next()?.kind == .rootChanged)
+    filter.stop()
+  }
+
+  @Test func classifiesLinkedWorktreePaths() {
+    let repository = Repository(
+      topLevel: "/wt", gitDirectory: "/main/.git/worktrees/wt", commonDirectory: "/main/.git",
+      head: .detached(commit: "0"), disablesFSMonitor: true)
+    // The same answer every time: no dependence on Set order.
+    for _ in 0..<20 {
+      let (workingTree, git) = RepositoryWatcher.classify(
+        [
+          "/wt/a.txt", "/main/.git/worktrees/wt/index", "/main/.git/worktrees/wt/HEAD", "/main/.git/index",
+          "/main/.git/HEAD", "/main/.git/refs/heads/x", "/main/.git/packed-refs", "/main/.git/worktrees/other/index",
+          "/main/a.txt",
+        ], repository: repository)
+      #expect(workingTree == ["a.txt"])
+      #expect(git == [".git/index", ".git/HEAD", ".git/refs/heads/x", ".git/packed-refs"])
+    }
   }
 
   @Test func classifiesGitPaths() async throws {

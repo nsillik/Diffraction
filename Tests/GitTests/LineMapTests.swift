@@ -55,4 +55,43 @@ import Testing
     #expect(map.destination(of: 4) == .exact(7))
     #expect(map.destination(of: 6) == .exact(9))
   }
+
+  @Test(.timeLimit(.minutes(1))) func mapsAHundredThousandLinesQuickly() {
+    let before = (0..<100_000).map { "line \($0) of a long generated file" }
+    var after = before
+    for index in stride(from: 99_000, through: 0, by: -2_000) { after.insert("inserted \(index)", at: index) }
+    let start = ContinuousClock.now
+    let map = LineMap(from: content(before), to: content(after))
+    #expect(start.duration(to: .now) < .seconds(20))
+    #expect(map.destination(of: 100_000) == .exact(100_050))
+  }
+
+  @Test(.timeLimit(.minutes(1))) func identicalLinesStayFast() {
+    let before = Array(repeating: "}", count: 100_000)
+    var after = before
+    after.insert(contentsOf: ["{", "x", "{"], at: 50_000)
+    let start = ContinuousClock.now
+    let map = LineMap(from: content(before), to: content(after))
+    #expect(start.duration(to: .now) < .seconds(20))
+    #expect(map.destination(of: 1) == .exact(1))
+    #expect(map.destination(of: 100_000) == .exact(100_003))
+  }
+
+  /// A gap past the edit-distance cap gives up rather than growing the trace: about D² integers, 8 MB at
+  /// the cap of 1,000.
+  @Test(.timeLimit(.minutes(1))) func gapsPastTheCapAreReplaced() {
+    let before = Array(repeating: "a", count: 5_000)
+    let after = Array(repeating: "b", count: 5_000)
+    let start = ContinuousClock.now
+    let map = LineMap(from: content(before), to: content(after))
+    #expect(start.duration(to: .now) < .seconds(20))
+    #expect(map.destination(of: 1).line == nil)
+    #expect(LineDiff.maximumEditDistance == 1_000)
+  }
+
+  @Test func crlfIsNotExact() {
+    let map = LineMap(from: content(["a", "b"]), to: content(["a\r", "b"]))
+    #expect(map.destination(of: 1) == .whitespace(1))
+    #expect(map.destination(of: 2) == .exact(2))
+  }
 }

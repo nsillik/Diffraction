@@ -14,6 +14,7 @@ public actor LiveDocumentRefresher: DocumentRefresher {
   /// When the first change not yet covered by a job arrived. Non-nil means a job is due.
   private var firstPending: ContinuousClock.Instant?
   private var streamEnded = false
+  private var repositoryMoved = false
   private var waiter: Waiter?
   private var nextWaiterID = 0
   private let consumer = ConsumerTask()
@@ -42,11 +43,13 @@ public actor LiveDocumentRefresher: DocumentRefresher {
     // A second caller replaces the first, whose wait ends. SwiftUI's `.task` can restart before the
     // cancelled call has finished unwinding.
     cancelWaiter(nil)
+    if repositoryMoved { throw RefreshError.repositoryMoved }
     if firstPending == nil {
-      if streamEnded { throw CancellationError() }
+      if streamEnded { throw RefreshError.watcherStopped }
       try await waitForChange()
     }
-    guard let first = firstPending else { throw CancellationError() }
+    if repositoryMoved { throw RefreshError.repositoryMoved }
+    guard let first = firstPending else { throw RefreshError.watcherStopped }
     // Timed from the first change, so a stream of writes cannot postpone the job forever. Cancelling
     // here leaves the change pending.
     try await Task.sleep(until: first + delay, clock: .continuous)
@@ -65,6 +68,7 @@ public actor LiveDocumentRefresher: DocumentRefresher {
   }
 
   private func record(_ change: RepositoryChange) {
+    if change.kind == .rootChanged { repositoryMoved = true }
     if firstPending == nil { firstPending = change.time }
     waiter?.continuation.resume()
     waiter = nil
@@ -72,7 +76,7 @@ public actor LiveDocumentRefresher: DocumentRefresher {
 
   private func endOfChanges() {
     streamEnded = true
-    waiter?.continuation.resume(throwing: CancellationError())
+    waiter?.continuation.resume(throwing: RefreshError.watcherStopped)
     waiter = nil
   }
 
@@ -119,33 +123,84 @@ public actor LiveDocumentRefresher: DocumentRefresher {
   }
 }
 
-extension Git {
-  /// Loads the next document of a comparison and maps the rows of `previous` onto it.
-  public func update(
-    from previous: DiffDocument,
-    in repository: Repository,
-    cache: ContentCache
-  ) async throws -> DocumentUpdate {
-    let next = try await loadDocument(
-      previous.comparison.comparison, in: repository, following: previous, cache: cache)
-    return try await RowMatcher.match(previous: previous, current: next) { document, file, side in
-      // A side that cannot be read is not mapped, so its rows count as changed or gone.
-      try? await self.content(
-        ContentRequest(comparison: document.comparison, file: document.files[file], side: side), in: repository,
-        cache: cache)
+/// Why a refresher stopped refreshing, as opposed to the caller cancelling it.
+public enum RefreshError: Error, Equatable, Sendable, LocalizedError {
+  /// The watcher stopped reporting changes.
+  case watcherStopped
+  /// The repository's folder was moved or deleted.
+  case repositoryMoved
+
+  public var errorDescription: String? {
+    switch self {
+    case .watcherStopped: "Diffraction stopped watching this repository for changes."
+    case .repositoryMoved: "The repository was moved or deleted."
     }
   }
 }
 
+/// The previous versions of a window's untracked files, kept by its refresher.
+///
+/// An untracked file's previous version cannot be read again once the file changes, so it is kept here
+/// rather than only in the shared cache, which another window's large diff can evict. It holds the
+/// untracked text files of the latest document only, which the untracked byte budget bounds.
+public final class UntrackedVersions: Sendable {
+  private let contents = Mutex<[ObjectID: FileContent]>([:])
+
+  public init() {}
+
+  subscript(id: ObjectID) -> FileContent? { contents.withLock { $0[id] } }
+
+  /// Keeps exactly the untracked text files of `document` that the cache or `extra` still holds.
+  func keep(_ document: DiffDocument, from cache: ContentCache) {
+    let kept = contents.withLock { $0 }
+    var next: [ObjectID: FileContent] = [:]
+    for file in document.files where file.isUntracked && file.isText {
+      guard let blob = file.new?.blob, let content = kept[blob] ?? cache[blob] else { continue }
+      next[blob] = content
+    }
+    contents.withLock { $0 = next }
+  }
+
+  var count: Int { contents.withLock { $0.count } }
+}
+
+extension Git {
+  /// Loads the next document of a comparison and maps the rows of `previous` onto it.
+  ///
+  /// The load follows `previous`, so it resolves the comparison again, `HEAD` included.
+  public func update(
+    from previous: DiffDocument,
+    in repository: Repository,
+    cache: ContentCache,
+    untracked: UntrackedVersions = UntrackedVersions()
+  ) async throws -> DocumentUpdate {
+    untracked.keep(previous, from: cache)
+    let next = try await loadDocument(
+      previous.comparison.comparison, in: repository, following: previous, cache: cache)
+    let update = try await RowMatcher.match(previous: previous, current: next) { document, file, side in
+      let entry = document.files[file]
+      if side == .new, entry.isUntracked, let blob = entry.new?.blob, let kept = untracked[blob] { return kept }
+      // A side that cannot be read is not mapped, so its rows count as changed or gone.
+      return try? await self.content(
+        ContentRequest(comparison: document.comparison, file: entry, side: side), in: repository, cache: cache)
+    }
+    untracked.keep(update.document, from: cache)
+    return update
+  }
+}
+
 extension RefreshClient {
-  /// Watches the repository and refreshes through git, sharing ``DiffClient``'s content cache.
+  /// Watches the repository and refreshes through git, sharing ``DiffClient``'s content cache. Each
+  /// refresher keeps its own copy of its window's untracked files.
   public static var live: RefreshClient {
     RefreshClient { repository, _ in
       @Dependency(\.repositoryWatcher) var watcher
       @Dependency(\.tools) var tools
       let cache = DiffClient.sharedCache
+      let untracked = UntrackedVersions()
       return LiveDocumentRefresher(changes: watcher.changes(repository)) { previous in
-        try await Git(tools: tools.environment()).update(from: previous, in: repository, cache: cache)
+        try await Git(tools: tools.environment()).update(
+          from: previous, in: repository, cache: cache, untracked: untracked)
       }
     }
   }

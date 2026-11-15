@@ -7,7 +7,7 @@ import Testing
 func mappingProblems(
   previous: DiffDocument,
   update: DocumentUpdate,
-  text: (DiffDocument, Int, DiffSide, Int) async throws -> String?
+  text: (DiffDocument, Int, DiffSide, Int) async throws -> [UInt8]?
 ) async throws -> [String] {
   let current = update.document
   let mapping = update.mapping
@@ -36,7 +36,8 @@ func mappingProblems(
       let beforeText = try await text(previous, before.fileIndex, side, beforeLine)
       let afterText = try await text(current, after.fileIndex, side, afterLine)
       if beforeText != afterText {
-        problems.append("Row \(index) is the same but its \(side) text changed: \(beforeText ?? "nil") to \(afterText ?? "nil")")
+        // Bytes, carriage returns included: a CRLF conversion is a change.
+        problems.append("Row \(index) is the same but its \(side) bytes changed")
       }
     }
   }
@@ -74,7 +75,7 @@ extension TestRepository {
     let git = self.git
     let problems = try await mappingProblems(previous: previous, update: update) { document, file, side, line in
       let request = ContentRequest(comparison: document.comparison, file: document.files[file], side: side)
-      return try await git.content(request, in: repository, cache: cache).line(line)
+      return try await git.content(request, in: repository, cache: cache).lineBytes(line, keepingCarriageReturn: true).map { $0 }
     }
     #expect(problems == [], sourceLocation: sourceLocation)
     return update
@@ -214,6 +215,37 @@ extension RowFate {
     #expect(update.document.file("notes.txt")?.new?.lineCount == 4)
   }
 
+  /// Converting lines to CRLF changes their bytes, so their rows are not the same.
+  @Test func crlfConversionChangesRows() async throws {
+    let (repo, previous) = try await repository()
+    try repo.write("a.swift", aLines().joined(separator: "\r\n") + "\r\n")
+
+    let update = try await repo.refresh(previous)
+
+    let a = try #require(previous.files.firstIndex { $0.path == "a.swift" })
+    let lineRows = previous.files[a].rows.filter { previous.rows[$0].newLine != nil && previous.rows[$0].kind == .change }
+    #expect(!lineRows.isEmpty)
+    #expect(lineRows.allSatisfy { !update.mapping.fates[$0].isSame })
+  }
+
+  /// The refresher's own copy of untracked files survives the shared cache evicting them.
+  @Test func untrackedVersionsSurviveCacheEviction() async throws {
+    let (repo, _) = try await repository()
+    try repo.write("notes.txt", "one\ntwo\n")
+    let loadCache = ContentCache()
+    let previous = try await repo.load(cache: loadCache)
+    let kept = UntrackedVersions()
+    kept.keep(previous, from: loadCache)
+    try repo.write("notes.txt", "zero\none\ntwo\n")
+    let repository = try await repo.locate()
+
+    let update = try await repo.git.update(
+      from: previous, in: repository, cache: ContentCache(byteLimit: 1), untracked: kept)
+
+    #expect(update.fates(of: "notes.txt", previous: previous).allSatisfy { $0.isSame })
+    #expect(kept.count == 1)
+  }
+
   @Test func renamingBetweenRefreshesFollowsContent() async throws {
     let (repo, _) = try await repository()
     try repo.write("draft.txt", (1...20).map { "line \($0)" }.joined(separator: "\n") + "\n")
@@ -331,7 +363,7 @@ extension RowFate {
         durations.append((update.document.lineRowCount, start.duration(to: .now)))
         problems += try await mappingProblems(previous: document, update: update) { doc, file, side, line in
           let request = ContentRequest(comparison: doc.comparison, file: doc.files[file], side: side)
-          return try await git.content(request, in: repository, cache: cache).line(line)
+          return try await git.content(request, in: repository, cache: cache).lineBytes(line, keepingCarriageReturn: true).map { $0 }
         }.map { "\(fields[0]) \(state.prefix(8)): \($0)" }
         refreshes += 1
         rows += document.rows.count
