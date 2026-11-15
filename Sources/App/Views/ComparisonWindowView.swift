@@ -74,11 +74,6 @@ struct SidebarView: View {
         }
       }
     }
-    .overlay {
-      if content == .loaded && model.files.isEmpty {
-        ContentUnavailableView("No Changes", systemImage: "checkmark.circle", description: Text("The working tree matches HEAD."))
-      }
-    }
     .safeAreaInset(edge: .bottom) {
       if content == .loaded && !model.files.isEmpty {
         Text(model.summary)
@@ -87,6 +82,8 @@ struct SidebarView: View {
           .frame(maxWidth: .infinity, alignment: .leading)
           .padding(.horizontal, 12)
           .padding(.vertical, 6)
+          // Rows scroll under the footer, so it needs its own background.
+          .background(.bar)
       }
     }
   }
@@ -167,7 +164,7 @@ struct DiffDetailView: View {
           .ignoresSafeArea(edges: .top)
       } else {
         ContentUnavailableView(
-          "No Changes", systemImage: "checkmark.circle", description: Text("Both sides of this comparison match."))
+          "No Changes", systemImage: "checkmark.circle", description: Text(model.noChangesDescription))
       }
     case .unsupported:
       ContentUnavailableView(

@@ -127,6 +127,32 @@ import Testing
     }
   }
 
+  @Test func gitAndTheDocumentLoadOffTheMainThread() async {
+    let threads = LockIsolated<[String: Bool]>([:])
+    let repository = repository
+    await withDependencies {
+      $0.git = GitClient(
+        locateRepository: { _ in
+          threads.withValue { $0["locate"] = Thread.isMainThread }
+          return repository
+        },
+        changedFiles: { _, _ in [] })
+      $0.diff = DiffClient(
+        document: { _, _, following in
+          threads.withValue { $0["document"] = Thread.isMainThread }
+          return SampleDiff.document(following: following)
+        },
+        content: { _, _ in throw CancellationError() })
+    } operation: {
+      let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
+
+      await model.task()
+
+      #expect(model.content == .loaded)
+      #expect(threads.value == ["locate": false, "document": false])
+    }
+  }
+
   @Test func theSidebarAndTheDiffFollowEachOther() async {
     await withDependencies {
       $0.git = gitClient()

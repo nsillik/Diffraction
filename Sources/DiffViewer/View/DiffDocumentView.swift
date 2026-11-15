@@ -34,8 +34,12 @@ final class DiffDocumentView: NSView {
 
   /// Rows beyond the viewport kept tiled, so a small scroll shows rows that are already drawn.
   private let overscan: CGFloat = 240
-  /// Counters for measurements: row views drawn since the last reset.
+  /// Counters for measurements and tests: row view updates, tiling passes, and replacements shown.
   private(set) var rowUpdates = 0
+  private(set) var tileCount = 0
+  private(set) var replacements = 0
+  /// True while a replacement swaps the layout, so nothing tiles at the old scroll position.
+  private var isReplacing = false
 
   init(model: DiffViewModel) {
     self.model = model
@@ -74,6 +78,18 @@ final class DiffDocumentView: NSView {
   // MARK: Document
 
   private func documentDidChange() {
+    rebuildLayout()
+    for view in rowViews.values { recycle(view) }
+    for view in headerViews.values { recycle(view) }
+    rowViews = [:]
+    headerViews = [:]
+    accessibility.documentDidChange()
+    tile()
+    scrollView?.documentDidChange()
+  }
+
+  /// Lays out the model's document. Views stay where they are until the next tile.
+  private func rebuildLayout() {
     let document = model.document
     layout = RowLayout(document: document, metrics: metrics.rows)
     stats = FileStats.compute(document)
@@ -83,15 +99,41 @@ final class DiffDocumentView: NSView {
     widestLine = 0
     for fileIndex in document.files.indices { measureWidestLine(fileIndex) }
     horizontalOffset = min(horizontalOffset, maximumHorizontalOffset)
-    for view in rowViews.values { recycle(view) }
-    for view in headerViews.values { recycle(view) }
-    rowViews = [:]
-    headerViews = [:]
-    accessibility.documentDidChange()
     updateColumns()
     resizeToFit()
-    tile()
-    scrollView?.documentDidChange()
+  }
+
+  /// Shows a replacement document without moving the reader.
+  ///
+  /// The anchor is the cursor's row if it was on screen, and otherwise the top visible row. `newRow` finds
+  /// the anchor's row in the new document, which then sits at the same height on screen. The view tiles
+  /// once, after the scroll position is restored, so no row is drawn at the old position first.
+  private func replaceKeepingPlace(previousCursor: DiffCursor?, newRow: (Int) -> Int?) {
+    guard let scrollView else {
+      documentDidChange()
+      return
+    }
+    let reading = scrollView.readingViewport
+    let visibleTop = scrollView.visibleTop
+    var anchor: (old: Int, new: Int)?
+    if let previousCursor, let cursor = model.cursor,
+      layout.rows(within: reading.minY, reading.maxY).contains(previousCursor.row)
+    {
+      anchor = (previousCursor.row, cursor.row)
+    } else if let top = layout.row(at: reading.minY), let new = newRow(top) {
+      anchor = (top, new)
+    }
+    let offset = anchor.map { layout.top(of: $0.old) - visibleTop }
+    isReplacing = true
+    rebuildLayout()
+    accessibility.documentDidChange()
+    if let anchor, let offset, anchor.new < layout.rowCount {
+      scrollView.scroll(toVisibleTop: layout.top(of: anchor.new) - offset, forCommand: true)
+    }
+    isReplacing = false
+    replacements += 1
+    tile(forceUpdate: true)
+    scrollView.documentDidChange()
   }
 
   private func updateColumns() {
@@ -134,6 +176,8 @@ final class DiffDocumentView: NSView {
   /// A row that stays in view keeps its view and only moves. A new row's view is drawn. With
   /// `forceUpdate`, every row is brought up to date, such as after the cursor moves.
   func tile(forceUpdate: Bool = false) {
+    guard !isReplacing else { return }
+    tileCount += 1
     guard !layout.isEmpty, bounds.width > 0 else {
       for view in rowViews.values { recycle(view) }
       rowViews = [:]
@@ -389,8 +433,9 @@ final class DiffDocumentView: NSView {
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
-    NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
-    NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+    // Every observer is removed first, so moving between windows never adds one twice.
+    NotificationCenter.default.removeObserver(self)
+    NSWorkspace.shared.notificationCenter.removeObserver(self)
     guard let window else { return }
     for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
       NotificationCenter.default.addObserver(self, selector: #selector(focusChanged), name: name, object: window)
@@ -479,8 +524,8 @@ final class DiffDocumentView: NSView {
 // MARK: - Model changes
 
 extension DiffDocumentView: DiffModelView {
-  func modelDidReplaceDocument() {
-    documentDidChange()
+  func modelDidReplaceDocument(previousCursor: DiffCursor?, row: (Int) -> Int?) {
+    replaceKeepingPlace(previousCursor: previousCursor, newRow: row)
   }
 
   func modelDidLoadText(fileIndex: Int) {

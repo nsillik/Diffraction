@@ -264,6 +264,11 @@ final class RowView: NSView {
     }
   }
 
+  /// The text key last drawn on a side, for tests.
+  func drawnTextKey(_ side: DiffSide) -> DiffRenderer.TextKey? {
+    sides[side.index].clip.isHidden ? nil : sides[side.index].textKey
+  }
+
   /// Forgets what was drawn, so the next update draws everything. Used when a view is reused.
   func reset() {
     for side in sides {

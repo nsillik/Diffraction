@@ -82,22 +82,75 @@ public final class DiffViewModel {
     highlightTask?.cancel()
   }
 
-  /// Shows a new document of the same comparison, such as after a reload. Loaded text and colours are
-  /// kept, because they are keyed by blob id. The cursor stays if its row is still a stop.
+  /// Shows a new document of the same comparison, such as after a reload.
+  ///
+  /// The cursor and the selection stay on the same file and line, and the view keeps the reader's row at
+  /// the same height on screen. Loaded text and colours are kept for the blobs the new document still uses,
+  /// and released for the rest.
   public func replaceDocument(_ document: DiffDocument) {
+    let previous = self.document
+    let previousCursor = cursor
+    let locator = LineLocator(previous: previous, current: document)
+    let newCursor = cursor.flatMap { carry($0, locator: locator) }
+    let newSelection = selection.flatMap { carry($0, locator: locator) }
+    let newFile = currentFileIndex.flatMap { locator.file(previous: $0) }
+    swapDocument(document)
+    cursor = newCursor
+    selection = newSelection
+    if newSelection?.granularity != .line { isExtendingLines = false }
+    currentFileIndex = newFile ?? (document.files.isEmpty ? nil : min(currentFileIndex ?? 0, document.files.count - 1))
+    view?.modelDidReplaceDocument(previousCursor: previousCursor) { locator.row(previous: $0, side: previousCursor?.side ?? .new) }
+  }
+
+  /// Where a cursor goes in a replacement document: the row showing the same line of the same file, moved
+  /// to a stop on its side. Nil when its file left the diff.
+  private func carry(_ cursor: DiffCursor, locator: LineLocator) -> DiffCursor? {
+    guard let row = locator.row(previous: cursor.row, side: cursor.side) else { return nil }
+    let rows = locator.current.rows
+    if let stop = DiffNavigation.stop(atOrAfter: row, side: cursor.side, in: rows), rows[stop].fileIndex == rows[row].fileIndex {
+      return DiffCursor(row: stop, side: cursor.side)
+    }
+    return DiffNavigation.stop(atOrBefore: row, side: cursor.side, in: rows).map { DiffCursor(row: $0, side: cursor.side) }
+  }
+
+  /// Where a selection goes in a replacement document: each end to the same file and line. Nil when
+  /// either end's file left the diff.
+  private func carry(_ selection: DiffSelection, locator: LineLocator) -> DiffSelection? {
+    guard let anchor = locator.row(previous: selection.anchor.row, side: selection.side),
+      let head = locator.row(previous: selection.head.row, side: selection.side)
+    else { return nil }
+    var carried = selection
+    carried.anchor.row = anchor
+    carried.head.row = head
+    return carried.isEmpty ? nil : carried
+  }
+
+  /// Makes `document` current: stops loads for the old one, releases text and colours no file uses any
+  /// more, and rebuilds the per-file state from what is kept.
+  private func swapDocument(_ document: DiffDocument) {
     self.document = document
     for task in loading.values { task.cancel() }
     loading = [:]
     highlightQueue = []
+    pruneCaches()
     prepare()
-    if let cursor, !(cursor.row < document.rows.count && DiffNavigation.isStop(document.rows[cursor.row], side: cursor.side)) {
-      self.cursor = nil
-    }
-    selection = nil
-    isExtendingLines = false
-    currentFileIndex = document.files.isEmpty ? nil : min(currentFileIndex ?? 0, document.files.count - 1)
-    view?.modelDidReplaceDocument()
   }
+
+  /// Keeps only the text and colours of blobs the current document shows, so a long session of reloads
+  /// and refreshes does not hold every version of every edited file.
+  private func pruneCaches() {
+    var used = Set<ObjectID>()
+    for file in document.files {
+      for side in DiffSide.allCases { if let blob = needsText(file, side) { used.insert(blob) } }
+    }
+    contents = contents.filter { used.contains($0.key) }
+    highlights = highlights.filter { used.contains($0.key.content) }
+    failedContent.formIntersection(used)
+    attemptedHighlights = attemptedHighlights.filter { used.contains($0.content) }
+  }
+
+  /// The number of blobs whose text and colours are held, for tests.
+  var cachedBlobCount: (contents: Int, highlights: Int) { (contents.count, highlights.count) }
 
   private func prepare() {
     changeStarts = DiffNavigation.changeStarts(in: document.rows)
@@ -528,9 +581,51 @@ public final class DiffViewModel {
 /// What the model tells its view.
 @MainActor
 protocol DiffModelView: AnyObject {
-  func modelDidReplaceDocument()
+  /// The document was replaced, such as by a reload. `row` gives the new row that shows what a previous
+  /// row showed, so the view can keep the reader's place.
+  func modelDidReplaceDocument(previousCursor: DiffCursor?, row: (Int) -> Int?)
   /// Text or colours arrived for one side or both sides of a file.
   func modelDidLoadText(fileIndex: Int)
   func modelDidMoveCursor(from: DiffCursor?, to: DiffCursor?, selection: DiffSelection?, to: DiffSelection?)
   func modelRequestsReveal(_ reveal: DiffViewModel.Reveal)
+}
+
+/// Finds, in a replacement document, the row that shows what a row of the previous one showed: the same
+/// file by path, then the same line on a side. Used where no row mapping exists, such as a reload.
+nonisolated struct LineLocator {
+  let previous: DiffDocument
+  let current: DiffDocument
+  private let filesByPath: [String: Int]
+
+  init(previous: DiffDocument, current: DiffDocument) {
+    self.previous = previous
+    self.current = current
+    filesByPath = Dictionary(current.files.enumerated().map { ($0.element.path, $0.offset) }, uniquingKeysWith: { first, _ in first })
+  }
+
+  /// The current file with the same path as a previous one.
+  func file(previous index: Int) -> Int? {
+    previous.files.indices.contains(index) ? filesByPath[previous.files[index].path] : nil
+  }
+
+  /// The current row showing the same line as a previous row, or the same kind of row in the same file.
+  /// It falls back to the file's header, and is nil when the file left the diff.
+  ///
+  /// The old side is tried first, whatever `side` is. Its numbers only move when the base moves, while
+  /// lines added above shift every new-side number below them. A row with only a new-side line is found by
+  /// that number, which is a guess until a row mapping is available.
+  func row(previous index: Int, side: DiffSide) -> Int? {
+    guard previous.rows.indices.contains(index) else { return nil }
+    let row = previous.rows[index]
+    guard let file = file(previous: row.fileIndex) else { return nil }
+    let range = current.files[file].rows
+    if row.kind == .fileHeader { return range.lowerBound }
+    for candidate in [DiffSide.old, .new] {
+      if let line = row.line(on: candidate), let found = current.rowIndex(fileIndex: file, side: candidate, line: line) {
+        return found
+      }
+    }
+    if row.kind == .notice, range.count > 1 { return range.lowerBound + 1 }
+    return range.lowerBound
+  }
 }

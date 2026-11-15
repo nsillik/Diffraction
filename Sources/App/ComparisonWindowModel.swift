@@ -46,6 +46,15 @@ final class ComparisonWindowModel {
     }
   }
 
+  /// What an empty diff means for this comparison.
+  var noChangesDescription: String {
+    switch comparison {
+    case .workingTree: "The working tree matches HEAD."
+    case .staged: "Nothing is staged."
+    case .revision, .pullRequest: "Both sides of this comparison match."
+    }
+  }
+
   func matches(path: String, comparison: Comparison) -> Bool {
     guard comparison == self.comparison else { return false }
     return path == repositoryPath || path == repository?.topLevel
@@ -78,10 +87,10 @@ final class ComparisonWindowModel {
   private func load() async {
     if repository == nil { content = .loading }
     do {
-      let repository = try await git.locateRepository(repositoryPath)
+      let repository = try await Self.locateRepository(git, repositoryPath)
       self.repository = repository
       // A later document follows the one on screen, so generations and row ids never repeat in a window.
-      let document = try await diffClient.document(repository, comparison, diff?.document)
+      let document = try await Self.loadDocument(diffClient, repository, comparison, following: diff?.document)
       if let diff, diff.repository == repository, diff.document.comparison.comparison == document.comparison.comparison {
         diff.replaceDocument(document)
       } else {
@@ -95,6 +104,21 @@ final class ComparisonWindowModel {
     } catch {
       content = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
     }
+  }
+
+  // With approachable concurrency, a client's nonisolated async closure runs on its caller's actor. These
+  // keep git, parsing, and building off the main actor, whatever the client does.
+
+  @concurrent
+  nonisolated private static func locateRepository(_ git: GitClient, _ path: String) async throws -> Repository {
+    try await git.locateRepository(path)
+  }
+
+  @concurrent
+  nonisolated private static func loadDocument(
+    _ client: DiffClient, _ repository: Repository, _ comparison: Comparison, following: DiffDocument?
+  ) async throws -> DiffDocument {
+    try await client.document(repository, comparison, following)
   }
 }
 

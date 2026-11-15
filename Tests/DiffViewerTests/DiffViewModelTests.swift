@@ -20,7 +20,7 @@ import Testing
     var cursorMoves = 0
     var replaced = 0
 
-    func modelDidReplaceDocument() { replaced += 1 }
+    func modelDidReplaceDocument(previousCursor: DiffCursor?, row: (Int) -> Int?) { replaced += 1 }
     func modelDidLoadText(fileIndex: Int) { loadedFiles.append(fileIndex) }
     func modelDidMoveCursor(from: DiffCursor?, to: DiffCursor?, selection: DiffSelection?, to newSelection: DiffSelection?) {
       cursorMoves += 1
@@ -241,6 +241,87 @@ import Testing
     let text = await model.selectedText()
 
     #expect(text == "new 8\nlet b = 1\nlet c = 2\nlet d = 3\n")
+  }
+
+  /// The fixture with a new two-line file in front, so every row moves down three.
+  static func fixtureWithFileInFront() -> DiffDocument {
+    let previous = Fixture.document
+    var builder = DiffDocumentBuilder(comparison: Fixture.comparison, generation: 1, firstRowID: previous.nextRowID)
+    builder.appendTextFile(
+      status: .added, old: nil,
+      new: FileSide(path: "0.swift", mode: .regular, blob: ObjectID(String(repeating: "4", count: 40)), lineCount: 2),
+      hunks: [.init(oldStart: 0, oldCount: 0, newStart: 1, newCount: 2, lines: [.added, .added])])
+    let a = previous.files[0]
+    builder.appendTextFile(
+      status: a.status, old: a.old, new: a.new,
+      hunks: [
+        .init(oldStart: 5, oldCount: 5, newStart: 5, newCount: 4, lines: [.context, .removed, .removed, .added, .context, .context])
+      ])
+    return builder.build()
+  }
+
+  @Test func aReloadKeepsTheCursorAndSelectionOnTheirLines() {
+    let (model, view) = makeModel()
+    model.select(.lines(side: .old, from: 2, to: 5))
+
+    model.replaceDocument(Self.fixtureWithFileInFront())
+
+    #expect(model.cursor == DiffCursor(row: 8, side: .old))
+    #expect(model.selection == .lines(side: .old, from: 5, to: 8))
+    #expect(model.currentFileIndex == 1)
+    #expect(view.replaced == 1)
+  }
+
+  @Test func aReloadDropsTheCursorWhenItsFileLeft() {
+    let (model, _) = makeModel()
+    model.click(row: 10, side: .new)
+
+    model.replaceDocument(Self.fixtureWithFileInFront())
+
+    #expect(model.cursor == nil)
+  }
+
+  @Test func aReloadReleasesTextNoFileUses() async {
+    let (model, _) = makeModel()
+    model.viewportChanged(visibleRows: 0..<14, topFile: 0, byUser: true)
+    await model.settle()
+    #expect(model.cachedBlobCount == (3, 3))
+
+    // b.swift is gone from the new document.
+    model.replaceDocument(Self.fixtureWithFileInFront())
+
+    #expect(model.cachedBlobCount == (2, 2))
+    #expect(model.text(file: 1, side: .old).content == Fixture.oldA)
+  }
+
+  @Test func textAndColoursLoadOffTheMainThread() async {
+    let threads = LockIsolated<Set<String>>([])
+    let model = withDependencies {
+      $0.diff = DiffClient(
+        document: { _, _, _ in Fixture.document },
+        content: { _, request in
+          threads.withValue { _ = $0.insert("content main=\(Thread.isMainThread)") }
+          return Fixture.content(for: request.file.side(request.side)!.blob!)!
+        })
+      $0.highlighter = HighlightClient(
+        language: { _, _ in LanguageID("swift") },
+        highlight: { batch in
+          threads.withValue { _ = $0.insert("highlight main=\(Thread.isMainThread)") }
+          return AsyncStream { continuation in
+            for request in batch {
+              continuation.yield(HighlightResult(key: request.key, text: .plain(lineCount: request.content.lineCount), outcome: .highlighted))
+            }
+            continuation.finish()
+          }
+        })
+    } operation: {
+      DiffViewModel(document: Fixture.document, repository: repository)
+    }
+
+    model.viewportChanged(visibleRows: 0..<14, topFile: 0, byUser: true)
+    await model.settle()
+
+    #expect(threads.value == ["content main=false", "highlight main=false"])
   }
 
   @Test func replacingTheDocumentKeepsLoadedText() async {
