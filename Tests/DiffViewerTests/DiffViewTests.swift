@@ -76,8 +76,8 @@ import Testing
       #expect(rowView.drawnTextKey(.old) == expected.old?.text)
       #expect(rowView.drawnTextKey(.new) == expected.new?.text)
       // Drawn uncoloured first, the row has redrawn with its colours.
-      if case let .line(key) = rowView.drawnTextKey(.new)?.content {
-        #expect(key.highlighted)
+      if case let .line(drawn) = rowView.drawnTextKey(.new)?.content {
+        #expect(drawn.key.highlighted)
       } else {
         Issue.record("Row \(rowView.rowIndex) has no text")
       }

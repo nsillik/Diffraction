@@ -4,6 +4,7 @@ import Git
 import Highlighting
 import Observation
 import OSLog
+import Synchronization
 
 private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: "diff-view")
 
@@ -388,6 +389,161 @@ public final class DiffViewModel {
     }
   }
 
+  // MARK: Live refresh
+
+  /// Applies a live refresh, keeping the reader's place (see docs/ux.md, "Live updates").
+  ///
+  /// The update is refused, and false returned, unless its mapping starts from the document on screen.
+  /// The cursor and the selection follow their lines through the mapping. When the cursor's line is gone,
+  /// the next surviving row takes its place. A selection whose lines are all gone is cleared. The view
+  /// keeps the anchor row at the same height on screen and redraws only rows that changed.
+  /// A reload without a mapping uses ``replaceDocument(_:)`` instead.
+  @discardableResult
+  public func apply(_ update: DocumentUpdate) -> Bool {
+    let mapping = update.mapping
+    guard mapping.fromGeneration == document.generation, mapping.toGeneration == update.document.generation,
+      mapping.fates.count == document.rows.count
+    else { return false }
+    let previous = document
+    let previousCursor = cursor
+    let current = update.document
+    let newCursor = cursor.flatMap { carry($0, mapping: mapping, from: previous, to: current) }
+    let newSelection = selection.flatMap { carry($0, mapping: mapping, from: previous, to: current) }
+    let newFile = currentFileIndex.flatMap { index -> Int? in
+      guard previous.files.indices.contains(index) else { return nil }
+      return (mapping.newLinks.indices.contains(index) ? mapping.newLinks[index]?.file : nil)
+        ?? (mapping.oldLinks.indices.contains(index) ? mapping.oldLinks[index]?.file : nil)
+    }
+
+    swapDocument(current)
+    cursor = newCursor
+    selection = newSelection
+    if newSelection?.granularity != .line { isExtendingLines = false }
+    if let newFile { currentFileIndex = newFile } else if let currentFileIndex, currentFileIndex >= current.files.count {
+      self.currentFileIndex = current.files.isEmpty ? nil : current.files.count - 1
+    }
+    // The view keeps the reader's place through the mapping: a row that survives keeps its place, and a
+    // row that is gone hands it to the next surviving row.
+    let fates = mapping.fates
+    view?.modelDidReplaceDocument(previousCursor: previousCursor) { row in
+      guard fates.indices.contains(row) else { return nil }
+      switch fates[row] {
+      case let .same(new), let .changed(new): return new
+      case let .gone(before, after): return after ?? before
+      }
+    }
+    return true
+  }
+
+  /// Where a cursor goes in the next document: the row showing the same line on its side, or the nearest
+  /// surviving row, moved to a stop on its side.
+  private func carry(_ cursor: DiffCursor, mapping: RowMapping, from previous: DiffDocument, to current: DiffDocument)
+    -> DiffCursor?
+  {
+    guard !current.rows.isEmpty else { return nil }
+    let row = mapping.row(forPreviousRow: cursor.row, side: cursor.side, in: previous, current: current) ?? 0
+    let rows = current.rows
+    if let stop = DiffNavigation.stop(atOrAfter: row, side: cursor.side, in: rows) {
+      return DiffCursor(row: stop, side: cursor.side)
+    }
+    if let stop = DiffNavigation.stop(atOrBefore: row, side: cursor.side, in: rows) {
+      return DiffCursor(row: stop, side: cursor.side)
+    }
+    return DiffNavigation.firstStop(ofFile: rows[min(row, rows.count - 1)].fileIndex, preferring: cursor.side, in: current)
+  }
+
+  /// Where a selection goes in the next document. Each end follows its line. If none of its lines
+  /// survives, the selection is cleared.
+  private func carry(
+    _ selection: DiffSelection, mapping: RowMapping, from previous: DiffDocument, to current: DiffDocument
+  ) -> DiffSelection? {
+    let survives = selection.rows.contains { index in
+      index < previous.rows.count && previous.rows[index].cell(on: selection.side) != nil
+        && mapping.fates[index].row != nil
+    }
+    guard survives,
+      let anchor = mapping.row(forPreviousRow: selection.anchor.row, side: selection.side, in: previous, current: current),
+      let head = mapping.row(forPreviousRow: selection.head.row, side: selection.side, in: previous, current: current)
+    else { return nil }
+    var carried = selection
+    carried.anchor.row = anchor
+    carried.head.row = head
+    return carried.isEmpty ? nil : carried
+  }
+
+  /// Loads the text and colours the update's files near the viewport need, so swapping documents does not
+  /// show placeholders or uncoloured text for a moment. It gives up after `limit`, and whatever is still
+  /// missing arrives after the swap as usual.
+  public func prefetch(for update: DocumentUpdate, limit: Duration = .milliseconds(250)) async {
+    let mapping = update.mapping
+    guard mapping.fromGeneration == document.generation, mapping.fates.count == document.rows.count else { return }
+    let current = update.document
+    var files = Set<Int>()
+    for index in visibleRows where index < mapping.fates.count {
+      if let row = mapping.fates[index].row, row < current.rows.count { files.insert(current.rows[row].fileIndex) }
+    }
+    var requests: [(blob: ObjectID, request: ContentRequest)] = []
+    for file in files.sorted() {
+      for side in DiffSide.allCases {
+        guard let blob = needsText(current.files[file], side), contents[blob] == nil, !failedContent.contains(blob)
+        else { continue }
+        requests.append((blob, ContentRequest(comparison: current.comparison, file: current.files[file], side: side)))
+      }
+    }
+    guard !requests.isEmpty else { return }
+    let deadline = ContinuousClock.now + limit
+    let client = diffClient
+    let repository = repository
+    let pending = requests
+    let loaded = await Self.withDeadline(deadline) {
+      await withTaskGroup(of: (ObjectID, FileContent?).self) { group in
+        for (blob, request) in pending {
+          group.addTask { (blob, try? await Self.loadContent(client, repository, request)) }
+        }
+        var results: [(ObjectID, FileContent)] = []
+        for await (blob, content) in group { if let content { results.append((blob, content)) } }
+        return results
+      }
+    }
+    var batch: [HighlightRequest] = []
+    for (blob, content) in loaded ?? [] {
+      contents[blob] = content
+      let path = requests.first { $0.blob == blob }.flatMap { $0.request.file.side($0.request.side)?.path } ?? ""
+      let request = HighlightRequest(content: content, language: highlighter.language(path, content.lineCount > 0 ? content.line(1) : nil))
+      if highlights[request.key] == nil { batch.append(request) }
+    }
+    guard !batch.isEmpty else { return }
+    let highlighter = highlighter
+    let requested = batch
+    let results = await Self.withDeadline(deadline) {
+      var results: [HighlightResult] = []
+      for await result in await Self.startHighlighting(highlighter, requested) { results.append(result) }
+      return results
+    }
+    for result in results ?? [] {
+      highlights[result.key] = result.text
+      attemptedHighlights.insert(result.key)
+    }
+  }
+
+  /// Runs work until a deadline, returning nil if the deadline comes first. The work is not awaited
+  /// past the deadline: it finishes in the background and its result is dropped.
+  private static func withDeadline<Result: Sendable>(
+    _ deadline: ContinuousClock.Instant, _ work: @escaping @Sendable () async -> Result
+  ) async -> Result? {
+    let finished = OnceFlag()
+    return await withCheckedContinuation { (continuation: CheckedContinuation<Result?, Never>) in
+      let resume = { @Sendable (result: Result?) in
+        if finished.claim() { continuation.resume(returning: result) }
+      }
+      Task { resume(await work()) }
+      Task {
+        try? await Task.sleep(until: deadline, clock: .continuous)
+        resume(nil)
+      }
+    }
+  }
+
   // MARK: Cursor and selection
 
   /// Moves the cursor one stop down or up.
@@ -627,5 +783,17 @@ nonisolated struct LineLocator {
     }
     if row.kind == .notice, range.count > 1 { return range.lowerBound + 1 }
     return range.lowerBound
+  }
+}
+
+/// True the first time it is claimed, and false after, from any thread.
+nonisolated final class OnceFlag: Sendable {
+  private let claimed = Mutex(false)
+
+  func claim() -> Bool {
+    claimed.withLock { claimed in
+      defer { claimed = true }
+      return !claimed
+    }
   }
 }

@@ -326,7 +326,17 @@ final class DiffDocumentView: NSView {
     var continues = false
     if let fileContent = text.content, cell.line <= fileContent.lineCount {
       let key = TypesetCache.Key(blob: fileContent.id, line: cell.line, highlighted: text.highlight != nil)
-      content = .line(key)
+      // What the line draws: its bytes and colours. A refresh that changes the file elsewhere gives the
+      // line a new blob but the same fingerprint, so its bitmap is kept.
+      var hasher = Hasher()
+      fileContent.lineBytes(cell.line).withUnsafeBytes { hasher.combine(bytes: $0) }
+      hasher.combine(text.highlight != nil)
+      for run in text.highlight?.runs(line: cell.line) ?? [] {
+        hasher.combine(run.start)
+        hasher.combine(run.length)
+        hasher.combine(run.style)
+      }
+      content = .line(DiffRenderer.Line(key: key, fingerprint: hasher.finalize()))
       if let selected = model.selection, selected.side == side, selected.rows.contains(index) {
         let length = typesetLine(key)?.length ?? 0
         selection = selected.range(onRow: index, lineLength: length)

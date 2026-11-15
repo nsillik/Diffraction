@@ -181,10 +181,21 @@ final class DiffRenderer {
 
   /// What one side's text bitmap shows.
   enum TextContent: Hashable {
-    case line(TypesetCache.Key)
+    /// A line of text. Two lines draw the same when their fingerprints match, whatever blob they come
+    /// from, so a line kept by a refresh does not redraw because its file changed elsewhere.
+    case line(Line)
     /// The text has not arrived. The number varies the placeholder's width from line to line.
     case placeholder(line: Int)
     case failed
+  }
+
+  /// A line's cache key and a fingerprint of what it draws: its text and its colours.
+  struct Line: Hashable {
+    var key: TypesetCache.Key
+    var fingerprint: Int
+
+    static func == (lhs: Line, rhs: Line) -> Bool { lhs.fingerprint == rhs.fingerprint }
+    func hash(into hasher: inout Hasher) { hasher.combine(fingerprint) }
   }
 
   struct TextKey: Hashable {
