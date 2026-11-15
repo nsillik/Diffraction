@@ -1,0 +1,21 @@
+Stop the YAML scanner from writing past the serialisation buffer.
+
+serialize() checked only that the next write would start inside the
+1,024-byte buffer, then wrote four bytes. With deep nesting it wrote
+past the end, which core's assertion turns into a crash
+and which corrupts memory silently when assertions are off. The indent
+stack is now truncated when it does not fit.
+
+Upstream: https://github.com/tree-sitter-grammars/tree-sitter-yaml/issues/48
+
+--- a/src/scanner.c
++++ b/src/scanner.c
+@@ -177,7 +177,7 @@
+     int16_t *typ_itr = scanner->ind_typ_stk.contents + 1;
+     int16_t *typ_end = scanner->ind_typ_stk.contents + scanner->ind_typ_stk.size;
+     int16_t *len_itr = scanner->ind_len_stk.contents + 1;
+-    for (; typ_itr != typ_end && size < TREE_SITTER_SERIALIZATION_BUFFER_SIZE; ++typ_itr, ++len_itr) {
++    for (; typ_itr != typ_end && size + 2 * sizeof(int16_t) <= TREE_SITTER_SERIALIZATION_BUFFER_SIZE; ++typ_itr, ++len_itr) {
+         *(int16_t *)&buffer[size] = *typ_itr;
+         size += sizeof(int16_t);
+         *(int16_t *)&buffer[size] = *len_itr;
