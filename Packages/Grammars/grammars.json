@@ -364,7 +364,8 @@
       "highlights": [
         "tree-sitter-javascript:queries/highlights.scm",
         "tree-sitter-javascript:queries/highlights-jsx.scm",
-        "tree-sitter-typescript:queries/highlights.scm"
+        "tree-sitter-typescript:queries/highlights.scm",
+        "local:typescript/highlights.scm"
       ],
       "injections": ["tree-sitter-javascript:queries/injections.scm"]
     },
@@ -375,7 +376,8 @@
       "path": "typescript",
       "highlights": [
         "tree-sitter-javascript:queries/highlights.scm",
-        "tree-sitter-typescript:queries/highlights.scm"
+        "tree-sitter-typescript:queries/highlights.scm",
+        "local:typescript/highlights.scm"
       ],
       "injections": ["tree-sitter-javascript:queries/injections.scm"]
     },
