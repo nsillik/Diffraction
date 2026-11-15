@@ -38,12 +38,17 @@ final class Highlighter {
   }
 
   /// Parses and highlights a whole file, with its injections.
+  ///
+  /// The content must be valid UTF-8, because runs are converted to UTF-16 offsets by counting lead bytes.
+  /// `FileContent(id:decoding:)`, which the Git module uses, guarantees it. Debug builds check it.
   func highlight(
     _ content: FileContent, support: LanguageSupport, options: HighlightOptions
   ) throws(HighlightStop) -> HighlightedText {
+    assert(String(validating: content.bytes, as: UTF8.self) != nil, "Highlighting needs valid UTF-8")
     let budget = Budget(cpuLimit: options.cpuLimit)
     let segments = try content.bytes.withUnsafeBufferPointer { source throws(HighlightStop) in
-      let tree = try parser.parse(source, grammar: support.grammar, budget: budget)
+      // No ranges are given, so the parser cannot reject them.
+      let tree = try parser.parse(source, grammar: support.grammar, budget: budget)!
       var spans: [Span] = []
       spans.reserveCapacity(source.count / 4)
       try collectHighlights(tree, support.highlights, source: source, range: nil, depth: 0, budget: budget, into: &spans)
@@ -62,7 +67,7 @@ final class Highlighter {
     _ tree: SyntaxTree, _ query: CompiledQuery, source: UnsafeBufferPointer<UInt8>, range: Range<UInt32>?,
     depth: Int, budget: Budget, into spans: inout [Span]
   ) throws(HighlightStop) {
-    cursor.run(query, on: tree.rootNode, range: range, budget: budget)
+    cursor.run(query, on: tree, range: range, budget: budget)
     let styles = query.captureStyles
     while let match = cursor.nextMatch() {
       guard query.passes(match, source: source) else { continue }
@@ -100,7 +105,7 @@ final class Highlighter {
     var separate: [Injection] = []
     var combined: [LanguageID: Injection] = [:]
     var combinedOrder: [LanguageID] = []
-    cursor.run(query, on: tree.rootNode, range: range, budget: budget)
+    cursor.run(query, on: tree, range: range, budget: budget)
     while let match = cursor.nextMatch() {
       guard query.passes(match, source: source) else { continue }
       let properties = query.properties[Int(match.pattern_index)]
@@ -133,7 +138,8 @@ final class Highlighter {
 
     for injection in separate + combinedOrder.compactMap({ combined[$0] }) {
       let ranges = injection.ranges.sorted { $0.start_byte < $1.start_byte }
-      let injected = try parser.parse(source, grammar: injection.support.grammar, ranges: ranges, budget: budget)
+      guard let injected = try parser.parse(source, grammar: injection.support.grammar, ranges: ranges, budget: budget)
+      else { continue }
       let span = ranges.first!.start_byte..<ranges.last!.end_byte
       try collectHighlights(
         injected, injection.support.highlights, source: source, range: span, depth: depth, budget: budget,
@@ -192,21 +198,25 @@ final class QueryCursor {
   private let raw: OpaquePointer = ts_query_cursor_new()
   /// The cursor keeps a pointer to its options until the next run, so they live here.
   private let options = UnsafeMutablePointer<TSQueryCursorOptions>.allocate(capacity: 1)
+  /// The tree being queried. Matches hold nodes that point into it, so the cursor keeps it alive.
+  private var tree: SyntaxTree?
 
   deinit {
     ts_query_cursor_delete(raw)
     options.deallocate()
   }
 
-  /// Starts running a query over a node, optionally limited to a byte range.
-  func run(_ query: CompiledQuery, on node: TSNode, range: Range<UInt32>?, budget: Budget) {
+  /// Starts running a query over a tree, optionally limited to a byte range. The tree stays alive until the
+  /// next run.
+  func run(_ query: CompiledQuery, on tree: SyntaxTree, range: Range<UInt32>?, budget: Budget) {
+    self.tree = tree
     _ = ts_query_cursor_set_byte_range(raw, range?.lowerBound ?? 0, range?.upperBound ?? .max)
     options.initialize(
       to: TSQueryCursorOptions(
         payload: budget.unretained,
         progress_callback: { state in Budget.from(state!.pointee.payload).shouldStop() }
       ))
-    ts_query_cursor_exec_with_options(raw, query.raw, node, options)
+    ts_query_cursor_exec_with_options(raw, query.raw, tree.rootNode, options)
   }
 
   /// The next match, or nil at the end or when the budget stops the query.

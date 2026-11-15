@@ -44,19 +44,38 @@ import Testing
       text: "[" + String(repeating: "123456789,", count: 1_000_000) + "0]"),
   ]
 
+  /// How far past its limit a highlight may run. Tree-sitter checks the limit every 1,000 units of work,
+  /// which is well under a millisecond in an optimised build and a few milliseconds under Thread Sanitizer.
+  static let margin = Duration.milliseconds(100)
+
+  /// Highlights on this thread and returns the result with the thread CPU time it used.
+  func measured(_ request: HighlightRequest, _ options: HighlightOptions) -> (HighlightResult?, Duration) {
+    let start = Budget.threadCPUTime()
+    let result = Highlighter().result(for: request, options: options)
+    return (result, .nanoseconds(Int64(Budget.threadCPUTime() - start)))
+  }
+
   /// Each input took seconds or more without a limit in the spike. With a limit, each stops shortly after it.
   @Test(arguments: hostile)
   func hostileInputStopsAtTheLimit(_ input: Input) {
     var options = HighlightOptions()
     options.cpuLimit = .milliseconds(100)
     let request = HighlightRequest(content: content(input.text), language: input.language)
-    let clock = ContinuousClock()
-    var result: HighlightResult?
-    let elapsed = clock.measure { result = Highlighter().result(for: request, options: options) }
+    let (result, cpu) = measured(request, options)
     #expect(result?.outcome == .timedOut, "\(input.name)")
     #expect(result?.text == .plain(lineCount: request.content.lineCount))
-    // The limit is CPU time; allow for the parts that do not check it, and for Thread Sanitizer.
-    #expect(elapsed < .seconds(5), "\(input.name) took \(elapsed)")
+    #expect(cpu <= options.cpuLimit! + LimitTests.margin, "\(input.name) used \(cpu) of CPU")
+  }
+
+  /// The query cursor walked long chains of invisible ancestors between progress checks on this input, so
+  /// a 1-second limit overshot by up to 550 ms. Packages/Grammars/Patches/core-query-progress-work.patch
+  /// charges those walks to the check (tree-sitter issue 6066).
+  @Test func theDefaultLimitHoldsOnDeeplyNestedJavaScript() {
+    let request = HighlightRequest(content: content(String(repeating: "[", count: 200_000)), language: .javascript)
+    let options = HighlightOptions()
+    let (result, cpu) = measured(request, options)
+    #expect(result?.outcome == .timedOut)
+    #expect(cpu <= options.cpuLimit! + LimitTests.margin, "used \(cpu) of CPU")
   }
 
   static let deep: [Input] = [
@@ -90,18 +109,21 @@ import Testing
     #expect(result?.text.runs(line: 600).isEmpty == false)
   }
 
+  /// Without a limit, this input runs for minutes. Cancelling stops it at the next progress callback.
   @Test func cancellingTheTaskStopsAHighlight() async throws {
     var options = HighlightOptions()
     options.cpuLimit = nil
     let request = HighlightRequest(content: content(String(repeating: "[", count: 400_000)), language: .javascript)
-    let task = Task.detached { Highlighter().result(for: request, options: options) }
+    let task = Task.detached {
+      let start = Budget.threadCPUTime()
+      let result = Highlighter().result(for: request, options: options)
+      return (result, Duration.nanoseconds(Int64(Budget.threadCPUTime() - start)))
+    }
     try await Task.sleep(for: .milliseconds(50))
-    let clock = ContinuousClock()
-    let start = clock.now
     task.cancel()
-    let result = await task.value
+    let (result, cpu) = await task.value
     #expect(result == nil)
-    #expect(clock.now - start < .seconds(2))
+    #expect(cpu < .seconds(5), "used \(cpu) of CPU")
   }
 
   @Test func aHighlighterIsReusableAfterAStop() throws {

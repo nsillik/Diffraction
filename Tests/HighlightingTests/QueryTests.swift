@@ -14,9 +14,10 @@ import Testing
     let bytes = Array(text.utf8)
     return try bytes.withUnsafeBufferPointer { source in
       let budget = Budget(cpuLimit: nil)
-      let tree = try Parser().parse(source, grammar: grammar, budget: budget)
+      let tree = try #require(try Parser().parse(source, grammar: grammar, budget: budget))
+      // The cursor keeps the tree alive while matches are read.
       let cursor = QueryCursor()
-      cursor.run(query, on: tree.rootNode, range: nil, budget: budget)
+      cursor.run(query, on: tree, range: nil, budget: budget)
       let hit = query.captureIndex(named: "hit")
       var found: [String] = []
       while let match = cursor.nextMatch() {
@@ -99,16 +100,35 @@ import Testing
     let grammar = try #require(Grammar(.javascript))
     let bytes = Array("foo(a, b)".utf8)
     let ranges = try bytes.withUnsafeBufferPointer { source in
-      let tree = try Parser().parse(source, grammar: grammar, budget: Budget(cpuLimit: nil))
-      let call = ts_node_named_child(ts_node_named_child(tree.rootNode, 0), 0)
-      let arguments = ts_node_child_by_field_name(call, "arguments", 9)
-      return (
-        Highlighter.ranges(of: arguments, includeChildren: false).map { $0.start_byte..<$0.end_byte },
-        Highlighter.ranges(of: arguments, includeChildren: true).map { $0.start_byte..<$0.end_byte }
-      )
+      let tree = try #require(try Parser().parse(source, grammar: grammar, budget: Budget(cpuLimit: nil)))
+      // Nodes point into the tree, so it must outlive every use of them.
+      return withExtendedLifetime(tree) {
+        let call = ts_node_named_child(ts_node_named_child(tree.rootNode, 0), 0)
+        let arguments = ts_node_child_by_field_name(call, "arguments", 9)
+        return (
+          Highlighter.ranges(of: arguments, includeChildren: false).map { $0.start_byte..<$0.end_byte },
+          Highlighter.ranges(of: arguments, includeChildren: true).map { $0.start_byte..<$0.end_byte }
+        )
+      }
     }
     #expect(ranges.0 == [3..<4, 5..<7, 8..<9])
     #expect(ranges.1 == [3..<9])
+  }
+
+  /// Tree-sitter rejects ranges that overlap or run backwards. Parsing the whole file in the injected
+  /// language instead would colour it wrongly, so the injection is skipped.
+  @Test func rejectedRangesSkipTheInjection() throws {
+    let grammar = try #require(Grammar(.javascript))
+    let bytes = Array("a b c d".utf8)
+    let point = TSPoint(row: 0, column: 0)
+    let overlapping = [
+      TSRange(start_point: point, end_point: point, start_byte: 2, end_byte: 6),
+      TSRange(start_point: point, end_point: point, start_byte: 0, end_byte: 4),
+    ]
+    let tree = try bytes.withUnsafeBufferPointer { source in
+      try Parser().parse(source, grammar: grammar, ranges: overlapping, budget: Budget(cpuLimit: nil))
+    }
+    #expect(tree == nil)
   }
 
   @Test func htmlScriptAndStyleAreInjected() throws {

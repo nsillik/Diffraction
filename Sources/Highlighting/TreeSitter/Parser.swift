@@ -30,21 +30,24 @@ final class Parser {
 
   /// Parses UTF-8 text, or only the given ranges of it for an injected language.
   ///
+  /// - Returns: The tree, or nil if Tree-sitter rejects the ranges, such as ranges that overlap or are out
+  ///   of order. The caller skips that injection rather than parse the whole file in the wrong language.
   /// - Throws: ``HighlightStop`` when the budget runs out or the task is cancelled.
   func parse(
     _ source: UnsafeBufferPointer<UInt8>,
     grammar: Grammar,
     ranges: [TSRange] = [],
     budget: Budget
-  ) throws(HighlightStop) -> SyntaxTree {
+  ) throws(HighlightStop) -> SyntaxTree? {
     // Grammars are checked against the core's ABI by the Grammars package's tests, so this cannot fail
     // for a vendored grammar.
     precondition(ts_parser_set_language(raw, grammar.language), "Tree-sitter rejected the \(grammar.id) grammar")
     let rangesAccepted = ranges.withUnsafeBufferPointer { buffer in
       ts_parser_set_included_ranges(raw, buffer.baseAddress, UInt32(buffer.count))
     }
-    if !rangesAccepted {
+    guard rangesAccepted else {
       _ = ts_parser_set_included_ranges(raw, nil, 0)
+      return nil
     }
 
     var reader = SourceReader(base: source.baseAddress, count: UInt32(source.count))
