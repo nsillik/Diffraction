@@ -37,7 +37,8 @@ public enum DiffViewBenchmark {
     let firstFrame = now() - start
     let view = scrollView.diffView
     results["firstFrame"] = [
-      "constructMs": round(constructed), "syncTotalMs": round(firstFrame), "rowsDrawn": view.rowUpdates,
+      "constructMs": round(constructed), "syncTotalMs": round(firstFrame), "rowUpdates": view.rowUpdates,
+      "bitmapsDrawn": view.renderer.bitmapsDrawn,
     ]
     var memory: [String: Double] = ["beforeMB": round(memoryBefore), "afterFirstFrameMB": round(footprintMB())]
 
@@ -95,6 +96,7 @@ public enum DiffViewBenchmark {
     var position: CGFloat = 0
     var direction: CGFloat = 1
     let updatesBefore = view.rowUpdates
+    let bitmapsBefore = view.renderer.bitmapsDrawn
     _ = await clock.next()
     _ = clock.takeBusy()
     for index in 0..<frames {
@@ -119,7 +121,8 @@ public enum DiffViewBenchmark {
     return [
       "pointsPerFrame": Double(step), "frames": busy.count, "busyMs": stats(busy),
       "framesOverBudget": busy.filter { $0 > 1000.0 / 120 }.count,
-      "rowDrawsPerFrame": round(Double(view.rowUpdates - updatesBefore) / Double(frames)),
+      "rowUpdatesPerFrame": round(Double(view.rowUpdates - updatesBefore) / Double(frames)),
+      "bitmapsPerFrame": round(Double(view.renderer.bitmapsDrawn - bitmapsBefore) / Double(frames)),
     ]
   }
 

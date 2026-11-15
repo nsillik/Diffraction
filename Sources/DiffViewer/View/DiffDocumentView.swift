@@ -420,12 +420,14 @@ final class DiffDocumentView: NSView {
 
   @objc private func focusChanged() { updateVisibleRows() }
 
+  /// Resolves colours for the current appearance, and redraws every row only if they changed.
   private func resolveTheme() {
+    let theme = ResolvedTheme(
+      appearance: effectiveAppearance, increaseContrast: DiffScrollView.increasesContrast,
+      generation: themeGeneration + 1)
+    guard !theme.drawsLike(renderer.theme) else { return }
     themeGeneration += 1
-    renderer.setTheme(
-      ResolvedTheme(
-        appearance: effectiveAppearance, increaseContrast: DiffScrollView.increasesContrast,
-        generation: themeGeneration))
+    renderer.setTheme(theme)
     needsDisplay = true
     updateVisibleRows()
   }

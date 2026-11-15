@@ -53,6 +53,12 @@ struct ResolvedTheme {
     self.colors = colors
   }
 
+  /// Whether two themes draw the same, ignoring their generations.
+  func drawsLike(_ other: ResolvedTheme) -> Bool {
+    palette == other.palette && accent == other.accent && selection == other.selection
+      && inactiveSelection == other.inactiveSelection && inactiveCursorBar == other.inactiveCursorBar
+  }
+
   /// A palette colour as a `CGColor`, shared rather than created per draw.
   func cg(_ color: RGB) -> CGColor { colors[color] ?? color.cgColor }
 }

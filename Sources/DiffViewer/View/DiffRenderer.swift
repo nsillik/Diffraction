@@ -14,6 +14,8 @@ final class DiffRenderer {
   private var marks: [DiffRow.Role: CTLine] = [:]
   private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
   var scale: CGFloat = 2
+  /// Bitmaps drawn so far, for measurements.
+  private(set) var bitmapsDrawn = 0
 
   /// Text bitmaps up to this wide hold the whole line, so scrolling sideways only moves them. Wider lines
   /// draw a window around the viewport and redraw when it is left.
@@ -40,6 +42,7 @@ final class DiffRenderer {
     let width = Int(ceil(size.width * scale))
     let height = Int(ceil(size.height * scale))
     guard width > 0, height > 0 else { return nil }
+    bitmapsDrawn += 1
     let alpha = opaque ? CGImageAlphaInfo.noneSkipFirst : CGImageAlphaInfo.premultipliedFirst
     guard
       let context = CGContext(
