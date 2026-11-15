@@ -90,6 +90,15 @@ The contract has four more rules.
 
 The refresher stops watching when it is released.
 
+The live refresher works as follows.
+
+- `LiveDocumentRefresher` is fed by `RepositoryWatcherClient`, which uses FSEvents.
+- A job starts 30 ms after the first change of a burst.
+- A refresh loads the next document in full, following the previous one, then maps rows with per-side `LineMap`s. The old side is an identity map while its blob is unchanged.
+- A new side whose path vanished is linked to an appeared one at 50% line similarity, as a rename.
+- The previous version of an untracked file comes only from the content cache, because the file on disk has moved on. If it was evicted, that file's rows count as gone.
+- `RowMapping.row(forPreviousRow:side:in:current:)` carries a cursor or a selection end to the row that shows the same line.
+
 ## Threading
 
 - Documents, file content, and highlights are immutable `Sendable` values.
