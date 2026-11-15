@@ -509,10 +509,12 @@ The CLI takes `[path] [revision]`, `--rev <revision>`, and `--staged`.
 
 - With no revision, the CLI opens the working tree against HEAD.
 - A revision uses git's own syntax: a commit, `a..b`, or `a...b`, as in [diff model](diff-model.md#types).
-- The revision is passed to the app unchanged, in the URL's `rev` parameter. The CLI resolves only the repository's top level, which the handoff needs.
+- The revision is passed to the app unchanged, in the URL's `rev` parameter, and the app resolves it.
+- Before the handoff, the CLI checks that each side of the revision names a commit, with one `rev-parse` per side. A revision that does not, or a path that does not exist, is an error in the terminal with exit status 1, naming what was not found.
+- The CLI resolves nothing else: the repository's top level, for the handoff, and these checks.
 - One bare word that names an existing file or folder is a path. Any other bare word is a revision, opened in the current directory.
 - `--rev` gives a revision with the same name as a file or folder. `--` gives a path that does not exist or looks like a revision.
-- `--staged` cannot be combined with a revision.
+- `--staged` cannot be combined with a revision, and `--rev` can be given only once.
 - A revision that begins with `-`, is empty, or has control characters is rejected, as the URL parser rejects it.
 - The reserved subcommands stay reserved as a first word. As a second word, they are revisions.
 - Parsing lives in the review store module (`LaunchArguments`), so it is unit-tested.
@@ -543,6 +545,7 @@ The CLI proves to the app that the user ran it, so a repo opened from the termin
 - A web page can invoke the URL scheme but cannot create files in Application Support.
 - Any process running as the user could forge a token, but such a process can already run git itself.
 - A forged or reused token falls back to the confirmation prompt.
+- A token covers a repository, not a comparison. That is acceptable, because tokens are single-use, expire after two minutes, and only the user's own CLI issues them.
 - Checking the URL event's sender process was set aside. It relies on how Launch Services relays events, and ad hoc signed development builds have no stable signature to check.
 
 ## Open questions

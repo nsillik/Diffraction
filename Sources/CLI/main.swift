@@ -55,13 +55,33 @@ func printVersion() {
   print("diffraction \(version) (\(build))")
 }
 
-func openRepository(at path: String, comparison: Comparison) async {
+func openRepository(at path: String, comparison: Comparison, guessedRevision: Bool) async {
   let tools = await ToolsClient.processEnvironment(overrides: { [:] }).environment()
+  let git: Git
   let repository: Repository
   do {
-    repository = try await Git(tools: tools).locateRepository(at: path)
+    git = try Git(tools: tools)
+    repository = try await git.locateRepository(at: path)
   } catch {
     fail(error.errorDescription ?? "\(error)")
+  }
+
+  // Check the revision here, so a typo fails in the terminal with a non-zero status rather than only in the
+  // window. This is one rev-parse per side, which writes nothing; the app resolves the revision again.
+  if case let .revision(revision) = comparison {
+    let unresolved: [String]
+    do {
+      unresolved = try await git.unresolvedSides(of: revision, in: repository)
+    } catch {
+      fail(error.errorDescription ?? "\(error)")
+    }
+    if !unresolved.isEmpty {
+      if guessedRevision {
+        fail("\(revision) is neither a file or folder nor a revision in \(repository.name).")
+      }
+      let names = unresolved.map { "“\($0)”" }.joined(separator: " and ")
+      fail("\(names) \(unresolved.count == 1 ? "does" : "do") not name a commit in \(repository.name).")
+    }
   }
 
   // The token tells the app that the user ran this command, so it opens without asking for trust.
@@ -113,7 +133,7 @@ case .help:
   print(LaunchArguments.usage)
 case .version:
   printVersion()
-case let .open(path, comparison):
-  // The revision is passed to the app as it is. The app resolves it and reports one that names no commit.
-  await openRepository(at: path, comparison: comparison)
+case let .open(path, comparison, guessedRevision):
+  // The revision is passed to the app as it is, after a check that each side names a commit.
+  await openRepository(at: path, comparison: comparison, guessedRevision: guessedRevision)
 }

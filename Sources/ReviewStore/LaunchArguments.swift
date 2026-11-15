@@ -3,8 +3,9 @@ import Git
 
 /// What the `diffraction` command was asked to do, from its arguments.
 public enum LaunchCommand: Equatable, Sendable {
-  /// Open the repository containing `path` in a comparison.
-  case open(path: String, comparison: Comparison)
+  /// Open the repository containing `path` in a comparison. `guessedRevision` is true when the revision was
+  /// a single bare word taken as a revision because no file or folder has its name.
+  case open(path: String, comparison: Comparison, guessedRevision: Bool = false)
   case help
   case version
 }
@@ -12,6 +13,8 @@ public enum LaunchCommand: Equatable, Sendable {
 public enum LaunchArgumentsError: Error, Equatable, Sendable, LocalizedError {
   case unknownOption(String)
   case missingRevision
+  case missingPath
+  case repeatedRevision
   case invalidRevision(String)
   case stagedWithRevision
   case tooManyArguments
@@ -21,6 +24,8 @@ public enum LaunchArgumentsError: Error, Equatable, Sendable, LocalizedError {
     switch self {
     case let .unknownOption(option): "Unknown option \(option)."
     case .missingRevision: "--rev needs a revision, such as --rev main..feature."
+    case .missingPath: "-- needs a path after it, such as -- main."
+    case .repeatedRevision: "--rev was given more than once."
     case let .invalidRevision(revision): "Not a revision: \(revision)"
     case .stagedWithRevision: "--staged compares the index with HEAD, so it cannot take a revision."
     case .tooManyArguments: "Expected at most a path and a revision."
@@ -60,6 +65,7 @@ public enum LaunchArguments {
     --staged shows the index against HEAD.
 
     A single word that names an existing file or folder is a path; any other word is a revision.
+    A revision is checked before Diffraction opens: one that names no commit is an error here.
     Use --rev to give a revision that has the same name as a file or folder, such as --rev main.
     Use -- to give a path that is not there yet or looks like a revision, such as -- main.
 
@@ -88,11 +94,14 @@ public enum LaunchArguments {
         staged = true
       case "--rev":
         guard let value = remaining.popFirst() else { throw .missingRevision }
+        guard explicitRevision == nil else { throw .repeatedRevision }
         explicitRevision = try validated(value)
       case let option where option.hasPrefix("--rev="):
+        guard explicitRevision == nil else { throw .repeatedRevision }
         explicitRevision = try validated(String(option.dropFirst("--rev=".count)))
       case "--":
-        guard explicitPath == nil, words.isEmpty, let value = remaining.popFirst() else { throw .tooManyArguments }
+        guard let value = remaining.popFirst() else { throw .missingPath }
+        guard explicitPath == nil, words.isEmpty else { throw .tooManyArguments }
         explicitPath = value
       case let option where option.hasPrefix("-"):
         throw .unknownOption(option)
@@ -108,9 +117,11 @@ public enum LaunchArguments {
     // Sort the bare words into a path and a revision.
     var path = explicitPath
     var revision = explicitRevision
+    var guessed = false
     for word in words {
       if path == nil, revision == nil, explicitRevision == nil, words.count == 1, !isExistingPath(word) {
         revision = try validated(word)
+        guessed = true
       } else if path == nil {
         path = word
       } else if revision == nil {
@@ -122,7 +133,7 @@ public enum LaunchArguments {
 
     if staged, revision != nil { throw .stagedWithRevision }
     let comparison: Comparison = staged ? .staged : revision.map { .revision($0) } ?? .workingTree
-    return .open(path: path ?? ".", comparison: comparison)
+    return .open(path: path ?? ".", comparison: comparison, guessedRevision: guessed)
   }
 
   /// A revision as the URL scheme accepts it: not empty, not starting with `-`, with no control characters.

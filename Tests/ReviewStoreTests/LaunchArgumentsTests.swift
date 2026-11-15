@@ -23,7 +23,7 @@ import Testing
 
   @Test(arguments: ["HEAD", "a1b2c3d", "HEAD~3", "main..feature", "main...feature", "origin/main", "v1.0^"])
   func aSingleWordThatIsNotAPathIsARevision(revision: String) throws {
-    #expect(try parse(revision) == .open(path: ".", comparison: .revision(revision)))
+    #expect(try parse(revision) == .open(path: ".", comparison: .revision(revision), guessedRevision: true))
   }
 
   @Test func aPathAndARevision() throws {
@@ -81,6 +81,9 @@ import Testing
     #expect(throws: LaunchArgumentsError.missingRevision) { try parse("--rev") }
     #expect(throws: LaunchArgumentsError.tooManyArguments) { try parse(".", "HEAD", "main") }
     #expect(throws: LaunchArgumentsError.tooManyArguments) { try parse(".", "HEAD", "--rev", "main") }
+    #expect(throws: LaunchArgumentsError.missingPath) { try parse("--") }
+    #expect(throws: LaunchArgumentsError.repeatedRevision) { try parse("--rev", "a", "--rev", "b") }
+    #expect(throws: LaunchArgumentsError.repeatedRevision) { try parse("--rev=a", "--rev=b") }
   }
 
   /// What the CLI hands to the app round-trips through the URL scheme unchanged.
