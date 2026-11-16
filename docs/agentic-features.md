@@ -237,6 +237,35 @@ These tools are a starting point, tested by a spike on 2026-11-15 (see `nsillik-
 - **A setup command configures Claude Code.** It registers the MCP server and adds the allow-list entries, so nobody edits settings by hand.
 - **The CLI fails helpfully.** If it cannot write the database, it prints what to change.
 
+### How milestone 2 builds it
+
+The code is in `Sources/AgentInterface`, which only the CLI links.
+
+- `AgentReviews` serves the MCP tools and the CLI alike. The tools return its reports as markdown, and the CLI prints the same markdown, or JSON with `--json`.
+- A thread's code context is the diff the app would show: the comparison resolved again in the review's worktree, against the review's pinned base. New working-tree sides are rebuilt from the base and the patch.
+- Each line comment is re-anchored from its stored version, with the app's rules. `code_now` is `unchanged`, `moved`, `changed`, `outdated`, `file_gone`, or `unknown` when the code cannot be read. Unchanged code that edits have pushed elsewhere says where it is now.
+- The diff context is the file's rows from three before the commented lines to three after, as a unified diff. Each run of changes lists its removed lines, then its added ones. The commented lines carry ▶.
+- An outdated comment shows its quoted lines, numbered from where they were.
+- Without an id, `show_review` takes the newest review with open sent comments in the agent's worktree, then in its repository.
+- Reading a review records the round as picked up, with `CLAUDE_CODE_SESSION_ID`, which Claude Code passes to its MCP servers and its shell commands. The first reader of a round is kept.
+- Replies and status changes are one transaction each. The store's change signal makes them appear in an open window at once.
+- An agent may only mark a comment addressed. A reply with `addressed: true` marks it in the same transaction.
+- A mistake the agent can fix, such as an unknown or draft comment id, a malformed id, or an empty body, is a tool error that names the next step.
+- If the database cannot be opened for writing, the error says to use the MCP tools, which run outside Claude Code's sandbox, or to allow the folder in the sandbox settings. This message was not tested under a real sandbox.
+- `show_review` and `show_thread` declare `anthropic/maxResultSizeChars` of 200,000, so Claude Code passes a large review to the model rather than saving it to a file.
+- The CLI's replies are written as the agent, with its session id when one is set. People reply in the app.
+
+Real Claude Code sessions handled a four-comment review with no further prompting, on Claude Code 2.1.325 with Haiku, in a throwaway repository. The comments were a rename, a division by zero, a question that said not to change the code, and a review-level request for a README line.
+
+| Run | Interface | Replies | Addressed | Code |
+|---|---|---|---|---|
+| `claude -p`, MCP server from `--mcp-config` | MCP tools | 4 of 4 | 3, and the question left open | Tests by hand pass |
+| `claude -p`, no MCP server, `Bash(diffraction:*)` allowed | CLI | 4 of 4 | 3, and the question left open | Tests by hand pass |
+
+- Both runs left the question's code alone and answered it with `addressed: false`.
+- The MCP run recorded the session that picked the round up.
+- A CLI reply appeared at once in an open app window, rendered as Markdown and marked Addressed.
+
 MCP is preferred for two reasons.
 
 - Each CLI call from Claude Code raises a permission prompt unless it is allow-listed, and the user is looking at Diffraction, not the terminal.
@@ -328,4 +357,4 @@ A plugin monitor is a possible backup path if the inbox format changes, but it i
 - **Re-anchoring labels**: the real-history test set was labelled by model agents; tune further only against a fresh, human-checked set.
 - **Hidden anchors**: a comment anchored inside a collapsed region should force that context open; this is not built.
 - **Second round**: test the flow where the user answers a reply and the agent re-reads one thread.
-- **Large reviews**: Claude Code saves results over 50,000 characters to a file; decide how a very large review is split or capped.
+- **Large reviews**: `show_review` allows results up to 200,000 characters; a review larger still is saved to a file by Claude Code. Decide whether to split very large reviews.

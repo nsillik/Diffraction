@@ -473,6 +473,18 @@ The server must do these things, each learned in the spike.
 
 The decision should be revisited if Diffraction needs more than tools over stdio, or if an SDK release fixes these failures.
 
+### How milestone 2 builds it
+
+`MCPServer` in `Sources/AgentInterface` follows each rule above.
+
+- The read loop blocks on a thread of its own, so an idle server uses no CPU. A line over 4 MB is answered with an error and discarded, whether it arrives in one read or many.
+- A request's task is recorded in the same lock as it starts, before the next line is read, so a cancellation right behind it is never lost. A cancelled request gets no response.
+- Frames are written one at a time under a lock, partial writes are finished, and a full pipe is waited on with `poll`. SIGPIPE is ignored, and a closed output ends the server.
+- When input closes, calls in flight have two seconds to answer. The CLI's `ParentWatch` exits when the parent process does, even if stdin stays open: in a test it exited 5 ms after its parent was killed.
+- `server/discover` is "method not found" unless `DIFFRACTION_MCP_MODERN=1`, which also turns on revision 2026-07-28's stateless requests.
+- Results are text only, never `structuredContent`.
+- Tests drive the server over pipes: the handshake, every error code, the line cap, duplicate ids, cancellation, closing input with a call in flight, and twelve concurrent 400 KB responses that must not interleave.
+
 The spike did not test days of real uptime, two processes writing the database at once, or MCP clients other than Claude Code and the inspector.
 
 ## Build settings

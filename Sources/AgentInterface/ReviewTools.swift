@@ -1,0 +1,134 @@
+import Foundation
+import ReviewStore
+
+/// The four MCP tools: show_review, show_thread, reply, and mark_addressed (see docs/agentic-features.md,
+/// "Agent interface"). Claude Code shows them as `mcp__diffraction__<name>`.
+public struct ReviewTools: ToolProvider {
+  let reviews: AgentReviews
+
+  public init(reviews: AgentReviews) {
+    self.reviews = reviews
+  }
+
+  public static let instructions = """
+    Diffraction is the user's code review app for your changes. When the user sends you a Diffraction \
+    review, call show_review, make the change each open comment asks for, then call reply once per comment \
+    (addressed=true when it is handled). Only the user resolves threads.
+    """
+
+  /// Claude Code saves a result over 50,000 characters to a file unless the tool allows more.
+  static let largeResults: JSON = ["anthropic/maxResultSizeChars": 200_000]
+
+  static let commentID: JSON = ["type": "string", "pattern": "^[cC]?[0-9]+$"]
+
+  public let tools: [ToolDefinition] = [
+    ToolDefinition(
+      name: "show_review", title: "Show Diffraction review",
+      description: """
+        Read a code review the user wrote in Diffraction about your changes in this repository. Returns every \
+        comment thread: its id, the user's comment, the file, side, and line range, the quoted lines, the \
+        surrounding diff, whether that code has changed since the comment, and earlier replies. Line comments \
+        on side "new" refer to the current code; side "old" refers to the base the review compares against. \
+        Without review_id, returns the newest review on this worktree that still has open comments. Reading a \
+        review tells the user you picked it up.
+        """,
+      inputSchema: [
+        "type": "object",
+        "properties": [
+          "review_id": [
+            "type": "string", "pattern": "^[rR]?[0-9]+$",
+            "description": "Review id from the user's message, such as \"r12\".",
+          ]
+        ],
+        "additionalProperties": false,
+      ], readOnly: true, idempotent: true, meta: largeResults),
+    ToolDefinition(
+      name: "show_thread", title: "Show one Diffraction comment thread",
+      description: """
+        Read one comment thread from a Diffraction review, with its code context, current location, and all \
+        replies. Use it when the user points you at a single comment, or to re-read a thread after the user \
+        answered your reply.
+        """,
+      inputSchema: [
+        "type": "object",
+        "properties": ["comment_id": commentID.merging(["description": "Comment id such as \"c3\"."])],
+        "required": ["comment_id"], "additionalProperties": false,
+      ], readOnly: true, idempotent: true, meta: largeResults),
+    ToolDefinition(
+      name: "reply", title: "Reply to a Diffraction comment",
+      description: """
+        Reply to one comment thread in a Diffraction review. Say briefly what you changed, or why you did not \
+        change anything. Set addressed=true when the comment is handled. Leave it false to ask a question or \
+        disagree; the user will answer in the thread. Markdown works. Returns the comments in the review that \
+        are still open.
+        """,
+      inputSchema: [
+        "type": "object",
+        "properties": [
+          "comment_id": commentID.merging(["description": "Comment id such as \"c3\"."]),
+          "body": ["type": "string", "minLength": 1, "description": "The reply the user reads, in Markdown."],
+          "addressed": [
+            "type": "boolean", "default": false,
+            "description": "True if the comment is handled. The user still decides whether to resolve it.",
+          ],
+        ],
+        "required": ["comment_id", "body"], "additionalProperties": false,
+      ], readOnly: false, idempotent: false),
+    ToolDefinition(
+      name: "mark_addressed", title: "Mark Diffraction comments addressed",
+      description: """
+        Mark one or more comments in a Diffraction review as addressed without writing a reply, for example \
+        when one change handles several comments. Prefer reply with addressed=true when there is something \
+        worth saying. Returns the comments that are still open.
+        """,
+      inputSchema: [
+        "type": "object",
+        "properties": [
+          "comment_ids": [
+            "type": "array", "items": commentID, "minItems": 1, "description": "Comment ids such as [\"c3\", \"c4\"].",
+          ]
+        ],
+        "required": ["comment_ids"], "additionalProperties": false,
+      ], readOnly: false, idempotent: true),
+  ]
+
+  public func call(_ name: String, arguments: [String: JSON]) async -> ToolResult {
+    do {
+      switch name {
+      case "show_review":
+        let id = try arguments["review_id"]?.string.map(Self.reviewID)
+        return ToolResult(text: Render.review(try await reviews.showReview(id)))
+      case "show_thread":
+        let id = try Self.commentID(arguments["comment_id"]?.string)
+        return ToolResult(text: Render.thread(try await reviews.showThread(id)))
+      case "reply":
+        let id = try Self.commentID(arguments["comment_id"]?.string)
+        guard let body = arguments["body"]?.string else { throw AgentError.emptyBody }
+        let addressed = arguments["addressed"]?.bool ?? false
+        let report = try await reviews.reply(to: id, body: body, addressed: addressed)
+        return ToolResult(text: Render.write(report, verb: "Replied to"))
+      case "mark_addressed":
+        let texts = arguments["comment_ids"]?.array?.compactMap(\.string) ?? []
+        let ids = try texts.map { try Self.commentID($0) }
+        return ToolResult(text: Render.write(try await reviews.markAddressed(ids), verb: "Marked addressed:"))
+      default:
+        return ToolResult(text: "Unknown tool \(name).", isError: true)
+      }
+    } catch let error as AgentError {
+      return ToolResult(text: error.errorDescription ?? "\(error)", isError: true)
+    } catch {
+      return ToolResult(text: error.localizedDescription, isError: true)
+    }
+  }
+
+  static func reviewID(_ text: String) throws(AgentError) -> ReviewID {
+    guard let id = ReviewID(text: text) else { throw .invalidReviewID(text) }
+    return id
+  }
+
+  static func commentID(_ text: String?) throws(AgentError) -> CommentID {
+    guard let text else { throw .noCommentIDs }
+    guard let id = CommentID(text: text) else { throw .invalidCommentID(text) }
+    return id
+  }
+}

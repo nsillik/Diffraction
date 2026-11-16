@@ -1,0 +1,212 @@
+import Foundation
+import Git
+import ReviewStore
+
+/// What an agent can do with reviews, for the MCP tools and the CLI alike (see docs/agentic-features.md,
+/// "Agent interface").
+///
+/// Agents see only sent comments. Every write is one transaction in the review store, which then signals
+/// the app, so a reply appears in an open window at once.
+public struct AgentReviews: Sendable {
+  let connection: ReviewStoreConnection
+  let git: Git?
+  /// Where the agent runs, to find the review for "this worktree".
+  let workingDirectory: String
+  /// Who writes replies and picks reviews up.
+  let participant: Participant
+
+  public init(connection: ReviewStoreConnection, git: Git?, workingDirectory: String, participant: Participant) {
+    self.connection = connection
+    self.git = git
+    self.workingDirectory = workingDirectory
+    self.participant = participant
+  }
+
+  // MARK: Reading
+
+  /// A whole review with its threads and their code. Without an id, the newest review on this worktree
+  /// that still has open comments. Reading it records that the agent picked the round up.
+  public func showReview(_ id: ReviewID?) async throws(AgentError) -> ReviewReport {
+    let store = try await openStore()
+    let review = try await findReview(id, in: store)
+    let threads = try await call { try await store.threads(in: review.id, includingDrafts: false) }
+    guard !threads.isEmpty else { throw .nothingSent(review.id) }
+    let round = try await call { try await store.markPickedUp(review.id, by: participant.session) }
+    let context = await CodeContext.load(for: review, threads: threads, git: git, store: store)
+    let others = try await openReviews(in: store).filter { $0.review.id != review.id }.map(\.review.id.description)
+    return ReviewReport(
+      review: review, round: round?.number ?? 0, threads: threads.map { context.report($0) }, otherOpenReviews: others)
+  }
+
+  /// One thread with its code, as in ``showReview(_:)``.
+  public func showThread(_ id: CommentID) async throws(AgentError) -> ThreadReport {
+    let store = try await openStore()
+    let thread = try await call { try await store.thread(id, visibleTo: participant) }
+    let review = try await call { try await store.review(thread.comment.reviewID) }
+    let context = await CodeContext.load(for: review, threads: [thread], git: git, store: store)
+    return context.report(thread)
+  }
+
+  /// Every review, newest first, for `diffraction review list`.
+  public func listReviews(all: Bool) async throws(AgentError) -> [ReviewSummary] {
+    let store = try await openStore()
+    let reviews = try await call { try await store.reviews() }
+    var summaries: [ReviewSummary] = []
+    for review in reviews {
+      let threads = try await call { try await store.threads(in: review.id, includingDrafts: true) }
+      let summary = ReviewSummary(review: review, threads: threads)
+      if all || (summary.open > 0 && review.closedAt == nil) { summaries.append(summary) }
+    }
+    return summaries
+  }
+
+  // MARK: Writing
+
+  /// Replies to a thread, and marks it addressed in the same transaction if asked.
+  public func reply(to id: CommentID, body: String, addressed: Bool) async throws(AgentError) -> WriteReport {
+    let store = try await openStore()
+    _ = try await call {
+      try await store.reply(to: id, body: body, by: participant, setting: addressed ? .addressed : nil)
+    }
+    return try await writeReport(for: [id], in: store)
+  }
+
+  /// Marks comments addressed without a reply, all or none.
+  public func markAddressed(_ ids: [CommentID]) async throws(AgentError) -> WriteReport {
+    guard !ids.isEmpty else { throw .noCommentIDs }
+    let store = try await openStore()
+    _ = try await call { try await store.setStatus(.addressed, of: ids, by: participant) }
+    return try await writeReport(for: ids, in: store)
+  }
+
+  // MARK: Helpers
+
+  private func openStore() async throws(AgentError) -> ReviewStore {
+    do {
+      return try await connection.store()
+    } catch {
+      throw .store(error)
+    }
+  }
+
+  private func call<T>(_ body: () async throws -> T) async throws(AgentError) -> T {
+    do {
+      return try await body()
+    } catch let error as StoreError {
+      throw AgentError(error)
+    } catch {
+      throw .other(error.localizedDescription)
+    }
+  }
+
+  private func findReview(_ id: ReviewID?, in store: ReviewStore) async throws(AgentError) -> Review {
+    if let id { return try await call { try await store.review(id) } }
+    let open = try await openReviews(in: store)
+    let here = await currentRepository()
+    if let here, let match = open.first(where: { $0.review.worktree == here.topLevel }) { return match.review }
+    if let here, let match = open.first(where: { $0.review.commonDirectory == here.commonDirectory }) {
+      return match.review
+    }
+    if here == nil, open.count == 1, let only = open.first { return only.review }
+    throw .noOpenReview(here?.topLevel ?? workingDirectory, others: open.map(\.review.id.description))
+  }
+
+  /// Reviews with sent comments still open, newest first.
+  private func openReviews(in store: ReviewStore) async throws(AgentError) -> [(review: Review, open: Int)] {
+    let reviews = try await call { try await store.reviews() }
+    var result: [(Review, Int)] = []
+    for review in reviews where review.closedAt == nil {
+      let threads = try await call { try await store.threads(in: review.id, includingDrafts: false) }
+      let open = threads.count { $0.comment.status == .open }
+      if open > 0 { result.append((review, open)) }
+    }
+    return result
+  }
+
+  private func currentRepository() async -> Repository? {
+    guard let git else { return nil }
+    return try? await git.locateRepository(at: workingDirectory)
+  }
+
+  private func writeReport(for ids: [CommentID], in store: ReviewStore) async throws(AgentError) -> WriteReport {
+    var updated: [WriteReport.Entry] = []
+    var reviewID: ReviewID?
+    for id in ids {
+      let comment = try await call { try await store.comment(id, visibleTo: participant) }
+      updated.append(WriteReport.Entry(id: id.description, status: comment.status.rawValue))
+      reviewID = comment.reviewID
+    }
+    guard let reviewID else { throw .noCommentIDs }
+    let threads = try await call { try await store.threads(in: reviewID, includingDrafts: false) }
+    let open = threads.filter { $0.comment.status == .open }.map(\.id.description)
+    return WriteReport(reviewID: reviewID.description, updated: updated, stillOpen: open)
+  }
+}
+
+/// A mistake or a failure, worded for an agent: each names the next step.
+public enum AgentError: Error, Equatable, Sendable, LocalizedError {
+  case store(StoreError)
+  case unknownComment(CommentID)
+  case unknownReview(ReviewID)
+  case invalidCommentID(String)
+  case invalidReviewID(String)
+  case noCommentIDs
+  case nothingSent(ReviewID)
+  case noOpenReview(String, others: [String])
+  case notAllowed(String)
+  case emptyBody
+  case other(String)
+
+  init(_ error: StoreError) {
+    switch error {
+    case let .commentNotFound(id): self = .unknownComment(id)
+    case let .reviewNotFound(id): self = .unknownReview(id)
+    case let .notAllowed(message): self = .notAllowed(message)
+    case .emptyBody: self = .emptyBody
+    default: self = .store(error)
+    }
+  }
+
+  public var errorDescription: String? {
+    switch self {
+    case let .store(error):
+      Self.storeHint(error)
+    case let .unknownComment(id):
+      "No comment \(id) has been sent to you. Comment ids look like \"c3\"; call show_review to list them."
+    case let .unknownReview(id):
+      "No review \(id). Review ids look like \"r2\"; call show_review without an id for this worktree's review."
+    case let .invalidCommentID(text):
+      "\"\(text)\" is not a comment id. Comment ids look like \"c3\"; call show_review to list them."
+    case let .invalidReviewID(text):
+      "\"\(text)\" is not a review id. Review ids look like \"r2\"."
+    case .noCommentIDs:
+      "Give at least one comment id, such as \"c3\"."
+    case let .nothingSent(id):
+      "Review \(id) has no comments sent to you yet. Wait for the user to send it."
+    case let .noOpenReview(place, others):
+      others.isEmpty
+        ? "No review with open comments for \(place). Ask the user to send one from Diffraction."
+        : "No review with open comments for \(place). Open reviews elsewhere: \(others.joined(separator: ", ")). Pass review_id to read one."
+    case let .notAllowed(message):
+      message
+    case .emptyBody:
+      "A reply needs some text."
+    case let .other(message):
+      message
+    }
+  }
+
+  /// What a person or agent should change when the database cannot be used.
+  static func storeHint(_ error: StoreError) -> String {
+    let message = error.errorDescription ?? "\(error)"
+    guard case let .unavailable(path, detail) = error else { return message }
+    let lowered = detail.lowercased()
+    if lowered.contains("readonly") || lowered.contains("read-only") || lowered.contains("permission")
+      || lowered.contains("not permitted") || lowered.contains("unable to open")
+    {
+      return message
+        + "\nDiffraction cannot write \(path). If this runs in Claude Code's sandbox, use the diffraction MCP tools instead, which run outside it, or allow writes to \((path as NSString).deletingLastPathComponent) in the sandbox settings."
+    }
+    return message
+  }
+}

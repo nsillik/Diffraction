@@ -83,6 +83,8 @@ let project = Project(
       dependencies: [.target(name: "Git"), .target(name: "Highlighting"), .external(name: "Dependencies")],
       settings: mainActorByDefault
     ),
+    // The MCP server and the CLI's review commands. Nonisolated, linked only by the CLI.
+    framework("AgentInterface", dependencies: [.target(name: "Git"), .target(name: "ReviewStore")]),
     // Comment threads, the composer, and Markdown, shared by the inline threads and the inspector.
     framework(
       "ReviewUI",
@@ -105,6 +107,7 @@ let project = Project(
       dependencies: [
         .target(name: "Git"),
         .target(name: "ReviewStore"),
+        .target(name: "AgentInterface"),
         .external(name: "Dependencies"),
       ],
       settings: .settings(base: [
@@ -165,6 +168,7 @@ let project = Project(
     tests("Highlighting", testing: "Highlighting"),
     tests("DiffViewer", testing: "DiffViewer"),
     tests("ReviewUI", testing: "ReviewUI"),
+    tests("AgentInterface", testing: "AgentInterface", dependencies: [.external(name: "DependenciesTestSupport")]),
     // Hosted by the app, which skips its bare-launch open panel under tests.
     .target(
       name: "DiffractionTests",
@@ -181,7 +185,7 @@ let project = Project(
     .scheme(
       name: "Diffraction",
       buildAction: .buildAction(targets: ["Diffraction", "DiffractionCLI"]),
-      testAction: .targets(["GitTests", "ReviewStoreTests", "HighlightingTests", "DiffViewerTests", "ReviewUITests", "DiffractionTests"]),
+      testAction: .targets(["GitTests", "ReviewStoreTests", "HighlightingTests", "DiffViewerTests", "ReviewUITests", "AgentInterfaceTests", "DiffractionTests"]),
       runAction: .runAction(executable: "Diffraction")
     ),
     .scheme(

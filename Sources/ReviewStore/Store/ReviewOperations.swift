@@ -268,11 +268,7 @@ extension ReviewStore {
       .returning(\.self)
       .fetchOne(db)!
       if let status, let next = Self.nextStatus(of: comment, to: status, by: participant), next != comment.status {
-        try Comment.find(id).update {
-          $0.status = next
-          $0.updatedAt = now
-        }
-        .execute(db)
+        try Comment.find(id).update { $0.status = next }.execute(db)
       }
       return reply
     }
@@ -288,19 +284,13 @@ extension ReviewStore {
     if case .agent = participant, status != .addressed {
       throw StoreError.notAllowed("An agent can mark a comment addressed, but only the user can resolve or reopen it.")
     }
-    @Dependency(\.date.now) var now
     return try await write { db in
       var result: [Comment] = []
       for id in ids {
         var comment = try Self.visibleComment(id, to: participant, db)
         if let next = Self.nextStatus(of: comment, to: status, by: participant), next != comment.status {
-          try Comment.find(id).update {
-            $0.status = next
-            $0.updatedAt = now
-          }
-          .execute(db)
+          try Comment.find(id).update { $0.status = next }.execute(db)
           comment.status = next
-          comment.updatedAt = now
         }
         result.append(comment)
       }

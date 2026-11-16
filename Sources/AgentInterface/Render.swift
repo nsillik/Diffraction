@@ -1,0 +1,105 @@
+import Foundation
+
+/// The markdown agents read: compact, one heading per thread, ids first (see docs/agentic-features.md).
+public enum Render {
+  public static func review(_ report: ReviewReport) -> String {
+    var out = "# Diffraction review \(report.id)\n\n"
+    out += "The user wrote this review of your changes in Diffraction.\n"
+    out += "- Worktree: `\(report.worktree)`\n"
+    out += "- Compares: \(report.comparison) (base `\(report.base.prefix(10))`), round \(report.round)\n"
+    out += "- Open: \(list(report.open))"
+    if !report.addressed.isEmpty { out += " · Addressed, waiting for the user: \(list(report.addressed))" }
+    if !report.resolved.isEmpty { out += " · Resolved: \(list(report.resolved))" }
+    out += "\n\n"
+    out += "For each open comment, make the change it asks for, then call `reply` with its id, a one-line summary, "
+    out += "and `addressed: true`. If you disagree or need an answer, reply with `addressed: false` and leave the "
+    out += "code as it is. Skip comments that are addressed or resolved unless the user replied after you.\n"
+    for thread in report.threads {
+      out += "\n" + Render.thread(thread, heading: "##")
+    }
+    if !report.otherOpenReviews.isEmpty {
+      out += "\nOther reviews with open comments: \(list(report.otherOpenReviews)).\n"
+    }
+    return out
+  }
+
+  public static func thread(_ thread: ThreadReport, heading: String = "#") -> String {
+    var out = "\(heading) \(thread.id) · \(location(thread)) · \(thread.status)\n\n"
+    out += quote(thread.comment) + "\n"
+    if let now = thread.codeNow {
+      switch now.status {
+      case "moved": out += "\nThe commented code has moved. It is now at lines \(now.lines?.text ?? "?").\n"
+      case "changed": out += "\nThe commented code has changed since the comment. It is now at lines \(now.lines?.text ?? "?").\n"
+      case "outdated": out += "\nThe commented code is no longer in the file. The quoted lines are what the user saw.\n"
+      case "file_gone": out += "\nThe file is no longer in the diff. The quoted lines are what the user saw.\n"
+      case "unknown": out += "\nThe current code could not be read. The quoted lines are what the user saw.\n"
+      default:
+        // Unchanged code that edits above have pushed down or up.
+        if let now = now.lines, let then = thread.lines, now != then {
+          out += "\nThe commented code is unchanged and is now at \(now.start == now.end ? "line" : "lines") \(now.text).\n"
+        }
+      }
+    }
+    if let context = thread.diffContext, !context.isEmpty {
+      out += "\n```diff\n" + diffBlock(context) + "```\n"
+    } else if let quoted = thread.quotedLines, !quoted.isEmpty, let lines = thread.lines {
+      let numbered = quoted.enumerated().map { "\(lines.start + $0.offset)  \($0.element)" }
+      out += "\n```\n" + numbered.joined(separator: "\n") + "\n```\n"
+    }
+    for reply in thread.replies {
+      out += "\n**\(reply.author == "agent" ? "Agent" : "User") reply:**\n" + quote(reply.body) + "\n"
+    }
+    return out
+  }
+
+  public static func write(_ report: WriteReport, verb: String) -> String {
+    let done = report.updated.map { "\($0.id) (\($0.status))" }.joined(separator: ", ")
+    let open =
+      report.stillOpen.isEmpty
+      ? "No comments in \(report.reviewID) are still open." : "Still open in \(report.reviewID): \(list(report.stillOpen))."
+    return "\(verb) \(done). \(open)"
+  }
+
+  public static func list(_ summaries: [ReviewSummary]) -> String {
+    guard !summaries.isEmpty else { return "No reviews with open comments. Use --all to list every review." }
+    return summaries.map { summary in
+      var parts = ["\(summary.open) open"]
+      if summary.addressed > 0 { parts.append("\(summary.addressed) addressed") }
+      if summary.resolved > 0 { parts.append("\(summary.resolved) resolved") }
+      if summary.drafts > 0 { parts.append("\(summary.drafts) draft\(summary.drafts == 1 ? "" : "s")") }
+      if summary.closed { parts.append("closed") }
+      return "\(summary.id)  \(summary.comparison)  \(summary.worktree)  \(parts.joined(separator: ", "))"
+    }
+    .joined(separator: "\n")
+  }
+
+  static func location(_ thread: ThreadReport) -> String {
+    switch thread.scope {
+    case "review": return "whole review"
+    case "file": return "`\(thread.path ?? "?")` (whole file)"
+    default:
+      let side = thread.side == "old" ? "old side, the base" : "new side"
+      let lines = thread.lines.map { ($0.start == $0.end ? "line " : "lines ") + $0.text } ?? "?"
+      return "`\(thread.path ?? "?")` \(lines) (\(side))"
+    }
+  }
+
+  static func list(_ ids: [String]) -> String { ids.isEmpty ? "none" : ids.joined(separator: ", ") }
+
+  static func quote(_ text: String) -> String {
+    text.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }.joined(separator: "\n")
+  }
+
+  /// A unified diff with old and new line numbers. The commented lines carry ▶.
+  static func diffBlock(_ lines: [DiffLine]) -> String {
+    let width = max(3, lines.compactMap { [$0.old, $0.new].compactMap { $0 }.max() }.max().map { String($0).count } ?? 3)
+    func number(_ value: Int?) -> String {
+      let text = value.map(String.init) ?? ""
+      return String(repeating: " ", count: width - text.count) + text
+    }
+    return lines.map { line in
+      "\(line.marker)\(number(line.old)) \(number(line.new)) \(line.commented ? "\u{25B6}" : "\u{2502}") \(line.text)\n"
+    }
+    .joined()
+  }
+}

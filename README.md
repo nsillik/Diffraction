@@ -152,6 +152,21 @@ export PATH="$HOME/.local/bin:$PATH"
 | `Sources/CLI` | The `diffraction` command. It links Git and ReviewStore, never DiffViewer. |
 | `Tests/` | Unit tests for each module, plus app tests hosted by the app. |
 
+## Reviews from the command line
+
+The CLI reads and answers reviews, for agents and scripts, and serves them to Claude Code over MCP:
+
+```sh
+diffraction review show [r2] [--json]       # a review with every thread and its code
+diffraction review list [--all] [--json]    # reviews with open comments
+diffraction thread show c3 [--json]         # one thread
+diffraction reply c3 [--addressed] "Done."  # a reply; - reads standard input
+diffraction addressed c3 c4                 # mark comments addressed
+diffraction mcp                             # the MCP server, over standard input and output
+```
+
+They use the same store as the app, including `DIFFRACTION_STORE`, and need the app to have created it.
+
 ## Logs
 
 The app logs window and launch decisions under the `dev.diffraction.Diffraction` subsystem:

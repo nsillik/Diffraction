@@ -69,9 +69,16 @@ public enum LaunchArguments {
     Use --rev to give a revision that has the same name as a file or folder, such as --rev main.
     Use -- to give a path that is not there yet or looks like a revision, such as -- main.
 
-    These subcommands are reserved and arrive in later milestones:
-      review, thread, reply, addressed, mcp, setup
-    To open a folder with one of those names, write it as a path, such as ./review.
+    Reviews, for agents and scripts (run diffraction review --help for details):
+      diffraction review show [review-id] [--json]
+      diffraction review list [--all] [--json]
+      diffraction thread show <comment-id> [--json]
+      diffraction reply <comment-id> [--addressed] <text>
+      diffraction addressed <comment-id>...
+      diffraction mcp
+
+    The subcommand setup is reserved and arrives later.
+    To open a folder with one of these names, write it as a path, such as ./review.
     """
 
   public static func parse(
