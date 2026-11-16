@@ -4,16 +4,19 @@ import Testing
 
 @testable import ReviewStore
 
-@Suite struct ObjectStoreTests {
+@Suite final class ObjectStoreTests {
   let root: URL
   let objects: ObjectStore
   let folder: URL
 
   init() {
-    root = URL(fileURLWithPath: NSTemporaryDirectory())
-      .appendingPathComponent("ObjectStoreTests-\(UUID().uuidString)", isDirectory: true)
+    root = temporaryFolder("ObjectStoreTests")
     objects = ObjectStore(root: root)
     folder = objects.directory(repositoryKey: "project-0123", review: ReviewID(7))
+  }
+
+  deinit {
+    try? FileManager.default.removeItem(at: root)
   }
 
   @Test func layoutIsOneFolderPerReview() {

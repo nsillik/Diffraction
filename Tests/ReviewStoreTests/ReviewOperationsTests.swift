@@ -185,6 +185,26 @@ struct ReviewOperationsTests {
     #expect(try await store.rounds(of: review.id).map(\.number) == [1, 2])
   }
 
+  @Test func aClosedReviewCannotBeSent() async throws {
+    let review = try await store.startReview(for: .sample, base: sampleBase)
+    _ = try await store.addComment(.review, body: "First", to: review)
+    try await store.closeReview(review.id)
+
+    await #expect(throws: StoreError.self) { try await store.send(review.id, headCommit: nil) }
+    #expect(try await store.rounds(of: review.id).isEmpty)
+  }
+
+  @Test func aCommentOnADeletedReviewLeavesNoObjectsBehind() async throws {
+    let review = try await store.startReview(for: .sample, base: sampleBase)
+    try await store.deleteReview(review.id)
+
+    await #expect(throws: StoreError.reviewNotFound(review.id)) {
+      try await store.addComment(
+        .lines(path: "a.swift", side: .new, lines: 1...1, content: content("x\n")), body: "Late", to: review)
+    }
+    #expect(!FileManager.default.fileExists(atPath: store.objects.directory(for: review).path))
+  }
+
   @Test func theFirstAgentToReadARoundPicksItUp() async throws {
     let review = try await store.startReview(for: .sample, base: sampleBase)
     #expect(try await store.markPickedUp(review.id, by: "early") == nil)

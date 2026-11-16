@@ -2,7 +2,10 @@ import CryptoKit
 import Dependencies
 import Foundation
 import Git
+import OSLog
 import SQLiteData
+
+private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: "review-store")
 
 /// Identifies the draft review for a comparison: one per comparison in each worktree.
 public struct ReviewKey: Hashable, Sendable {
@@ -131,16 +134,26 @@ extension ReviewStore {
   }
 
   /// Deletes a review, its comments, and its objects.
+  ///
+  /// Once the rows are gone the review is deleted. A folder of objects that cannot be removed is logged and
+  /// left behind, since nothing refers to it any more.
   @concurrent public func deleteReview(_ id: ReviewID) async throws {
     let review = try await write { db in
       guard let review = try Review.find(id).fetchOne(db) else { throw StoreError.reviewNotFound(id) }
       try Review.find(id).delete().execute(db)
       return review
     }
+    removeObjectsLeavingRows(of: review)
+  }
+
+  /// Removes a deleted review's objects, logging a failure instead of throwing.
+  private func removeObjectsLeavingRows(of review: Review) {
     do {
       try objects.removeObjects(of: review)
     } catch {
-      throw StoreError.objects(error)
+      logger.error(
+        "Could not remove the objects of deleted review \(review.id, privacy: .public): \(error.localizedDescription, privacy: .public)"
+      )
     }
   }
 
@@ -191,9 +204,15 @@ extension ReviewStore {
     }
 
     let insert = draft
-    return try await write { db in
-      guard try Review.find(review.id).fetchOne(db) != nil else { throw StoreError.reviewNotFound(review.id) }
-      return try Comment.insert { insert }.returning(\.self).fetchOne(db)!
+    do {
+      return try await write { db in
+        guard try Review.find(review.id).fetchOne(db) != nil else { throw StoreError.reviewNotFound(review.id) }
+        return try Comment.insert { insert }.returning(\.self).fetchOne(db)!
+      }
+    } catch StoreError.reviewNotFound(let id) {
+      // The review was deleted while its blob was written, which may have made its folder again.
+      removeObjectsLeavingRows(of: review)
+      throw StoreError.reviewNotFound(id)
     }
   }
 
@@ -292,11 +311,15 @@ extension ReviewStore {
 
   /// Sends a review: closes a round, and the review's draft comments join it. Returns the new round.
   ///
+  /// A round with no new comments is allowed, such as one that only reopens threads. A closed review cannot
+  /// be sent.
+  ///
   /// Milestone 2 records the time and HEAD. Snapshots of the diff arrive in milestone 3.
   @concurrent public func send(_ reviewID: ReviewID, headCommit: String?) async throws -> Round {
     @Dependency(\.date.now) var now
     return try await write { db in
-      guard try Review.find(reviewID).fetchOne(db) != nil else { throw StoreError.reviewNotFound(reviewID) }
+      guard let review = try Review.find(reviewID).fetchOne(db) else { throw StoreError.reviewNotFound(reviewID) }
+      guard review.closedAt == nil else { throw StoreError.notAllowed("Review \(reviewID) is closed.") }
       let last = try Round.where { $0.reviewID.eq(reviewID) }.select { $0.number.max() }.fetchOne(db) ?? nil
       let round = try Round.insert {
         Round.Draft(reviewID: reviewID, number: (last ?? 0) + 1, sentAt: now, headCommit: headCommit)

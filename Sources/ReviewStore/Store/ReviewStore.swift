@@ -142,8 +142,29 @@ public struct StoreLocation: Sendable, Hashable {
   /// The folder holding `diffraction.sqlite` and `objects/`.
   public var directory: URL
 
+  /// The folder is resolved to its real path, symlinks included, so every process that names the same store
+  /// derives the same change signal from it.
   public init(directory: URL) {
-    self.directory = directory
+    self.directory = StoreLocation.canonical(directory)
+  }
+
+  /// The real path of a folder that may not exist yet: its deepest existing ancestor resolved with `realpath`,
+  /// then the rest of the path.
+  static func canonical(_ url: URL) -> URL {
+    var existing = url.standardizedFileURL
+    var rest: [String] = []
+    while true {
+      if let resolved = realpath(existing.path, nil) {
+        defer { free(resolved) }
+        var result = URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
+        for component in rest.reversed() { result.appendPathComponent(component, isDirectory: true) }
+        return result
+      }
+      let parent = existing.deletingLastPathComponent()
+      guard parent.path != existing.path else { return url.standardizedFileURL }
+      rest.append(existing.lastPathComponent)
+      existing = parent
+    }
   }
 
   /// `~/Library/Application Support/Diffraction`, or the folder in `DIFFRACTION_STORE` if it is set.
@@ -212,21 +233,80 @@ public enum StoreError: Error, Equatable, Sendable, LocalizedError {
   }
 }
 
+/// Opens the review store once, off the caller's actor, and hands it to everyone who asks.
+///
+/// Opening can wait for the busy timeout, such as when the app migrates while another process holds the
+/// write lock, so it never runs on the main thread. A failed open is not kept: the next request tries again,
+/// so the store becomes available once the lock is released.
+public actor ReviewStoreConnection {
+  private enum Source {
+    case location(StoreLocation, ReviewStore.Role)
+    case unavailable(String)
+  }
+
+  private let source: Source
+  private var opened: ReviewStore?
+  private var opening: Task<Result<ReviewStore, StoreError>, Never>?
+
+  public init(location: StoreLocation, role: ReviewStore.Role) {
+    source = .location(location, role)
+  }
+
+  /// A connection to a store that is already open.
+  public init(store: ReviewStore) {
+    source = .location(store.location, .client)
+    opened = store
+  }
+
+  private init(unavailable reason: String) {
+    source = .unavailable(reason)
+  }
+
+  /// A connection that never opens, for tests that do not use the store.
+  public static func unavailable(_ reason: String) -> ReviewStoreConnection {
+    ReviewStoreConnection(unavailable: reason)
+  }
+
+  /// The open store, opening it first if needed. Concurrent callers share one attempt.
+  public func store() async throws(StoreError) -> ReviewStore {
+    if let opened { return opened }
+    guard case let .location(location, role) = source else {
+      if case let .unavailable(reason) = source { throw .unavailable("(none)", reason) }
+      throw .unavailable("(none)", "No review store.")
+    }
+    let attempt =
+      opening
+      ?? Task {
+        await withCheckedContinuation { continuation in
+          // Opening blocks for up to the busy timeout, so it runs on its own thread, not the cooperative pool.
+          DispatchQueue.global(qos: .userInitiated).async {
+            continuation.resume(
+              returning: Result { () throws(StoreError) in try ReviewStore.open(at: location, role: role) })
+          }
+        }
+      }
+    opening = attempt
+    let result = await attempt.value
+    opening = nil
+    let store = try result.get()
+    opened = store
+    return store
+  }
+
+  /// The store if it is open already, without trying to open it.
+  public var openStore: ReviewStore? { opened }
+}
+
 extension DependencyValues {
-  /// The review store. The app opens it at launch. Each use reports why it could not be opened, so the diff
-  /// viewer keeps working without it.
-  public var reviewStore: Result<ReviewStore, StoreError> {
+  /// The review store. The app opens it in the background at launch, and each use waits for it or reports
+  /// why it could not be opened, so the diff viewer keeps working without it.
+  public var reviewStore: ReviewStoreConnection {
     get { self[ReviewStoreKey.self] }
     set { self[ReviewStoreKey.self] = newValue }
   }
 }
 
 private enum ReviewStoreKey: DependencyKey {
-  static var liveValue: Result<ReviewStore, StoreError> {
-    .failure(.unavailable(StoreLocation.standard.databaseURL.path, "The review store has not been opened."))
-  }
-
-  static var testValue: Result<ReviewStore, StoreError> {
-    .failure(.unavailable("(tests)", "Tests must open their own review store."))
-  }
+  static let liveValue = ReviewStoreConnection(location: .standard, role: .client)
+  static let testValue = ReviewStoreConnection.unavailable("Tests must open their own review store.")
 }

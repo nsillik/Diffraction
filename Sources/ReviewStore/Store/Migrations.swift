@@ -60,7 +60,9 @@ enum Schema {
         CREATE TABLE "comments" (
           "id" INTEGER PRIMARY KEY AUTOINCREMENT,
           "reviewID" INTEGER NOT NULL REFERENCES "reviews"("id") ON DELETE CASCADE,
-          "roundID" INTEGER REFERENCES "rounds"("id") ON DELETE SET NULL,
+          -- A sent comment never becomes a draft again: a round cannot be deleted from under its comments.
+          -- The check waits for the commit, so deleting a whole review, which cascades to both, still works.
+          "roundID" INTEGER REFERENCES "rounds"("id") ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED,
           "scope" TEXT NOT NULL CHECK ("scope" IN ('line', 'file', 'review')),
           "path" TEXT,
           "side" TEXT CHECK ("side" IN ('old', 'new')),
@@ -68,17 +70,21 @@ enum Schema {
           "endLine" INTEGER,
           "quotedLines" TEXT,
           "fileVersion" TEXT,
-          "body" TEXT NOT NULL,
+          "body" TEXT NOT NULL CHECK ("body" <> ''),
           "status" TEXT NOT NULL CHECK ("status" IN ('open', 'addressed', 'resolved')),
           "author" TEXT NOT NULL CHECK ("author" IN ('user', 'agent')),
           "authorSession" TEXT,
           "createdAt" TEXT NOT NULL,
           "updatedAt" TEXT NOT NULL,
+          -- Each scope uses exactly its own columns. A file comment may keep its file's content later.
           CHECK (
-            ("scope" = 'review' AND "path" IS NULL AND "side" IS NULL AND "startLine" IS NULL)
-            OR ("scope" = 'file' AND "path" IS NOT NULL AND "side" IS NULL AND "startLine" IS NULL)
+            ("scope" = 'review' AND "path" IS NULL AND "side" IS NULL AND "startLine" IS NULL
+              AND "endLine" IS NULL AND "quotedLines" IS NULL AND "fileVersion" IS NULL)
+            OR ("scope" = 'file' AND "path" IS NOT NULL AND "side" IS NULL AND "startLine" IS NULL
+              AND "endLine" IS NULL AND "quotedLines" IS NULL)
             OR ("scope" = 'line' AND "path" IS NOT NULL AND "side" IS NOT NULL
-              AND "startLine" >= 1 AND "endLine" >= "startLine")
+              AND "startLine" IS NOT NULL AND "endLine" IS NOT NULL AND "startLine" >= 1
+              AND "endLine" >= "startLine" AND "quotedLines" IS NOT NULL AND "fileVersion" IS NOT NULL)
           )
         ) STRICT
         """
@@ -91,7 +97,7 @@ enum Schema {
         CREATE TABLE "replies" (
           "id" INTEGER PRIMARY KEY AUTOINCREMENT,
           "commentID" INTEGER NOT NULL REFERENCES "comments"("id") ON DELETE CASCADE,
-          "body" TEXT NOT NULL,
+          "body" TEXT NOT NULL CHECK ("body" <> ''),
           "author" TEXT NOT NULL CHECK ("author" IN ('user', 'agent')),
           "authorSession" TEXT,
           "createdAt" TEXT NOT NULL

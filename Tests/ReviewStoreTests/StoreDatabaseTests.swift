@@ -13,8 +13,8 @@ import Testing
 @Suite(.dependency(\.date.now, Date(timeIntervalSince1970: 1_800_000_000)), .timeLimit(.minutes(1)))
 struct StoreDatabaseTests {
   @Test func onlyTheAppCreatesTheDatabase() throws {
-    let directory = URL(fileURLWithPath: NSTemporaryDirectory())
-      .appendingPathComponent("ReviewStoreTests-\(UUID().uuidString)", isDirectory: true)
+    let directory = temporaryFolder("ReviewStoreTests")
+    defer { try? FileManager.default.removeItem(at: directory) }
     let location = StoreLocation(directory: directory)
 
     #expect(throws: StoreError.noDatabase(location.databaseURL.path)) {
@@ -23,13 +23,14 @@ struct StoreDatabaseTests {
     #expect(!FileManager.default.fileExists(atPath: location.databaseURL.path))
 
     _ = try ReviewStore.open(at: location, role: .app)
-    let mode = try FileManager.default.attributesOfItem(atPath: directory.path)[.posixPermissions] as? Int
+    let mode = try FileManager.default.attributesOfItem(atPath: location.directory.path)[.posixPermissions] as? Int
     #expect(mode == 0o700)
     _ = try ReviewStore.open(at: location, role: .client)
   }
 
   @Test func theDatabaseUsesWriteAheadLoggingAndRecordsItsVersion() async throws {
-    let store = try TemporaryStore().store
+    let temporary = try TemporaryStore()
+    let store = temporary.store
     let (mode, version) = try await store.database.read { db in
       (try String.fetchOne(db, sql: "PRAGMA journal_mode"), try Int.fetchOne(db, sql: "PRAGMA user_version"))
     }
@@ -38,8 +39,8 @@ struct StoreDatabaseTests {
   }
 
   @Test func aClientRefusesADatabaseTheAppHasNotMigrated() throws {
-    let directory = URL(fileURLWithPath: NSTemporaryDirectory())
-      .appendingPathComponent("ReviewStoreTests-\(UUID().uuidString)", isDirectory: true)
+    let directory = temporaryFolder("ReviewStoreTests")
+    defer { try? FileManager.default.removeItem(at: directory) }
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let location = StoreLocation(directory: directory)
     // An empty database, as an older app would leave it before this schema existed.
@@ -138,6 +139,93 @@ struct StoreDatabaseTests {
     var seen = try await counts.next()
     while seen == 0 { seen = try await counts.next() }
     #expect(seen == 1)
+  }
+
+  /// Each scope uses exactly its own columns, whoever writes the row.
+  @Test func theSchemaRefusesMalformedComments() async throws {
+    let temporary = try TemporaryStore()
+    let review = try await temporary.store.startReview(for: .sample, base: sampleBase)
+    let columns = #"("reviewID", "scope", "path", "side", "startLine", "endLine", "quotedLines", "fileVersion", "body", "status", "author", "createdAt", "updatedAt")"#
+    let malformed = [
+      "line comment with no end": "\(review.id.rawValue), 'line', 'a', 'new', 3, NULL, 'x', 'abc', 'b'",
+      "line comment with no file version": "\(review.id.rawValue), 'line', 'a', 'new', 3, 3, 'x', NULL, 'b'",
+      "line comment with no quoted lines": "\(review.id.rawValue), 'line', 'a', 'new', 3, 3, NULL, 'abc', 'b'",
+      "line comment ending before it starts": "\(review.id.rawValue), 'line', 'a', 'new', 3, 2, 'x', 'abc', 'b'",
+      "file comment with lines": "\(review.id.rawValue), 'file', 'a', NULL, NULL, 9, NULL, NULL, 'b'",
+      "file comment with quoted lines": "\(review.id.rawValue), 'file', 'a', NULL, NULL, NULL, 'x', NULL, 'b'",
+      "review comment with a file version": "\(review.id.rawValue), 'review', NULL, NULL, NULL, NULL, NULL, 'zz', 'b'",
+      "empty body": "\(review.id.rawValue), 'review', NULL, NULL, NULL, NULL, NULL, NULL, ''",
+    ]
+    for (name, values) in malformed {
+      let sql = "INSERT INTO comments \(columns) VALUES (\(values), 'open', 'user', 'now', 'now')"
+      await #expect(throws: DatabaseError.self, "\(name)") {
+        try await temporary.store.write { db in try db.execute(sql: sql) }
+      }
+    }
+    // The well-formed versions are accepted.
+    try await temporary.store.write { db in
+      try db.execute(sql: "INSERT INTO comments \(columns) VALUES (\(review.id.rawValue), 'line', 'a', 'new', 3, 3, 'x', 'abc', 'b', 'open', 'user', 'now', 'now')")
+      try db.execute(sql: "INSERT INTO comments \(columns) VALUES (\(review.id.rawValue), 'file', 'a', NULL, NULL, NULL, NULL, 'abc', 'b', 'open', 'user', 'now', 'now')")
+    }
+  }
+
+  /// A sent comment never turns back into a draft: its round cannot be deleted alone. Deleting the whole
+  /// review still removes both.
+  @Test func aRoundCannotBeDeletedFromUnderItsComments() async throws {
+    let temporary = try TemporaryStore()
+    let store = temporary.store
+    let review = try await store.startReview(for: .sample, base: sampleBase)
+    let comment = try await store.addComment(.review, body: "Sent", to: review)
+    let round = try await store.send(review.id, headCommit: nil)
+
+    await #expect(throws: DatabaseError.self) {
+      try await store.write { db in try Round.find(round.id).delete().execute(db) }
+    }
+    #expect(try await store.comment(comment.id).roundID == round.id)
+
+    try await store.deleteReview(review.id)
+    let remaining = try await store.read { db in (try Round.all.fetchCount(db), try Comment.all.fetchCount(db)) }
+    #expect(remaining == (0, 0))
+  }
+
+  @Test func aStoreHasOneLocationWhateverItIsCalled() throws {
+    let real = temporaryFolder("ReviewStoreTests")
+    try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: real) }
+    let link = temporaryFolder("ReviewStoreTests-link")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+    defer { try? FileManager.default.removeItem(at: link) }
+
+    let direct = StoreLocation(directory: real)
+    let throughLink = StoreLocation(directory: link)
+    let notYetMade = StoreLocation(directory: link.appendingPathComponent("a/../b"))
+    #expect(direct == throughLink)
+    #expect(direct.databaseURL.path.hasPrefix("/private/"))
+    #expect(notYetMade.directory.path == direct.directory.appendingPathComponent("b").path)
+    #expect(
+      ChangeSignal(databasePath: direct.databaseURL.path) == ChangeSignal(databasePath: throughLink.databaseURL.path))
+  }
+
+  @Test func theConnectionOpensOnceAndRetriesAfterAFailure() async throws {
+    let directory = temporaryFolder("ReviewStoreTests")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let location = StoreLocation(directory: directory)
+    let client = ReviewStoreConnection(location: location, role: .client)
+
+    // No database yet, so the client cannot open it.
+    await #expect(throws: StoreError.noDatabase(location.databaseURL.path)) { try await client.store() }
+    #expect(await client.openStore == nil)
+
+    // Once the app has made it, the next request opens it, and every caller shares that store.
+    _ = try ReviewStore.open(at: location, role: .app)
+    let stores = try await withThrowingTaskGroup(of: ReviewStore.self) { group in
+      for _ in 0..<8 { group.addTask { try await client.store() } }
+      return try await group.reduce(into: [ReviewStore]()) { $0.append($1) }
+    }
+    #expect(Set(stores.map { ObjectIdentifier($0.database as AnyObject) }).count == 1)
+    #expect(await client.openStore != nil)
+
+    await #expect(throws: StoreError.self) { try await ReviewStoreConnection.unavailable("none").store() }
   }
 
   @Test func signalNamesDependOnTheDatabase() {

@@ -145,7 +145,6 @@ let project = Project(
         // Build order only: the CLI is copied into the bundle, not linked.
         .target(name: "DiffractionCLI"),
         .external(name: "Dependencies"),
-        .external(name: "SQLiteData"),
       ],
       settings: .settings(base: mainActorByDefault)
     ),

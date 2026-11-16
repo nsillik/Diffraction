@@ -5,7 +5,14 @@ import PackageDescription
   import ProjectDescription
 
   // External products default to static frameworks, so each executable gets one copy of each library.
-  let packageSettings = PackageSettings(productTypes: [:])
+  let packageSettings = PackageSettings(
+    productTypes: [:],
+    targetSettings: [
+      // Test support links the Testing framework, which needs macOS 14. The package declares macOS 10.15,
+      // so the linker warns. Tests run on the app's own minimum, macOS 26.
+      "IssueReportingTestSupport": .settings(base: ["MACOSX_DEPLOYMENT_TARGET": "26.0"])
+    ]
+  )
 #endif
 
 let package = Package(

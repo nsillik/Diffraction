@@ -91,7 +91,7 @@ The database has four tables, created in milestone 2.
 - Replies and status changes take effect at once. They are not held for the next send.
 - A status is open, addressed, or resolved. An agent may only mark a thread addressed, and a resolved thread stays resolved when an agent replies to it.
 - A line comment's file content is written into the review's object folder before its row, so a row never names a missing object.
-- Deleting a review deletes its rows and its object folder.
+- Deleting a review deletes its rows and its object folder. A closed review cannot be sent.
 
 ## Changes since my review
 

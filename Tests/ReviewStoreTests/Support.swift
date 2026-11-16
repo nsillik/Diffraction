@@ -4,22 +4,29 @@ import Testing
 
 @testable import ReviewStore
 
-/// A store in its own temporary folder, opened as the app opens it.
-struct TemporaryStore {
+/// A store in its own temporary folder, opened as the app opens it. The folder is removed afterwards.
+final class TemporaryStore: Sendable {
   let location: StoreLocation
   let store: ReviewStore
 
   init() throws {
-    let directory = URL(fileURLWithPath: NSTemporaryDirectory())
-      .appendingPathComponent("ReviewStoreTests-\(UUID().uuidString)", isDirectory: true)
-    location = StoreLocation(directory: directory)
+    location = StoreLocation(directory: temporaryFolder("ReviewStoreTests"))
     store = try ReviewStore.open(at: location, role: .app)
+  }
+
+  deinit {
+    try? FileManager.default.removeItem(at: location.directory)
   }
 
   /// Another connection to the same database, as another process would open it.
   func client() throws -> ReviewStore {
     try ReviewStore.open(at: location, role: .client)
   }
+}
+
+/// A new folder name under the temporary folder. Callers remove what they create.
+func temporaryFolder(_ prefix: String) -> URL {
+  URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
 }
 
 extension ReviewKey {

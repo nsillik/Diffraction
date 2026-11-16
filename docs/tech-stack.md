@@ -504,7 +504,11 @@ The code is in `Sources/ReviewStore/Store`.
 - On the signal, the app calls GRDB's `Database.notifyChanges(in: .fullDatabase)` in a write, and every observed query fetches again. It does the same whenever it becomes active.
 - The app hears its own writes too, which costs one extra fetch of each observed query.
 - A test writes from a second connection and waits for the first connection's observed query to change. Without the signal, the query never changes.
-- The app opens the store at launch. If that fails, the failure is logged and kept, and the diff viewer works without comments.
+- The app opens the store at launch, in the background through `ReviewStoreConnection`, because a pending migration can wait the whole busy timeout. The window does not wait for it.
+- A failed open is logged and not kept. The app tries again whenever it becomes active, and every caller of the connection tries again too, so the store becomes available once a lock is released. Until then the diff viewer works without comments.
+- A store's folder is resolved to its real path, so every process that names the same store, through a symlink or a relative `DIFFRACTION_STORE`, derives the same signal.
+- Migration 1's checks give each comment scope exactly its own columns. A line comment needs its range, quoted lines, and file version.
+- A round cannot be deleted while comments belong to it, so a sent comment never turns back into a draft. The check is deferred to the commit, so deleting a whole review still removes both.
 
 ## URL scheme
 
