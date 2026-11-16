@@ -28,7 +28,7 @@ The project is managed by Tuist, which is installed and pinned through mise.
 | Git | Running `git` and `gh`, resolving comparisons and PRs, and the parsed diff model. No UI. |
 | Diff viewer | UI only: the AppKit diff view and word-level highlights. |
 | Highlighting | Syntax highlighting: the Tree-sitter wrapper and its query files. No UI. |
-| Review store | The SQLite database, comments, reviews, anchoring, and change signalling. |
+| Review store | The SQLite database, comments, reviews, the review object folders, anchoring, and change signalling. |
 | App | SwiftUI shell, window models, image diff views. |
 | CLI | Launcher, review commands, MCP server. |
 
@@ -488,6 +488,23 @@ Schema changes follow these rules.
 - Every process checks the schema version before writing.
 - A process that finds a newer schema than it knows refuses to write.
 - The CLI and MCP tools then return an error that asks for a restart of the agent session or an update.
+- A process that finds an older schema than it knows also refuses, and asks the user to open Diffraction once. The CLI does not launch the app to migrate.
+
+### How milestone 2 builds it
+
+The code is in `Sources/ReviewStore/Store`.
+
+- The database is `diffraction.sqlite` in `~/Library/Application Support/Diffraction/`. The `DIFFRACTION_STORE` variable names another folder, for development and tests. It moves only the review store, not the CLI's handoff tokens.
+- `ReviewStore.open(role:)` opens it. The app role creates the folder with owner-only permissions and migrates. The client role, for the CLI and the MCP server, needs the database to exist already.
+- Each migration ends by setting `PRAGMA user_version`. Every read and write checks it inside its transaction, so a server that lives for days notices an app update.
+- GRDB 7, under SQLiteData, begins every write on a writable connection with `BEGIN IMMEDIATE`. A test checks that the write lock is held before the body runs.
+- The busy timeout is five seconds. A test runs 40 writes at once from two connections, and none fails.
+- The change signal is a Darwin notification, posted with `notify_post` after each commit. It needs no run loop, so a short-lived CLI call can post on its way out.
+- The notification's name includes a hash of the database path, so a test or development store never wakes an app that uses another database.
+- On the signal, the app calls GRDB's `Database.notifyChanges(in: .fullDatabase)` in a write, and every observed query fetches again. It does the same whenever it becomes active.
+- The app hears its own writes too, which costs one extra fetch of each observed query.
+- A test writes from a second connection and waits for the first connection's observed query to change. Without the signal, the query never changes.
+- The app opens the store at launch. If that fails, the failure is logged and kept, and the diff viewer works without comments.
 
 ## URL scheme
 
@@ -577,9 +594,6 @@ The CLI proves to the app that the user ran it, so a repo opened from the termin
 - **Query quality**: some languages ship few highlight patterns; expect more local queries for the main languages, like TypeScript's.
 - **Header files**: `.h` is ambiguous between C, C++, and Objective-C, and `.gitattributes` language overrides are not built.
 - **Intel Macs**: building for Apple silicon only halves the installed size of the grammars.
-- **External-change refresh**: confirm the exact API for telling the database library that another process wrote, and choose between Darwin `notify_post` and `DistributedNotificationCenter`.
-- **Transaction kind**: confirm that SQLiteData's default write transaction is immediate, or set it.
-- **Older schema seen by the CLI**: after an app update, the CLI can be newer than the database until the app runs; decide whether the CLI launches the app to migrate or refuses to write.
 - **Filter drivers**: `.gitattributes` filters, such as Git LFS, run a configured command when git hashes a working-tree file; decide whether trust confirmation is enough protection.
 - **Bundle identifier**: `dev.diffraction.Diffraction` is a placeholder; choose the real one before Developer ID signing.
 - **macOS 26 testing**: development and the spike ran on macOS 27; set up a macOS 26 machine or VM.

@@ -1,0 +1,404 @@
+import CryptoKit
+import Dependencies
+import Foundation
+import Git
+import SQLiteData
+
+/// Identifies the draft review for a comparison: one per comparison in each worktree.
+public struct ReviewKey: Hashable, Sendable {
+  public var commonDirectory: String
+  public var worktree: String
+  public var comparison: Comparison
+
+  public init(commonDirectory: String, worktree: String, comparison: Comparison) {
+    self.commonDirectory = commonDirectory
+    self.worktree = worktree
+    self.comparison = comparison
+  }
+
+  public init(repository: Repository, comparison: Comparison) {
+    self.init(commonDirectory: repository.commonDirectory, worktree: repository.topLevel, comparison: comparison)
+  }
+
+  /// The name of the repository's folder of review objects: a readable name, then a hash of the common
+  /// directory, so two repositories with the same name never share a folder.
+  public var repositoryKey: String {
+    let parent = (commonDirectory as NSString).lastPathComponent == ".git"
+      ? ((commonDirectory as NSString).deletingLastPathComponent as NSString).lastPathComponent
+      : (commonDirectory as NSString).lastPathComponent
+    let readable = String(
+      parent.unicodeScalars.map { scalar -> Character in
+        scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || "._-".unicodeScalars.contains(scalar))
+          ? Character(scalar) : "_"
+      }
+      .prefix(40))
+    let digest = SHA256.hash(data: Data(commonDirectory.utf8)).prefix(8).map { String(format: "%02x", $0) }
+    return (readable.isEmpty ? "repository" : readable) + "-" + digest.joined()
+  }
+}
+
+/// Who makes a change.
+public enum Participant: Hashable, Sendable {
+  case user
+  /// An agent, with its session id if it gave one.
+  case agent(session: String?)
+
+  public var author: Author {
+    switch self {
+    case .user: .user
+    case .agent: .agent
+    }
+  }
+
+  public var session: String? {
+    switch self {
+    case .user: nil
+    case let .agent(session): session
+    }
+  }
+}
+
+/// Where a new comment points.
+public enum CommentAnchor: Sendable {
+  /// The whole review.
+  case review
+  /// A whole file, by its display path.
+  case file(path: String)
+  /// Lines on one side of a file. `content` is that side's whole text, as the diff showed it. It is kept in the
+  /// review's object folder, so the comment always knows what it referred to.
+  case lines(path: String, side: CommentSide, lines: ClosedRange<Int>, content: FileContent)
+}
+
+/// A thread: a comment and its replies, oldest first.
+public struct ReviewThread: Hashable, Sendable, Identifiable {
+  public var comment: Comment
+  public var replies: [Reply]
+
+  public init(comment: Comment, replies: [Reply]) {
+    self.comment = comment
+    self.replies = replies
+  }
+
+  public var id: CommentID { comment.id }
+}
+
+extension ReviewStore {
+  // MARK: Reviews
+
+  /// The open review for a comparison, if one has been started.
+  @concurrent public func draftReview(for key: ReviewKey) async throws -> Review? {
+    try await read { db in try Review.openReview(for: key).fetchOne(db) }
+  }
+
+  /// The open review for a comparison, started now if there is none. A new review pins `base`.
+  ///
+  /// Two windows or processes starting the same review at once get the same one: the lookup and the insert
+  /// share one immediate transaction, and a unique index allows one open review per comparison.
+  @concurrent public func startReview(for key: ReviewKey, base: ObjectID) async throws -> Review {
+    @Dependency(\.date.now) var now
+    return try await write { db in
+      if let existing = try Review.openReview(for: key).fetchOne(db) { return existing }
+      return try Review.insert {
+        Review.Draft(
+          repositoryKey: key.repositoryKey, commonDirectory: key.commonDirectory, worktree: key.worktree,
+          comparison: key.comparison.storageKey, base: base.rawValue, objectFormat: ObjectFormat(of: base),
+          createdAt: now)
+      }
+      .returning(\.self)
+      .fetchOne(db)!
+    }
+  }
+
+  @concurrent public func review(_ id: ReviewID) async throws -> Review {
+    try await read { db in
+      guard let review = try Review.find(id).fetchOne(db) else { throw StoreError.reviewNotFound(id) }
+      return review
+    }
+  }
+
+  /// Every review, newest first.
+  @concurrent public func reviews() async throws -> [Review] {
+    try await read { db in try Review.order { $0.id.desc() }.fetchAll(db) }
+  }
+
+  /// Closes a review, so its comparison's next comment starts a new one.
+  @concurrent public func closeReview(_ id: ReviewID) async throws {
+    @Dependency(\.date.now) var now
+    try await write { db in
+      guard try Review.find(id).fetchOne(db) != nil else { throw StoreError.reviewNotFound(id) }
+      try Review.find(id).update { $0.closedAt = #bind(now) }.execute(db)
+    }
+  }
+
+  /// Deletes a review, its comments, and its objects.
+  @concurrent public func deleteReview(_ id: ReviewID) async throws {
+    let review = try await write { db in
+      guard let review = try Review.find(id).fetchOne(db) else { throw StoreError.reviewNotFound(id) }
+      try Review.find(id).delete().execute(db)
+      return review
+    }
+    do {
+      try objects.removeObjects(of: review)
+    } catch {
+      throw StoreError.objects(error)
+    }
+  }
+
+  // MARK: Comments
+
+  /// Adds a comment to a review. A comment starts as a draft, which no agent sees until it is sent.
+  ///
+  /// A line comment's file content is written into the review's object folder first, so the row never names
+  /// an object that is not there.
+  @concurrent public func addComment(
+    _ anchor: CommentAnchor, body: String, to review: Review, by participant: Participant = .user
+  ) async throws -> Comment {
+    let body = try Self.validBody(body)
+    @Dependency(\.date.now) var now
+    var draft = Comment.Draft(
+      reviewID: review.id, scope: .review, body: body, status: .open, author: participant.author,
+      authorSession: participant.session, createdAt: now, updatedAt: now)
+
+    switch anchor {
+    case .review:
+      break
+    case let .file(path):
+      draft.scope = .file
+      draft.path = path
+    case let .lines(path, side, lines, content):
+      guard lines.lowerBound >= 1, lines.upperBound <= content.lineCount else {
+        throw StoreError.invalidAnchor(
+          "Lines \(lines.lowerBound) to \(lines.upperBound) are outside \(path), which has \(content.lineCount).")
+      }
+      let stored = content.storedBytes
+      let version: ObjectID
+      do {
+        version = try objects.writeBlob(stored, format: review.objectFormat, into: objects.directory(for: review))
+      } catch {
+        throw StoreError.objects(error)
+      }
+      if version != content.id {
+        // The bytes are kept under the id they hash to, so the comment still reads them back correctly.
+        reportIssue("The content of \(path) hashed to \(version.short), not \(content.id.short).")
+      }
+      draft.scope = .line
+      draft.path = path
+      draft.side = side
+      draft.startLine = lines.lowerBound
+      draft.endLine = lines.upperBound
+      draft.quotedLines = lines.map { content.line($0) }.joined(separator: "\n")
+      draft.fileVersion = version.rawValue
+    }
+
+    let insert = draft
+    return try await write { db in
+      guard try Review.find(review.id).fetchOne(db) != nil else { throw StoreError.reviewNotFound(review.id) }
+      return try Comment.insert { insert }.returning(\.self).fetchOne(db)!
+    }
+  }
+
+  /// Changes the text of the user's own comment.
+  @concurrent public func editComment(_ id: CommentID, body: String) async throws {
+    let body = try Self.validBody(body)
+    @Dependency(\.date.now) var now
+    try await write { db in
+      guard try Comment.find(id).where({ $0.author.eq(Author.user) }).fetchOne(db) != nil else {
+        throw StoreError.commentNotFound(id)
+      }
+      try Comment.find(id).update {
+        $0.body = body
+        $0.updatedAt = now
+      }
+      .execute(db)
+    }
+  }
+
+  /// Deletes a comment and its replies. Its file content stays in the review's folder until the review goes.
+  @concurrent public func deleteComment(_ id: CommentID) async throws {
+    try await write { db in
+      guard try Comment.find(id).fetchOne(db) != nil else { throw StoreError.commentNotFound(id) }
+      try Comment.find(id).delete().execute(db)
+    }
+  }
+
+  /// The comment with this id. An agent never sees drafts.
+  @concurrent public func comment(_ id: CommentID, visibleTo participant: Participant = .user) async throws -> Comment {
+    try await read { db in try Self.visibleComment(id, to: participant, db) }
+  }
+
+  // MARK: Replies and status
+
+  /// Adds a reply to a thread, and optionally changes the thread's status in the same transaction.
+  ///
+  /// An agent may only mark a thread addressed. A resolved thread stays resolved when an agent replies.
+  @concurrent public func reply(
+    to id: CommentID, body: String, by participant: Participant, setting status: CommentStatus? = nil
+  ) async throws -> Reply {
+    let body = try Self.validBody(body)
+    if case .agent = participant, let status, status != .addressed {
+      throw StoreError.notAllowed("An agent can mark a comment addressed, but only the user can resolve or reopen it.")
+    }
+    @Dependency(\.date.now) var now
+    return try await write { db in
+      let comment = try Self.visibleComment(id, to: participant, db)
+      let reply = try Reply.insert {
+        Reply.Draft(
+          commentID: id, body: body, author: participant.author, authorSession: participant.session, createdAt: now)
+      }
+      .returning(\.self)
+      .fetchOne(db)!
+      if let status, let next = Self.nextStatus(of: comment, to: status, by: participant), next != comment.status {
+        try Comment.find(id).update {
+          $0.status = next
+          $0.updatedAt = now
+        }
+        .execute(db)
+      }
+      return reply
+    }
+  }
+
+  /// Sets the status of several comments in one transaction, and returns them as they now stand.
+  ///
+  /// An agent may only mark comments addressed, and a resolved comment stays resolved. Every id must name a
+  /// comment the participant can see, or nothing changes.
+  @concurrent public func setStatus(
+    _ status: CommentStatus, of ids: [CommentID], by participant: Participant
+  ) async throws -> [Comment] {
+    if case .agent = participant, status != .addressed {
+      throw StoreError.notAllowed("An agent can mark a comment addressed, but only the user can resolve or reopen it.")
+    }
+    @Dependency(\.date.now) var now
+    return try await write { db in
+      var result: [Comment] = []
+      for id in ids {
+        var comment = try Self.visibleComment(id, to: participant, db)
+        if let next = Self.nextStatus(of: comment, to: status, by: participant), next != comment.status {
+          try Comment.find(id).update {
+            $0.status = next
+            $0.updatedAt = now
+          }
+          .execute(db)
+          comment.status = next
+          comment.updatedAt = now
+        }
+        result.append(comment)
+      }
+      return result
+    }
+  }
+
+  // MARK: Rounds
+
+  /// Sends a review: closes a round, and the review's draft comments join it. Returns the new round.
+  ///
+  /// Milestone 2 records the time and HEAD. Snapshots of the diff arrive in milestone 3.
+  @concurrent public func send(_ reviewID: ReviewID, headCommit: String?) async throws -> Round {
+    @Dependency(\.date.now) var now
+    return try await write { db in
+      guard try Review.find(reviewID).fetchOne(db) != nil else { throw StoreError.reviewNotFound(reviewID) }
+      let last = try Round.where { $0.reviewID.eq(reviewID) }.select { $0.number.max() }.fetchOne(db) ?? nil
+      let round = try Round.insert {
+        Round.Draft(reviewID: reviewID, number: (last ?? 0) + 1, sentAt: now, headCommit: headCommit)
+      }
+      .returning(\.self)
+      .fetchOne(db)!
+      try Comment.where { $0.reviewID.eq(reviewID) && $0.roundID.is(nil) }
+        .update { $0.roundID = #bind(round.id) }
+        .execute(db)
+      return round
+    }
+  }
+
+  /// The review's rounds, oldest first.
+  @concurrent public func rounds(of reviewID: ReviewID) async throws -> [Round] {
+    try await read { db in try Round.where { $0.reviewID.eq(reviewID) }.order(by: \.number).fetchAll(db) }
+  }
+
+  /// Records that an agent read the review, on its latest round. The first reader since the send is kept.
+  /// Returns the round, or nil if the review has never been sent.
+  @discardableResult
+  @concurrent public func markPickedUp(_ reviewID: ReviewID, by session: String?) async throws -> Round? {
+    @Dependency(\.date.now) var now
+    return try await write { db in
+      guard try Review.find(reviewID).fetchOne(db) != nil else { throw StoreError.reviewNotFound(reviewID) }
+      let latest = Round.where { $0.reviewID.eq(reviewID) }.order { $0.number.desc() }
+      guard var round = try latest.fetchOne(db) else { return nil }
+      if round.pickedUpAt == nil {
+        try Round.find(round.id).update {
+          $0.pickedUpAt = #bind(now)
+          $0.pickedUpBy = #bind(session)
+        }
+        .execute(db)
+        round.pickedUpAt = now
+        round.pickedUpBy = session
+      }
+      return round
+    }
+  }
+
+  // MARK: Threads
+
+  /// A review's threads, in the order they were written. Drafts are left out unless asked for.
+  @concurrent public func threads(in reviewID: ReviewID, includingDrafts: Bool) async throws -> [ReviewThread] {
+    try await read { db in try Self.threads(in: reviewID, includingDrafts: includingDrafts, db) }
+  }
+
+  /// The thread a comment starts. An agent never sees drafts.
+  @concurrent public func thread(
+    _ id: CommentID, visibleTo participant: Participant = .user
+  ) async throws -> ReviewThread {
+    try await read { db in
+      let comment = try Self.visibleComment(id, to: participant, db)
+      let replies = try Reply.where { $0.commentID.eq(id) }.order(by: \.id).fetchAll(db)
+      return ReviewThread(comment: comment, replies: replies)
+    }
+  }
+
+  static func threads(in reviewID: ReviewID, includingDrafts: Bool, _ db: Database) throws -> [ReviewThread] {
+    guard try Review.find(reviewID).fetchOne(db) != nil else { throw StoreError.reviewNotFound(reviewID) }
+    let comments = try Comment.where { $0.reviewID.eq(reviewID) && (includingDrafts || $0.roundID.isNot(nil)) }
+      .order(by: \.id)
+      .fetchAll(db)
+    let replies = try Reply.join(Comment.all) { $0.commentID.eq($1.id) }
+      .where { $1.reviewID.eq(reviewID) }
+      .order { reply, _ in reply.id }
+      .select { reply, _ in reply }
+      .fetchAll(db)
+    let byComment = Dictionary(grouping: replies, by: \.commentID)
+    return comments.map { ReviewThread(comment: $0, replies: byComment[$0.id] ?? []) }
+  }
+
+  // MARK: Rules
+
+  static func validBody(_ body: String) throws(StoreError) -> String {
+    guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw .emptyBody }
+    return body
+  }
+
+  /// A comment the participant may see and act on. Agents never see drafts.
+  static func visibleComment(_ id: CommentID, to participant: Participant, _ db: Database) throws -> Comment {
+    guard let comment = try Comment.find(id).fetchOne(db) else { throw StoreError.commentNotFound(id) }
+    if case .agent = participant, comment.isDraft { throw StoreError.commentNotFound(id) }
+    return comment
+  }
+
+  /// The status a change leaves a comment in, or nil if the comment keeps its status.
+  static func nextStatus(of comment: Comment, to status: CommentStatus, by participant: Participant)
+    -> CommentStatus?
+  {
+    switch participant {
+    case .user: status
+    case .agent: comment.status == .resolved ? nil : status
+    }
+  }
+}
+
+extension Review {
+  static func openReview(for key: ReviewKey) -> Where<Review> {
+    Review.where {
+      $0.commonDirectory.eq(key.commonDirectory) && $0.worktree.eq(key.worktree)
+        && $0.comparison.eq(key.comparison.storageKey) && $0.closedAt.is(nil)
+    }
+  }
+}

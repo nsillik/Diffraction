@@ -1,0 +1,303 @@
+import Foundation
+import Git
+import SQLiteData
+
+// The review store's tables (see docs/agentic-features.md, "Review model" and "Storage").
+//
+// Ids are integers that never repeat, because agents and people name them as `r3` and `c12`. A prompt
+// copied an hour ago must never point at a different review whose id was reused.
+
+/// A review: the comments on one comparison in one worktree, against a pinned base.
+@Table public struct Review: Identifiable, Hashable, Sendable {
+  public let id: ReviewID
+  /// Names the review's folder of git objects. Derived from the common directory when the review starts,
+  /// then kept, so the folder stays put if the repository is later relinked.
+  public var repositoryKey: String
+  /// The git directory shared by all worktrees of the repository. Reviews are keyed by it.
+  public var commonDirectory: String
+  /// The top level of the worktree the review was started in.
+  public var worktree: String
+  /// What the user asked to compare, as ``Comparison/storageKey`` spells it.
+  public var comparison: String
+  /// The base the review pinned when it started. Every round compares against it.
+  public var base: String
+  public var objectFormat: ObjectFormat
+  public var createdAt: Date
+  /// When the review was closed. A closed review is no longer the draft for its comparison.
+  public var closedAt: Date?
+
+  public init(
+    id: ReviewID, repositoryKey: String, commonDirectory: String, worktree: String, comparison: String,
+    base: String, objectFormat: ObjectFormat, createdAt: Date, closedAt: Date? = nil
+  ) {
+    self.id = id
+    self.repositoryKey = repositoryKey
+    self.commonDirectory = commonDirectory
+    self.worktree = worktree
+    self.comparison = comparison
+    self.base = base
+    self.objectFormat = objectFormat
+    self.createdAt = createdAt
+    self.closedAt = closedAt
+  }
+}
+
+/// One "Send to agent". Sending closes a round: the review's draft comments join it.
+///
+/// Milestone 2 records only when a round was sent and whether an agent picked it up. Snapshots arrive in
+/// milestone 3 (see docs/agentic-features.md, "Changes since my review").
+@Table public struct Round: Identifiable, Hashable, Sendable {
+  public let id: RoundID
+  public var reviewID: ReviewID
+  /// 1 for the first send of a review, then 2, and so on.
+  public var number: Int
+  public var sentAt: Date
+  /// HEAD when the round was sent, since the agent may commit. Nil for an unborn HEAD.
+  public var headCommit: String?
+  /// The tree of the diff the user last saw. Written from milestone 3.
+  public var snapshotTree: String?
+  /// When an agent first read the review after this round was sent.
+  public var pickedUpAt: Date?
+  /// The agent session that picked the round up, from `CLAUDE_CODE_SESSION_ID`.
+  public var pickedUpBy: String?
+
+  public init(
+    id: RoundID, reviewID: ReviewID, number: Int, sentAt: Date, headCommit: String? = nil,
+    snapshotTree: String? = nil, pickedUpAt: Date? = nil, pickedUpBy: String? = nil
+  ) {
+    self.id = id
+    self.reviewID = reviewID
+    self.number = number
+    self.sentAt = sentAt
+    self.headCommit = headCommit
+    self.snapshotTree = snapshotTree
+    self.pickedUpAt = pickedUpAt
+    self.pickedUpBy = pickedUpBy
+  }
+}
+
+/// A thread's first comment. Its id names the whole thread.
+@Table public struct Comment: Identifiable, Hashable, Sendable {
+  public let id: CommentID
+  public var reviewID: ReviewID
+  /// The round the comment was sent in. Nil while it is a draft, which no agent sees.
+  public var roundID: RoundID?
+  public var scope: CommentScope
+  /// The file's display path, for line and file comments.
+  public var path: String?
+  /// The side a line comment anchors to.
+  public var side: CommentSide?
+  /// The first and last line of a line comment, 1-based and inclusive, in ``fileVersion``.
+  public var startLine: Int?
+  public var endLine: Int?
+  /// The commented lines as they read when the comment was written, joined with newlines.
+  public var quotedLines: String?
+  /// The blob id of the whole file the comment was written against, kept in the review's object folder.
+  public var fileVersion: String?
+  /// Markdown.
+  public var body: String
+  public var status: CommentStatus
+  public var author: Author
+  /// The agent session that wrote the comment, if an agent did.
+  public var authorSession: String?
+  public var createdAt: Date
+  public var updatedAt: Date
+
+  public init(
+    id: CommentID, reviewID: ReviewID, roundID: RoundID? = nil, scope: CommentScope, path: String? = nil,
+    side: CommentSide? = nil, startLine: Int? = nil, endLine: Int? = nil, quotedLines: String? = nil,
+    fileVersion: String? = nil, body: String, status: CommentStatus = .open, author: Author = .user,
+    authorSession: String? = nil, createdAt: Date, updatedAt: Date
+  ) {
+    self.id = id
+    self.reviewID = reviewID
+    self.roundID = roundID
+    self.scope = scope
+    self.path = path
+    self.side = side
+    self.startLine = startLine
+    self.endLine = endLine
+    self.quotedLines = quotedLines
+    self.fileVersion = fileVersion
+    self.body = body
+    self.status = status
+    self.author = author
+    self.authorSession = authorSession
+    self.createdAt = createdAt
+    self.updatedAt = updatedAt
+  }
+
+  /// Whether the comment is still a draft, which only the user sees.
+  public var isDraft: Bool { roundID == nil }
+
+  /// The commented lines, for line comments.
+  public var lines: ClosedRange<Int>? {
+    guard let startLine, let endLine, startLine <= endLine else { return nil }
+    return startLine...endLine
+  }
+}
+
+/// A later message in a thread, from the user or an agent.
+@Table public struct Reply: Identifiable, Hashable, Sendable {
+  public let id: ReplyID
+  public var commentID: CommentID
+  /// Markdown.
+  public var body: String
+  public var author: Author
+  public var authorSession: String?
+  public var createdAt: Date
+
+  public init(
+    id: ReplyID, commentID: CommentID, body: String, author: Author, authorSession: String? = nil,
+    createdAt: Date
+  ) {
+    self.id = id
+    self.commentID = commentID
+    self.body = body
+    self.author = author
+    self.authorSession = authorSession
+    self.createdAt = createdAt
+  }
+}
+
+// Drafts cross into the database's queue. Their fields are all Sendable.
+extension Comment.Draft: Sendable {}
+
+// MARK: - Ids
+
+/// A review's id, shown as `r3`.
+public struct ReviewID: Hashable, Sendable, Comparable, QueryBindable, RawRepresentable, CustomStringConvertible {
+  public var rawValue: Int64
+  public init(rawValue: Int64) { self.rawValue = rawValue }
+  public init(_ rawValue: Int64) { self.rawValue = rawValue }
+
+  /// Parses `r3`, `R3`, or `3`.
+  public init?(text: some StringProtocol) {
+    guard let value = parsePrefixedID(text, prefix: "r") else { return nil }
+    self.rawValue = value
+  }
+
+  public var description: String { "r\(rawValue)" }
+  public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
+/// A comment's id, shown as `c12`. It also names the comment's thread.
+public struct CommentID: Hashable, Sendable, Comparable, QueryBindable, RawRepresentable, CustomStringConvertible {
+  public var rawValue: Int64
+  public init(rawValue: Int64) { self.rawValue = rawValue }
+  public init(_ rawValue: Int64) { self.rawValue = rawValue }
+
+  /// Parses `c12`, `C12`, or `12`.
+  public init?(text: some StringProtocol) {
+    guard let value = parsePrefixedID(text, prefix: "c") else { return nil }
+    self.rawValue = value
+  }
+
+  public var description: String { "c\(rawValue)" }
+  public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
+public struct RoundID: Hashable, Sendable, QueryBindable, RawRepresentable {
+  public var rawValue: Int64
+  public init(rawValue: Int64) { self.rawValue = rawValue }
+  public init(_ rawValue: Int64) { self.rawValue = rawValue }
+}
+
+public struct ReplyID: Hashable, Sendable, Comparable, QueryBindable, RawRepresentable {
+  public var rawValue: Int64
+  public init(rawValue: Int64) { self.rawValue = rawValue }
+  public init(_ rawValue: Int64) { self.rawValue = rawValue }
+  public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
+/// Accepts an optional one-letter prefix in either case, then 1 to 18 digits.
+private func parsePrefixedID(_ text: some StringProtocol, prefix: Character) -> Int64? {
+  var digits = Substring(text.trimmingCharacters(in: .whitespaces))
+  if let first = digits.first, first.lowercased() == String(prefix) { digits = digits.dropFirst() }
+  guard (1...18).contains(digits.count), digits.allSatisfy({ $0.isASCII && $0.isNumber }),
+    let value = Int64(digits), value > 0
+  else { return nil }
+  return value
+}
+
+// MARK: - Values
+
+/// What a comment is about.
+public enum CommentScope: String, Hashable, Sendable, QueryBindable, CaseIterable {
+  /// One line or a range of lines on one side of a file.
+  case line
+  /// A whole file.
+  case file
+  /// The whole review.
+  case review
+}
+
+/// The side of the diff a line comment anchors to.
+public enum CommentSide: String, Hashable, Sendable, QueryBindable, CaseIterable {
+  /// The base the review compares against.
+  case old
+  /// The current code.
+  case new
+
+  public init(_ side: DiffSide) {
+    self = side == .old ? .old : .new
+  }
+
+  public var diffSide: DiffSide { self == .old ? .old : .new }
+}
+
+/// Where a thread stands. Agents mark threads addressed. Only the user resolves them.
+public enum CommentStatus: String, Hashable, Sendable, QueryBindable, CaseIterable {
+  case open
+  case addressed
+  case resolved
+}
+
+/// Who wrote a comment or reply.
+public enum Author: String, Hashable, Sendable, QueryBindable, CaseIterable {
+  case user
+  case agent
+}
+
+/// The hash a repository uses for object ids.
+public enum ObjectFormat: String, Hashable, Sendable, QueryBindable, CaseIterable {
+  case sha1
+  case sha256
+
+  /// The format of an id, by its length.
+  public init(of id: ObjectID) {
+    self = id.rawValue.utf8.count == 64 ? .sha256 : .sha1
+  }
+}
+
+// MARK: - Comparisons
+
+extension Comparison {
+  /// How a review stores its comparison: `worktree`, `staged`, `rev:<revision>`, or `pr:<number>`.
+  public var storageKey: String {
+    switch self {
+    case .workingTree: "worktree"
+    case .staged: "staged"
+    case let .revision(revision): "rev:\(revision)"
+    case let .pullRequest(number): "pr:\(number)"
+    }
+  }
+
+  public init?(storageKey: String) {
+    switch storageKey {
+    case "worktree": self = .workingTree
+    case "staged": self = .staged
+    case _ where storageKey.hasPrefix("rev:") && storageKey.count > 4:
+      self = .revision(String(storageKey.dropFirst(4)))
+    case _ where storageKey.hasPrefix("pr:"):
+      guard let number = Int(storageKey.dropFirst(3)), number > 0 else { return nil }
+      self = .pullRequest(number)
+    default: return nil
+    }
+  }
+}
+
+extension Review {
+  /// The comparison, or nil if a newer version of Diffraction stored a kind this one does not know.
+  public var parsedComparison: Comparison? { Comparison(storageKey: comparison) }
+}

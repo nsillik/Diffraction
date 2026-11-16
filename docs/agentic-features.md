@@ -71,6 +71,28 @@ GitHub's stricter rule, where any changed line outdates a comment, would have ou
 - Reviews are keyed by the git common directory, so all worktrees of a repo share a store.
 - The app, the CLI, and the MCP server all use the same database.
 
+### Schema
+
+The database has four tables, created in milestone 2.
+
+| Table | Holds |
+|---|---|
+| `reviews` | The common directory, the worktree, the comparison's symbolic spec, the pinned base, the object format, and when the review was closed, if it was. |
+| `rounds` | Each send: its number, time, and HEAD, and which agent session picked it up and when. Snapshots are added in milestone 3. |
+| `comments` | A thread's first comment: scope, path, side, line range, quoted lines, file version, body, status, author, and the round it was sent in. |
+| `replies` | Later messages in a thread, by the user or an agent. |
+
+- Ids are integers that are never reused. People and agents write them as `r3` and `c12`, and a comment's id also names its thread.
+- An author is the user or an agent. An agent's comments and replies record its session id when it gives one.
+- The draft for a comparison is its open review in that worktree. A unique index allows only one, so two windows or processes starting it at once share it.
+- Closing a review ends it as the draft. The comparison's next comment starts a new review with a new base.
+- A new comment is a draft until it is sent. Sending closes a round, and the review's drafts join it.
+- Agents never see drafts. To an agent, a draft's id does not exist.
+- Replies and status changes take effect at once. They are not held for the next send.
+- A status is open, addressed, or resolved. An agent may only mark a thread addressed, and a resolved thread stays resolved when an agent replies to it.
+- A line comment's file content is written into the review's object folder before its row, so a row never names a missing object.
+- Deleting a review deletes its rows and its object folder.
+
 ## Changes since my review
 
 - Closing a round records the diff the user last saw: the pinned base plus the new-side files on screen.
