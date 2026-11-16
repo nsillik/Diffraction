@@ -12,6 +12,9 @@ public actor LiveDocumentRefresher: DocumentRefresher {
   public private(set) var delay: Duration
   private let update: @Sendable (_ previous: DiffDocument) async throws -> DocumentUpdate
   private let remember: (@Sendable (_ document: DiffDocument) -> Void)?
+  /// Holds the blobs of the document on screen, so superseded working-tree versions leave the caches.
+  private let retention: ContentRetention?
+  private let holder: ContentRetention.Holder?
   /// When the first change not yet covered by a job arrived. Non-nil means a job is due.
   private var firstPending: ContinuousClock.Instant?
   private var streamEnded = false
@@ -24,11 +27,14 @@ public actor LiveDocumentRefresher: DocumentRefresher {
     changes: AsyncStream<RepositoryChange>,
     delay: Duration = .milliseconds(30),
     remember: (@Sendable (_ document: DiffDocument) -> Void)? = nil,
+    retention: ContentRetention? = nil,
     update: @escaping @Sendable (_ previous: DiffDocument) async throws -> DocumentUpdate
   ) {
     self.delay = delay
     self.update = update
     self.remember = remember
+    self.retention = retention
+    self.holder = retention?.makeHolder()
     consumer.start { [weak self] in
       for await change in changes {
         guard let self else { return }
@@ -40,6 +46,7 @@ public actor LiveDocumentRefresher: DocumentRefresher {
 
   deinit {
     consumer.cancel()
+    if let retention, let holder { retention.release(holder) }
   }
 
   public func next(after document: DiffDocument) async throws -> DocumentUpdate {
@@ -49,6 +56,9 @@ public actor LiveDocumentRefresher: DocumentRefresher {
     // Before waiting: what the job will need from this document, such as its untracked files, must not
     // depend on a shared cache that can be evicted meanwhile.
     remember?(document)
+    // The document passed in is the one on screen: what it shows stays, and what the window showed before
+    // and no longer does can leave the caches.
+    if let retention, let holder { retention.hold(document.blobs, by: holder) }
     if repositoryMoved { throw RefreshError.repositoryMoved }
     if firstPending == nil {
       if streamEnded { throw RefreshError.watcherStopped }
@@ -233,7 +243,7 @@ extension RefreshClient {
       let cache = DiffClient.sharedCache
       let untracked = UntrackedVersions()
       return LiveDocumentRefresher(
-        changes: watcher.changes(repository), remember: { untracked.keep($0, from: cache) }
+        changes: watcher.changes(repository), remember: { untracked.keep($0, from: cache) }, retention: .shared
       ) { previous in
         try await Git(tools: tools.environment()).update(
           from: previous, in: repository, cache: cache, untracked: untracked)

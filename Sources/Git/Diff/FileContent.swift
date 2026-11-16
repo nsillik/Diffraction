@@ -40,6 +40,11 @@ public struct FileContent: Equatable, Sendable {
 
   public var lineCount: Int { lineStarts.count - 1 }
 
+  /// Heap bytes held: the text and its line index. Caches count this against their bounds.
+  public var memoryBytes: Int {
+    bytes.capacity + lineStarts.capacity * MemoryLayout<UInt32>.stride + MemoryLayout<FileContent>.stride
+  }
+
   /// Whether the last line ends with a newline. Empty content counts as ending with one.
   public var endsWithNewline: Bool { bytes.last.map { $0 == 0x0A } ?? true }
 

@@ -3,7 +3,7 @@ extension HighlightClient {
   ///
   /// Each call to `highlight` starts its own workers. Cached results are yielded first, in request order.
   static func live(
-    cache: HighlightCache = HighlightCache(),
+    cache: HighlightCache = HighlightCache(retention: .shared),
     options: HighlightOptions = HighlightOptions(),
     width: Int = HighlightPool.defaultWidth
   ) -> HighlightClient {
