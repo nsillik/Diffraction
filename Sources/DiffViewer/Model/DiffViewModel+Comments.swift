@@ -21,6 +21,13 @@ extension DiffViewModel {
     view?.modelRequestsFocus()
   }
 
+  /// One side of a file's text as the diff shows it now, if it has loaded. A previous version shown while
+  /// it loads does not count.
+  public func loadedContent(file: Int, side: DiffSide) -> FileContent? {
+    guard document.files.indices.contains(file) else { return nil }
+    return text(file: file, side: side).content
+  }
+
   /// One side of a file's text, loading it first if needed. Nil if it cannot be loaded.
   public func content(file: Int, side: DiffSide) async -> FileContent? {
     guard document.files.indices.contains(file) else { return nil }

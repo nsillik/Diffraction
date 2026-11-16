@@ -45,7 +45,11 @@ Comment text is untrusted, because agents write it.
 - A link shows its address after its text, unless the text is the address, so a link cannot pass for another.
 - Only `http` and `https` links with a host open on click, in the default browser. Other links are text.
 - Nesting deeper than eight blocks is flattened to text.
-- Text over 256 KB, a line with more than 32 quote or list markers, or a run of more than 256 brackets or emphasis markers, is shown as plain text unparsed. The parser converts nested nodes recursively, so this bounds its stack depth.
+- The parser converts nested nodes recursively, so untrusted nesting could overflow a stack. Two limits stop that.
+  - Text over 256 KB, a line with more than 32 quote or list markers, or more than 2,000 inline openers (`*`, `_`, `~`, `[`) outside code fences, is shown as plain text, unparsed.
+  - Parsing runs on its own thread with a 64 MB stack, never on the main thread. The deepest nesting the limits allow parses there, and 2,000 nested levels had overflowed the main thread's 8 MB.
+- A link's address has invisible direction controls, such as U+202E, written out, so it reads in the order of its characters.
+- Each message is parsed once and cached, at most 512 messages, so typing in a thread parses nothing again. Until it is parsed, a message shows as plain text.
 
 The parser is Apple's [swift-markdown](https://github.com/swiftlang/swift-markdown) 0.9.0, over swift-cmark.
 
@@ -63,8 +67,10 @@ See [user experience](ux.md#adding-a-comment) for the ways to start one.
 - A new comment opens a composer in place: below its last line, below its file's header, or above the first file for the review.
 - Starting a comment where a composer is already open scrolls to that composer instead of opening a second.
 - Saving writes the comment as a draft. The composer stays until the saved thread is there to replace it.
+- A line comment keeps the text the composer opened on, with the composer's line numbers, even if the agent edits the file before it is saved. Re-anchoring then places it in the current code.
+- Escape closes a composer and keeps its text for that target until the app quits, so starting the same comment again brings it back. Cancel discards it.
+- Escape in a reply field keeps the reply and returns the keys to the diff. Cancel discards it.
 - Drafts live in the database, so they survive a relaunch, and a window opened later shows them.
-- A line comment keeps the side's whole text as it was shown, in the review's object folder.
 - The first comment on a comparison starts its review, pinning the base the diff shows.
 - In milestone 2 a thread stays at the line numbers it was written on. Following lines through live refresh arrives with the inspector, in the next pull request.
 
@@ -73,7 +79,7 @@ See [user experience](ux.md#adding-a-comment) for the ways to start one.
 - A thread shows its id, where it points, a Draft badge until it is sent, and its status as a word and a colour.
 - Resolve and Reopen are in the thread's header. A resolved thread collapses, and reopening expands it.
 - The user can reply to a thread once it is sent. Replies take effect at once.
-- The user can edit their own comment and delete a thread from the thread's menu.
+- The user can edit their own comment and delete a thread from the thread's menu. Deleting asks first, because it also deletes the replies.
 - A thread updates in place when an agent replies from another process. What the user is typing in it is kept.
 
 ### Anchoring

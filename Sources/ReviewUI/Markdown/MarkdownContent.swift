@@ -9,7 +9,12 @@ import Markdown
 /// - Images are never loaded. An image shows its description and its address as text.
 /// - A link keeps its text, and its address is shown after it when the two differ, so a link cannot pass
 ///   for another. Only `http` and `https` links are clickable.
+/// - A single newline breaks the line, as GitHub comments do, rather than joining lines as CommonMark does.
 /// - Deep nesting is flattened, and text that could make the parser recurse too deeply is shown as plain text.
+///
+/// The parser converts nested nodes recursively, so nesting is bounded twice: text with more inline openers
+/// than any real comment has is not parsed, and parsing runs on its own thread with a large stack (see
+/// ``parse(_:)``). Parse with ``parse(_:)``, never on the main actor.
 nonisolated public struct MarkdownContent: Hashable, Sendable {
   public var blocks: [MarkdownBlock]
 
@@ -41,28 +46,56 @@ nonisolated public struct MarkdownContent: Hashable, Sendable {
   /// A line with more container markers than this at its start is not parsed, because the parser converts
   /// nested blocks recursively.
   static let maximumLeadingMarkers = 32
-  /// A longer run of brackets or emphasis markers is not parsed, for the same reason with nested inlines.
-  static let maximumBracketRun = 256
+  /// More inline openers than this outside code fences, `*`, `_`, `~`, and `[`, is not parsed. Nested
+  /// inlines need openers, and 2,000 nested levels overflowed an 8 MB stack.
+  static let maximumInlineOpeners = 2_000
+  /// The stack of the thread that parses. Only the pages used are committed.
+  static let parserStackBytes = 64 << 20
 
   static func isSafeToParse(_ text: String) -> Bool {
     let bytes = Array(text.utf8)
     guard bytes.count <= maximumParsedBytes else { return false }
-    var run = 0
-    for byte in bytes {
-      if byte == UInt8(ascii: "[") || byte == UInt8(ascii: "*") || byte == UInt8(ascii: "_") {
-        run += 1
-        if run > maximumBracketRun { return false }
-      } else {
-        run = 0
-      }
-    }
+    var openers = 0
     var index = 0
+    var inFence = false
     while index < bytes.count {
+      let lineStart = index
       if leadingMarkers(bytes, from: &index) > maximumLeadingMarkers { return false }
-      while index < bytes.count, bytes[index] != UInt8(ascii: "\n") { index += 1 }
-      index += 1
+      var end = index
+      while end < bytes.count, bytes[end] != UInt8(ascii: "\n") { end += 1 }
+      // A line that opens or closes a fence, after any indentation, toggles code. Code is not parsed inline.
+      var first = lineStart
+      while first < end, bytes[first] == 0x20 || bytes[first] == 0x09 { first += 1 }
+      if end - first >= 3, bytes[first] == bytes[first + 1], bytes[first + 1] == bytes[first + 2],
+        bytes[first] == UInt8(ascii: "`") || bytes[first] == UInt8(ascii: "~")
+      {
+        inFence.toggle()
+      } else if !inFence {
+        for byte in bytes[lineStart..<end]
+        where byte == UInt8(ascii: "*") || byte == UInt8(ascii: "_") || byte == UInt8(ascii: "~")
+          || byte == UInt8(ascii: "[")
+        {
+          openers += 1
+          if openers > maximumInlineOpeners { return false }
+        }
+      }
+      index = end + 1
     }
     return true
+  }
+
+  /// Parses `text` on a thread of its own, with a stack large enough for the deepest text that passes the
+  /// limits, so untrusted text cannot overflow the caller's stack.
+  public static func parse(_ text: String) async -> MarkdownContent {
+    await withCheckedContinuation { continuation in
+      let thread = Thread {
+        continuation.resume(returning: MarkdownContent(parsing: text))
+      }
+      thread.stackSize = parserStackBytes
+      thread.qualityOfService = .userInitiated
+      thread.name = "dev.diffraction.markdown"
+      thread.start()
+    }
   }
 
   /// Counts the block quote and list markers that open the line at `index`, and moves past them.
@@ -156,7 +189,8 @@ nonisolated public struct MarkdownContent: Hashable, Sendable {
       case let text as Markdown.Text:
         result += styled(text.string, intent)
       case is SoftBreak:
-        result += styled(" ", intent)
+        // A single newline breaks the line, as in GitHub comments, which is what people and agents expect.
+        result += styled("\n", intent)
       case is LineBreak:
         result += styled("\n", intent)
       case let code as InlineCode:
@@ -213,9 +247,24 @@ nonisolated public struct MarkdownContent: Hashable, Sendable {
 
   /// A link's address, shown after its text in a secondary style.
   static func address(_ destination: String) -> AttributedString {
-    var text = AttributedString(" (\(destination))")
+    var text = AttributedString(" (\(visible(destination)))")
     text.markdownRole = .address
     return text
+  }
+
+  /// Text with its invisible direction controls written out, such as `\u{202E}`, so an address reads in
+  /// the order its characters are in.
+  static func visible(_ text: String) -> String {
+    var result = ""
+    for scalar in text.unicodeScalars {
+      switch scalar.value {
+      case 0x200E, 0x200F, 0x061C, 0x202A...0x202E, 0x2066...0x2069:
+        result += "\\u{" + String(scalar.value, radix: 16, uppercase: true) + "}"
+      default:
+        result.unicodeScalars.append(scalar)
+      }
+    }
+    return result
   }
 
   /// The URL a click may open: only `http` and `https`, with a host.

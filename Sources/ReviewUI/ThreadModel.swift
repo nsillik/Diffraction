@@ -11,8 +11,8 @@ public protocol ReviewActions: AnyObject {
   func delete(_ comment: CommentID) async throws
   /// Saves a new comment from a composer.
   func submit(_ composer: ComposerModel) async throws
-  /// Closes a composer without saving.
-  func cancel(_ composer: ComposerModel)
+  /// Closes a composer without saving. Kept text comes back when the same comment is started again.
+  func close(_ composer: ComposerModel, keepingText: Bool)
   /// Gives the keys back to the diff.
   func returnFocusToDiff()
 }
@@ -76,8 +76,14 @@ public final class ThreadModel: Identifiable {
     await perform { try await $0.reply(to: self.id, body: body) } then: { self.replyDraft = "" }
   }
 
+  /// Discards the reply being written, as the Cancel button does.
   public func cancelReplyTapped() {
     replyDraft = ""
+    actions?.returnFocusToDiff()
+  }
+
+  /// Leaves the reply field, as Escape does. What was typed stays, so a stray Escape loses nothing.
+  public func leaveReplyTapped() {
     actions?.returnFocusToDiff()
   }
 
@@ -180,7 +186,13 @@ public final class ComposerModel: Identifiable {
     }
   }
 
+  /// Discards the comment, as the Cancel button does.
   public func cancelTapped() {
-    actions?.cancel(self)
+    actions?.close(self, keepingText: false)
+  }
+
+  /// Closes the composer, as Escape does. Starting the same comment again brings the text back.
+  public func escapePressed() {
+    actions?.close(self, keepingText: true)
   }
 }

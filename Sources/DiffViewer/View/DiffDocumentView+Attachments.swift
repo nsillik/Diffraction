@@ -26,10 +26,24 @@ extension DiffDocumentView {
     }
   }
 
-  /// Finds each attachment's row in the document on screen.
+  /// Finds each attachment's row in the document on screen. Each file side with attachments is scanned
+  /// once, so this costs one pass over those files however many threads they have.
   func resolveAttachmentRows() {
     let document = model.document
     var rows: [String: Int] = [:]
+    var lineRows: [AttachmentFileSide: [Int: Int]] = [:]
+    func row(file: Int, side: DiffSide, line: Int) -> Int? {
+      let key = AttachmentFileSide(file: file, side: side)
+      if lineRows[key] == nil {
+        var map: [Int: Int] = [:]
+        for index in document.files[file].rows {
+          if let shown = document.rows[index].cell(on: side)?.line { map[shown] = index }
+        }
+        lineRows[key] = map
+      }
+      // A line hidden in a collapsed region is found by the slower scan, which knows collapsed rows.
+      return lineRows[key]?[line] ?? document.rowIndex(fileIndex: file, side: side, line: line)
+    }
     for attachment in model.attachments {
       switch attachment.placement {
       case .top:
@@ -39,8 +53,7 @@ extension DiffDocumentView {
       case let .line(path, side, line):
         guard let file = fileIndexByPath[path] else { continue }
         // A line the diff does not show at all goes to the end of its file.
-        rows[attachment.id] =
-          document.rowIndex(fileIndex: file, side: side, line: line) ?? document.files[file].rows.upperBound - 1
+        rows[attachment.id] = row(file: file, side: side, line: line) ?? document.files[file].rows.upperBound - 1
       }
     }
     attachmentRows = rows
@@ -173,6 +186,11 @@ extension DiffDocumentView {
   func modelRequestsFocus() {
     window?.makeFirstResponder(self)
   }
+}
+
+private struct AttachmentFileSide: Hashable {
+  var file: Int
+  var side: DiffSide
 }
 
 /// The `+` that appears in the gutter on hover and starts a comment on that line.

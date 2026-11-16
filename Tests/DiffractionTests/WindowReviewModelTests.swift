@@ -21,6 +21,8 @@ final class WindowReviewModelTests {
     head: .branch("main", commit: nil), disablesFSMonitor: true)
   static let base = ObjectID(String(repeating: "a", count: 40))
   static let newText = content("let total = 1\nlet tax = 2\nlet rate = 3\n")
+  /// The same file after the agent inserts two lines above.
+  static let editedText = content("// one\n// another\nlet total = 1\nlet tax = 2\nlet rate = 3\n")
 
   init() throws {
     folder = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -50,11 +52,16 @@ final class WindowReviewModelTests {
   /// A review model and its diff, with the store and a fixed clock.
   func make(at seconds: TimeInterval = 1_800_000_000) -> (WindowReviewModel, DiffViewModel) {
     let document = Self.document
-    let text = Self.newText
+    let texts = [Self.newText.id: Self.newText, Self.editedText.id: Self.editedText]
     return withDependencies {
       $0.reviewStore = ReviewStoreConnection(store: store)
       $0.date.now = Date(timeIntervalSince1970: seconds)
-      $0.diff = DiffClient(document: { _, _, _ in document }, content: { _, _ in text })
+      $0.diff = DiffClient(
+        document: { _, _, _ in document },
+        content: { _, request in
+          guard let blob = request.file.side(request.side)?.blob, let text = texts[blob] else { throw CancellationError() }
+          return text
+        })
       $0.highlighter = .preview
     } operation: {
       let diff = DiffViewModel(document: document, repository: repository)
@@ -132,6 +139,54 @@ final class WindowReviewModelTests {
     await composer.submitTapped()
     await waitUntil { review.threads.first?.comment.scope == .review && review.composers.isEmpty }
     #expect(diff.attachments.map(\.placement) == [.top])
+  }
+
+  /// The agent edits the file while the reader types: the comment keeps the text and lines the reader saw.
+  @Test func aComposerKeepsTheTextItOpenedOn() async throws {
+    let (review, diff) = make()
+    let observer = observing(review)
+    defer { observer.cancel() }
+    // The diff has loaded the side the reader sees.
+    _ = await diff.content(file: 0, side: .new)
+    diff.commentRequested?(CommentRequest(target: .lines(path: "a.swift", side: .new, lines: 2...2), fileIndex: 0))
+    let composer = try #require(review.composers.first)
+
+    // A refresh: two lines inserted above.
+    let edited = Self.editedText
+    var builder = DiffDocumentBuilder(
+      comparison: ResolvedComparison(comparison: .workingTree, base: .commit(Self.base), head: .workingTree),
+      generation: diff.document.generation + 1, firstRowID: diff.document.nextRowID)
+    builder.appendTextFile(
+      status: .added, old: nil, new: FileSide(path: "a.swift", mode: .regular, blob: edited.id, lineCount: 5),
+      hunks: [.init(oldStart: 0, oldCount: 0, newStart: 1, newCount: 5, lines: Array(repeating: .added, count: 5))])
+    diff.replaceDocument(builder.build())
+
+    composer.text = "Why tax?"
+    await composer.submitTapped()
+    #expect(composer.errorMessage == nil)
+    await waitUntil { review.threads.count == 1 }
+    let comment = try #require(review.threads.first?.comment)
+    #expect(comment.lines == 2...2)
+    #expect(comment.quotedLines == "let tax = 2")
+    #expect(comment.fileVersion == Self.newText.id.rawValue)
+  }
+
+  @Test func escapeKeepsTheTextAndCancelDiscardsIt() throws {
+    let (review, diff) = make()
+    let request = CommentRequest(target: .file(path: "a.swift"), fileIndex: 0)
+    diff.commentRequested?(request)
+    var composer = try #require(review.composers.first)
+    composer.text = "A long thought"
+    composer.escapePressed()
+    #expect(review.composers.isEmpty)
+
+    diff.commentRequested?(request)
+    composer = try #require(review.composers.first)
+    #expect(composer.text == "A long thought")
+    composer.cancelTapped()
+
+    diff.commentRequested?(request)
+    #expect(review.composers.first?.text == "")
   }
 
   @Test func cancellingAComposerSavesNothing() async throws {

@@ -12,7 +12,7 @@ import Testing
       Issue.record("Expected a paragraph")
       return
     }
-    #expect(String(text.characters) == "Use this and that, not those or code. Same paragraph.")
+    #expect(String(text.characters) == "Use this and that, not those or code.\nSame paragraph.")
     let intents = text.runs.compactMap { run in run.inlinePresentationIntent.map { (String(text[run.range].characters), $0) } }
     #expect(intents.contains { $0 == ("this", .emphasized) })
     #expect(intents.contains { $0 == ("that", .stronglyEmphasized) })
@@ -36,7 +36,7 @@ import Testing
     }
     #expect(ordered.ordered && ordered.start == 3 && ordered.items.count == 2)
     #expect(!tasks.ordered && tasks.items.map(\.checked) == [true, false])
-    #expect(quoted.map(\.plainText) == ["quoted more"])
+    #expect(quoted.map(\.plainText) == ["quoted\nmore"])
   }
 
   @Test func htmlIsShownAsText() {
@@ -99,15 +99,64 @@ import Testing
   }
 
   /// Text that would make the parser recurse thousands of levels deep is shown as plain text, unparsed.
-  @Test(arguments: [
-    String(repeating: ">", count: 50_000) + " deep",
-    String(repeating: "- ", count: 5_000) + "deep",
-    String(repeating: "[", count: 20_000) + "deep",
-    String(repeating: "*a ", count: 1) + String(repeating: "_", count: 10_000),
-  ])
-  func hostileNestingIsNotParsed(text: String) {
-    let content = MarkdownContent(parsing: text)
+  /// Each of these crashed the app before the limits on inline openers (the review of pull request 12).
+  static let hostile: [String] = {
+    let quotes: String = String(repeating: ">", count: 50_000) + " deep"
+    let lists: String = String(repeating: "- ", count: 5_000) + "deep"
+    let brackets: String = String(repeating: "[", count: 20_000) + "deep"
+    let underscores: String = "*a " + String(repeating: "_", count: 10_000)
+    let emphasis: String = "Done. " + String(repeating: "*a _a ", count: 2_000) + String(repeating: "a_ a* ", count: 2_000)
+    let strikes: String = String(repeating: "~~a ", count: 4_000) + String(repeating: "a~~ ", count: 4_000)
+    let images: String = String(repeating: "![a", count: 8_000) + String(repeating: "](u)", count: 8_000)
+    return [quotes, lists, brackets, underscores, emphasis, strikes, images]
+  }()
+
+  static let deepestAllowed: [String] = {
+    let emphasis: String = String(repeating: "*a _a ", count: 499) + String(repeating: "a_ a* ", count: 499)
+    let strikes: String = String(repeating: "~~a ", count: 499) + String(repeating: "a~~ ", count: 499)
+    let images: String = String(repeating: "![a", count: 1_990) + String(repeating: "](u)", count: 1_990)
+    return [emphasis, strikes, images]
+  }()
+
+  @Test(arguments: hostile)
+  func hostileNestingIsNotParsed(text: String) async {
+    let content = await MarkdownContent.parse(text)
     #expect(content.blocks == [.paragraph(AttributedString(text))])
+  }
+
+  /// The deepest nesting the limits let through parses on the parser's own thread.
+  @Test(arguments: deepestAllowed)
+  func theDeepestAllowedNestingParses(text: String) async {
+    #expect(MarkdownContent.isSafeToParse(text))
+    let content = await MarkdownContent.parse(text)
+    #expect(content.blocks.count == 1)
+    #expect(content.blocks != [.paragraph(AttributedString(text))])
+  }
+
+  @Test func codeFencesDoNotCountTowardTheLimit() {
+    let code = "```python\n" + String(repeating: "snake_case_name = other_name_here\n", count: 400) + "```\n"
+    #expect(MarkdownContent.isSafeToParse("Here:\n\n" + code))
+    #expect(!MarkdownContent.isSafeToParse(String(repeating: "snake_case_name ", count: 1_100)))
+  }
+
+  @Test func directionControlsInAddressesAreWrittenOut() throws {
+    let content = MarkdownContent(parsing: "[docs](https://good.example/\u{202E}gpj.exe)")
+    guard case let .paragraph(text) = try #require(content.blocks.first) else {
+      Issue.record("Expected a paragraph")
+      return
+    }
+    #expect(String(text.characters) == "docs (https://good.example/\\u{202E}gpj.exe)")
+  }
+
+  @MainActor
+  @Test func theCacheParsesEachTextOnce() async {
+    let cache = MarkdownCache()
+    let first = await cache.parse("**bold**")
+    #expect(cache.content(for: "**bold**") == first)
+    #expect(await cache.parse("**bold**") == first)
+    for index in 0...MarkdownCache.limit { _ = await cache.parse("text \(index)") }
+    #expect(cache.count == MarkdownCache.limit)
+    #expect(cache.content(for: "**bold**") == nil)
   }
 
   @Test func ordinaryRulesAndUnderlinesStillParse() {

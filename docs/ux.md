@@ -85,7 +85,7 @@ How milestone 2 builds them:
 - `c` comments on the cursor's line, or on the lines of a `v` range or a selection. A range stays on one side and in one file.
 - **Review › Comment on Line** (⌥⌘C) does what `c` does. **Comment on File** (⇧⌥⌘C) comments on the file the cursor is in. **Comment on Review** opens a composer above the first file.
 - Each file header, including the sticky one, has a comment button for the whole file.
-- In a composer, Return adds a line, ⌘↩ saves, and Escape cancels. Saving returns the keys to the diff.
+- In a composer, Return adds a line, ⌘↩ saves, and Escape closes it and keeps the text for next time. Cancel discards the text. Saving returns the keys to the diff.
 
 The draft review's comment count shows in the toolbar or inspector. In milestone 2 it shows in the sidebar's footer, with any reason comments are unavailable.
 

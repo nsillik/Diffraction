@@ -7,6 +7,7 @@ import SwiftUI
 /// It draws no Liquid Glass, because threads are part of the content (see docs/ux.md, "Principles").
 public struct ThreadView: View {
   @Bindable var model: ThreadModel
+  @State private var isConfirmingDelete = false
 
   public init(model: ThreadModel) {
     self.model = model
@@ -87,7 +88,7 @@ public struct ThreadView: View {
         if model.comment.author == .user {
           Button("Edit Comment") { model.editTapped() }
         }
-        Button("Delete Thread", role: .destructive) { Task { await model.deleteTapped() } }
+        Button("Delete Thread\u{2026}", role: .destructive) { isConfirmingDelete = true }
       } label: {
         Image(systemName: "ellipsis")
       }
@@ -95,6 +96,15 @@ public struct ThreadView: View {
       .menuIndicator(.hidden)
       .fixedSize()
       .accessibilityLabel("More")
+      .confirmationDialog("Delete thread \(model.comment.id.description)?", isPresented: $isConfirmingDelete) {
+        Button("Delete Thread", role: .destructive) { Task { await model.deleteTapped() } }
+      } message: {
+        switch model.thread.replies.count {
+        case 0: Text("The comment is deleted.")
+        case 1: Text("The comment and its reply are deleted.")
+        case let count: Text("The comment and its \(count) replies are deleted.")
+        }
+      }
     }
     .controlSize(.small)
     .padding(.horizontal, 10)
@@ -132,7 +142,7 @@ public struct ThreadView: View {
       CommentTextEditor(prompt: "Reply\u{2026}", text: $model.replyDraft, focusOnAppear: false) {
         Task { await model.replyTapped() }
       } cancel: {
-        model.cancelReplyTapped()
+        model.leaveReplyTapped()
       }
       if !model.replyDraft.isEmpty {
         HStack {
@@ -165,13 +175,13 @@ public struct ComposerView: View {
       CommentTextEditor(prompt: "Write a comment. Markdown works.", text: $model.text, focusOnAppear: true) {
         Task { await model.submitTapped() }
       } cancel: {
-        model.cancelTapped()
+        model.escapePressed()
       }
       if let error = model.errorMessage {
         Text(error).font(.callout).foregroundStyle(.red)
       }
       HStack {
-        Text("\u{2318}\u{21A9} to comment, Esc to cancel")
+        Text("\u{2318}\u{21A9} to comment, Esc to close and keep the text")
           .font(.system(size: 11))
           .foregroundStyle(.secondary)
         Spacer()

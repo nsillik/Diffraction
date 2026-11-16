@@ -2,27 +2,82 @@ import SwiftUI
 
 /// Draws a comment's Markdown: paragraphs, headings, emphasis, inline code, code blocks, lists, quotes,
 /// tables, and links. See ``MarkdownContent`` for what untrusted text cannot do.
+///
+/// Text is parsed once, off the main actor, and kept in ``MarkdownCache``. Until it is parsed, it shows as
+/// plain text.
 public struct MarkdownView: View {
-  let content: MarkdownContent
-
-  public init(_ content: MarkdownContent) {
-    self.content = content
-  }
+  let text: String
+  @State private var parsed: (text: String, content: MarkdownContent)?
 
   public init(_ text: String) {
-    self.content = MarkdownContent(parsing: text)
+    self.text = text
+  }
+
+  private var content: MarkdownContent? {
+    if let parsed, parsed.text == text { return parsed.content }
+    return MarkdownCache.shared.content(for: text)
   }
 
   public var body: some View {
-    MarkdownBlocks(blocks: content.blocks)
-      // Only http and https links open, in the default browser. Anything else does nothing.
-      .environment(
-        \.openURL,
-        OpenURLAction { url in
-          MarkdownContent.openableURL(url.absoluteString) != nil ? .systemAction : .discarded
-        })
-      .accessibilityElement(children: .combine)
+    Group {
+      if let content {
+        MarkdownBlocks(blocks: content.blocks)
+      } else {
+        Text(verbatim: text).fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    // Only http and https links open, in the default browser. Anything else does nothing.
+    .environment(
+      \.openURL,
+      OpenURLAction { url in
+        MarkdownContent.openableURL(url.absoluteString) != nil ? .systemAction : .discarded
+      }
+    )
+    .accessibilityElement(children: .combine)
+    .task(id: text) {
+      guard content == nil else { return }
+      let text = text
+      let parsed = await MarkdownCache.shared.parse(text)
+      self.parsed = (text, parsed)
+    }
   }
+}
+
+/// Parsed messages by their text, so a thread re-drawn while the reader types parses nothing again.
+///
+/// It keeps at most ``limit`` messages, least recently used out.
+@MainActor
+public final class MarkdownCache {
+  public static let shared = MarkdownCache()
+  static let limit = 512
+  private var entries: [String: MarkdownContent] = [:]
+  private var order: [String] = []
+  private var parsing: [String: Task<MarkdownContent, Never>] = [:]
+
+  public func content(for text: String) -> MarkdownContent? {
+    entries[text]
+  }
+
+  /// Parses text off the main actor, once however many views ask at the same time.
+  public func parse(_ text: String) async -> MarkdownContent {
+    if let known = entries[text] { return known }
+    let task = parsing[text] ?? Task { await MarkdownContent.parse(text) }
+    parsing[text] = task
+    let content = await task.value
+    parsing[text] = nil
+    store(content, for: text)
+    return content
+  }
+
+  private func store(_ content: MarkdownContent, for text: String) {
+    if entries[text] == nil { order.append(text) }
+    entries[text] = content
+    while order.count > Self.limit {
+      entries[order.removeFirst()] = nil
+    }
+  }
+
+  var count: Int { entries.count }
 }
 
 struct MarkdownBlocks: View {

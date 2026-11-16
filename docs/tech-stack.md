@@ -198,9 +198,10 @@ The spike used synthetic input, not real key events, and did not test accessibil
 - `RowLayout` keeps extra space below rows, and above the first row, in its prefix sum. A row's own height is unchanged, so navigation, selection, and refresh mapping still count rows. A point in a row's extra space belongs to that row.
 - An attachment grows by moving only the rows after it. One that grows above the viewport scrolls the view by the same amount, so the reader's place holds when an agent's reply arrives above it.
 - A line hidden in a collapsed region places its thread below that collapsed row. A file that is not in the document hides its threads. Forcing the region open is still not built.
+- Each file side with threads is scanned once per change to find their rows, rather than once per thread.
 - Line threads sit under their side's column. File and review threads span the width.
 - Attachment views are never recycled. A view whose attachment stays in the list is kept, so focus and text survive.
-- The comment field is an `NSTextView`, not a SwiftUI `TextField`, so Return adds a line, Command-Return saves, and Escape cancels. It never draws its own background, so the 240 MB transient does not occur.
+- The comment field is an `NSTextView`, not a SwiftUI `TextField`, so Return adds a line, Command-Return saves, and Escape closes. It never draws its own background, so the 240 MB transient does not occur.
 - The window's `WindowReviewModel` observes its comparison's review with a GRDB `ValueObservation` through the store, rather than `@FetchAll`, because each change must also move views in the AppKit diff view. The app does not set SQLiteData's `defaultDatabase`.
 - Threads appear to VoiceOver as groups after their row, labelled with their id and place.
 - The document view's background shows around threads, so it changes with the theme at once.

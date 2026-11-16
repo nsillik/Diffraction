@@ -34,6 +34,11 @@ final class WindowReviewModel {
   @ObservationIgnored private var threadsByID: [CommentID: ThreadModel] = [:]
   /// Composers whose comment is saved, waiting for its thread to arrive before they close.
   @ObservationIgnored private var savedComposers: [CommentID: UUID] = [:]
+  /// The text each line comment's composer was opened on. The comment keeps that version, so its lines
+  /// mean what the reader saw even if the agent edits the file while they type.
+  @ObservationIgnored private var composerContents: [UUID: Task<FileContent?, Never>] = [:]
+  /// What was typed into composers that were closed without saving, by target, so reopening restores it.
+  @ObservationIgnored private var unsavedText: [ComposerModel.Target: String] = [:]
   @ObservationIgnored @Dependency(\.reviewStore) private var connection
 
   init(key: ReviewKey) {
@@ -115,9 +120,21 @@ final class WindowReviewModel {
       return
     }
     let composer = ComposerModel(target: target, actions: self)
+    composer.text = unsavedText[target] ?? ""
     composers.append(composer)
+    if case let .lines(path, side, _) = target, let diff {
+      composerContents[composer.id] = Self.captureContent(path: path, side: side.diffSide, in: diff)
+    }
     updateAttachments()
     diff?.revealAttachment(Self.attachmentID(composer))
+  }
+
+  /// The text the diff shows now for a side of a file. It is almost always loaded, since the reader sees
+  /// it; otherwise it loads, which a refresh during the load could make newer.
+  private static func captureContent(path: String, side: DiffSide, in diff: DiffViewModel) -> Task<FileContent?, Never> {
+    guard let file = diff.document.files.firstIndex(where: { $0.path == path }) else { return Task { nil } }
+    if let content = diff.loadedContent(file: file, side: side) { return Task { content } }
+    return Task { await diff.content(file: file, side: side) }
   }
 
   /// Starts a comment on the whole review.
@@ -201,10 +218,10 @@ extension WindowReviewModel: ReviewActions {
     case let .file(path):
       anchor = .file(path: path)
     case let .lines(path, side, lines):
-      // A refresh may have moved the file since the composer opened, so it is found by path.
-      guard let file = diff.document.files.firstIndex(where: { $0.path == path }),
-        let content = await diff.content(file: file, side: side.diffSide)
-      else { throw CommentError.contentUnavailable(path) }
+      // The lines are numbers in the text the composer opened on, so that text is what the comment keeps.
+      guard let content = await composerContents[composer.id]?.value else {
+        throw CommentError.contentUnavailable(path)
+      }
       anchor = .lines(path: path, side: side, lines: lines, content: content)
     }
     let review: Review
@@ -214,6 +231,8 @@ extension WindowReviewModel: ReviewActions {
       review = try await store.startReview(for: key, base: diff.document.comparison.base.id)
     }
     let comment = try await store.addComment(anchor, body: composer.text, to: review)
+    composerContents[composer.id] = nil
+    unsavedText[composer.target] = nil
     // The observation may already have delivered the new thread.
     if threadsByID[comment.id] != nil {
       composers.removeAll { $0.id == composer.id }
@@ -224,8 +243,14 @@ extension WindowReviewModel: ReviewActions {
     diff.focusDiff()
   }
 
-  func cancel(_ composer: ComposerModel) {
+  /// Closes a composer. With `keepingText`, as after Escape, its text comes back when the same comment is
+  /// started again.
+  func close(_ composer: ComposerModel, keepingText: Bool) {
     composers.removeAll { $0.id == composer.id }
+    composerContents[composer.id] = nil
+    let text = composer.text
+    let keeps = keepingText && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    unsavedText[composer.target] = keeps ? text : nil
     updateAttachments()
     diff?.focusDiff()
   }
