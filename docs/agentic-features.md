@@ -301,6 +301,26 @@ The spike ran one session per variant, on Haiku only, and did not test a second 
 
 The comment store and CLI are the same for all three targets.
 
+### Copy as prompt, as milestone 2 builds it
+
+- **Send to Agent** is the toolbar's prominent button and the Review menu's item (⌥⌘S). It is enabled when the review has a draft or an open thread.
+- Sending closes a round in one transaction: it records the time and HEAD, and the draft comments join it. Snapshots arrive in milestone 3.
+- The prompt above is then copied, with the review's id and its number of open sent comments. `AgentPrompt` in the review store builds it.
+- The sidebar's footer says which round was sent and that the prompt is on the clipboard.
+- In a real run, Haiku given the copied prompt read the review over MCP, made the change, and replied, with no further prompting.
+
+### Setting up Claude Code
+
+`diffraction setup claude` registers the MCP server for all the user's projects and adds the allow-list entries.
+
+- It shows what it will change first, and changes nothing that is already right, so running it again is harmless.
+- `--dry-run` only shows. Without `--yes`, it asks in a terminal and refuses elsewhere, so an agent cannot change the user's settings without the user.
+- The server is registered with `claude mcp add --scope user`, because Claude Code owns `~/.claude.json`. A registration with another command, such as an older app's, is removed and added again.
+- The server runs `~/.local/bin/diffraction mcp` when that link points at the running CLI, because the link follows the app through updates. Otherwise it runs the CLI's own path.
+- The allow-list entries are the four MCP tools and `Bash(diffraction review:*)`, `Bash(diffraction thread:*)`, `Bash(diffraction reply:*)`, and `Bash(diffraction addressed:*)`. They are merged into `~/.claude/settings.json`, keeping everything else, and the file as it was is kept once as `settings.json.before-diffraction`.
+- `HOME` decides whose configuration changes. Development and tests always use a temporary one.
+- Running Claude Code sessions must be restarted to load the server.
+
 ### Live push
 
 A spike on 2026-11-14 proved live push against Claude Code v2.1.325.

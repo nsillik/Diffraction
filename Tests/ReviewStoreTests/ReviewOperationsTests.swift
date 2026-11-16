@@ -303,6 +303,15 @@ struct ReviewOperationsTests {
 
   // MARK: Values
 
+  @Test func thePromptMatchesTheDocs() {
+    let prompt = AgentPrompt.text(review: ReviewID(1), openComments: 6)
+    #expect(prompt.hasPrefix("This is the user's code review from Diffraction, their diff review app."))
+    #expect(prompt.contains("Review r1 has 6 open comments on your changes in this worktree."))
+    #expect(prompt.contains(#"show_review (review_id "r1")"#))
+    #expect(prompt.contains("`diffraction review show r1`"))
+    #expect(AgentPrompt.text(review: ReviewID(2), openComments: 1).contains("has 1 open comment on"))
+  }
+
   @Test func idsParseAsPeopleAndAgentsWriteThem() {
     #expect(ReviewID(text: "r12") == ReviewID(12))
     #expect(ReviewID(text: "R12") == ReviewID(12))

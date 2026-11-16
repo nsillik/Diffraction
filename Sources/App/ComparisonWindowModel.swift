@@ -131,6 +131,11 @@ final class ComparisonWindowModel {
     isInspectorPresented.toggle()
   }
 
+  /// "Send to agent", from the toolbar or the Review menu.
+  func sendToAgentTapped() async {
+    await review?.sendToAgent(headCommit: repository?.head.commit)
+  }
+
   /// The sidebar's selection: the file the reader is in.
   var selectedFilePath: String? {
     guard let diff, let index = diff.currentFileIndex, diff.document.files.indices.contains(index) else { return nil }

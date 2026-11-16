@@ -153,6 +153,70 @@ func openRepository(at path: String, comparison: Comparison, guessedRevision: Bo
   }
 }
 
+let setupUsage = """
+  Usage: diffraction setup claude [--dry-run] [--yes]
+
+  Sets up Claude Code for Diffraction: registers the diffraction MCP server for all your projects, and
+  allows its tools and the diffraction review commands, so Claude Code does not ask each time.
+
+  It shows what it will change first, and changes nothing that is already set up.
+    --dry-run   Show what would change, and change nothing.
+    --yes       Change without asking. Without it, setup asks in a terminal and refuses elsewhere.
+  """
+
+/// `diffraction setup claude`.
+func runSetup(_ arguments: [String]) async -> Never {
+  let flags = Set(arguments.dropFirst(2))
+  if flags.contains("--help") || flags.contains("-h") {
+    print(setupUsage)
+    exit(ExitCode.success.rawValue)
+  }
+  guard arguments.count >= 2, arguments[1] == "claude", flags.isSubset(of: ["--dry-run", "--yes"]) else {
+    fail("Use: diffraction setup claude [--dry-run] [--yes]\n\n\(setupUsage)", code: .usage)
+  }
+  let tools = await ToolsClient.processEnvironment(overrides: { [:] }).environment()
+  guard let claude = try? tools.require(.claude).path else { fail(SetupError.claudeNotFound.errorDescription ?? "") }
+  guard let executable = executablePath() else { fail("Could not find this diffraction's own path.") }
+  let environment = ProcessInfo.processInfo.environment
+  // HOME decides whose configuration changes, so a temporary one keeps a test away from the real one.
+  let home = URL(fileURLWithPath: environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory())
+  // The link in ~/.local/bin follows the app through updates, so it is registered when it is this CLI.
+  let link = home.appendingPathComponent(".local/bin/diffraction").path
+  let linked = realpath(link, nil).map { resolved in
+    defer { free(resolved) }
+    return String(cString: resolved)
+  }
+  let command = linked == executable ? link : executable
+  let setup = ClaudeSetup(home: home, command: command) { arguments in
+    let output = try await Subprocess.run(executable: claude, arguments: arguments, environment: environment)
+    return (
+      output.status,
+      String(decoding: output.standardOutput, as: UTF8.self) + output.standardErrorText
+    )
+  }
+
+  do {
+    let plan = try setup.plan()
+    print(setup.describe(plan))
+    guard !plan.isEmpty, !flags.contains("--dry-run") else { exit(ExitCode.success.rawValue) }
+    if !flags.contains("--yes") {
+      guard isatty(STDIN_FILENO) != 0 else {
+        fail("Not a terminal, so nothing was changed. Run again with --yes to make these changes.", code: .usage)
+      }
+      FileHandle.standardOutput.write(Data("Make these changes? [y/N] ".utf8))
+      guard let answer = readLine(), ["y", "yes"].contains(answer.lowercased()) else {
+        print("Nothing was changed.")
+        exit(ExitCode.success.rawValue)
+      }
+    }
+    try await setup.apply(plan)
+    print("Done. Restart running Claude Code sessions so they load the diffraction tools.")
+    exit(ExitCode.success.rawValue)
+  } catch {
+    fail(error.errorDescription ?? "\(error)")
+  }
+}
+
 let arguments = Array(CommandLine.arguments.dropFirst())
 
 // Hidden: git runs this as its LFS clean filter during working-tree diffs (see LFSPointerFilter). By hand,
@@ -168,6 +232,9 @@ if arguments == [LFSPointerFilter.subcommand], isatty(STDIN_FILENO) == 0 {
 
 if let first = arguments.first, AgentCommand.words.contains(first) {
   await runAgentCommand(arguments)
+}
+if arguments.first == "setup" {
+  await runSetup(arguments)
 }
 
 let command: LaunchCommand

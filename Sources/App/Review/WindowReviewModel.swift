@@ -29,6 +29,19 @@ final class WindowReviewModel {
   private(set) var composers: [ComposerModel] = []
   /// Why comments are unavailable, if the store could not be opened or read.
   private(set) var problem: String?
+  /// What the last "Send to agent" did, or why it failed.
+  private(set) var lastSend: SendOutcome?
+
+  enum SendOutcome: Equatable {
+    case copied(round: Int, prompt: String)
+    case failed(String)
+  }
+
+  /// Puts the prompt where the user pastes it from. Tests replace it, so they never touch the clipboard.
+  @ObservationIgnored var copyPrompt: @MainActor (String) -> Void = { prompt in
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(prompt, forType: .string)
+  }
 
   @ObservationIgnored private weak var diff: DiffViewModel?
   /// Called when the review's pinned base is first known, or changes, so the window compares against it.
@@ -155,6 +168,29 @@ final class WindowReviewModel {
       return nil
     }
     return ObjectID(validating: review.base)
+  }
+
+  // MARK: Sending
+
+  /// Whether there is anything for an agent to do: a draft to send, or an open thread to point it at.
+  var canSend: Bool {
+    review != nil && threads.contains { $0.comment.isDraft || $0.comment.status == .open }
+  }
+
+  /// "Send to agent": closes a round, which takes the draft comments, and copies the prompt that points the
+  /// agent at the review (see docs/agentic-features.md, "The prompt"). Live push arrives in milestone 3.
+  func sendToAgent(headCommit: String?) async {
+    guard let review, canSend else { return }
+    do {
+      let store = try await connection.store()
+      let round = try await store.send(review.id, headCommit: headCommit)
+      let open = try await store.threads(in: review.id, includingDrafts: false).count { $0.comment.status == .open }
+      let prompt = AgentPrompt.text(review: review.id, openComments: open)
+      copyPrompt(prompt)
+      lastSend = .copied(round: round.number, prompt: prompt)
+    } catch {
+      lastSend = .failed("Could not send the review. \(Self.message(error))")
+    }
   }
 
   /// Shows a thread in the diff, expanded, as a click in the inspector does. An outdated thread has no place
