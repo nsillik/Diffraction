@@ -93,7 +93,9 @@ func runAgentCommand(_ arguments: [String]) async -> Never {
   }
 
   let result = await reviews.run(command) {
-    String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+    // Read one byte past the limit, so an over-long reply is refused rather than cut.
+    let data = (try? FileHandle.standardInput.read(upToCount: ReviewStore.maximumBodyBytes + 1)) ?? nil
+    return String(decoding: data ?? Data(), as: UTF8.self)
   }
   if !result.output.isEmpty { print(result.output) }
   if let error = result.error { FileHandle.standardError.write(Data("diffraction: \(error)\n".utf8)) }

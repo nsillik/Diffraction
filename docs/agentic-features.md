@@ -246,8 +246,10 @@ The code is in `Sources/AgentInterface`, which only the CLI links.
 - Each line comment is re-anchored from its stored version, with the app's rules. `code_now` is `unchanged`, `moved`, `changed`, `outdated`, `file_gone`, or `unknown` when the code cannot be read. Unchanged code that edits have pushed elsewhere says where it is now.
 - The diff context is the file's rows from three before the commented lines to three after, as a unified diff. Each run of changes lists its removed lines, then its added ones. The commented lines carry ▶.
 - An outdated comment shows its quoted lines, numbered from where they were.
-- Without an id, `show_review` takes the newest review with open sent comments in the agent's worktree, then in its repository.
+- Without an id, `show_review` takes the newest review with open sent comments in the agent's own worktree, and nowhere else. A sibling worktree's review belongs to another agent, so the error lists it and says to pass its id only if the user asked.
 - Reading a review records the round as picked up, with `CLAUDE_CODE_SESSION_ID`, which Claude Code passes to its MCP servers and its shell commands. The first reader of a round is kept.
+- A comment or reply is at most 256 KB, the most the thread view parses as Markdown. The CLI reads standard input only that far.
+- A comment id can be given as text, such as "c3", or as a number. A malformed one is named in the error.
 - Replies and status changes are one transaction each. The store's change signal makes them appear in an open window at once.
 - An agent may only mark a comment addressed. A reply with `addressed: true` marks it in the same transaction.
 - A mistake the agent can fix, such as an unknown or draft comment id, a malformed id, or an empty body, is a tool error that names the next step.

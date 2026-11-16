@@ -99,17 +99,16 @@ public struct ReviewTools: ToolProvider {
         let id = try arguments["review_id"]?.string.map(Self.reviewID)
         return ToolResult(text: Render.review(try await reviews.showReview(id)))
       case "show_thread":
-        let id = try Self.commentID(arguments["comment_id"]?.string)
+        let id = try Self.commentID(arguments["comment_id"])
         return ToolResult(text: Render.thread(try await reviews.showThread(id)))
       case "reply":
-        let id = try Self.commentID(arguments["comment_id"]?.string)
+        let id = try Self.commentID(arguments["comment_id"])
         guard let body = arguments["body"]?.string else { throw AgentError.emptyBody }
         let addressed = arguments["addressed"]?.bool ?? false
         let report = try await reviews.reply(to: id, body: body, addressed: addressed)
         return ToolResult(text: Render.write(report, verb: "Replied to"))
       case "mark_addressed":
-        let texts = arguments["comment_ids"]?.array?.compactMap(\.string) ?? []
-        let ids = try texts.map { try Self.commentID($0) }
+        let ids = try (arguments["comment_ids"]?.array ?? []).map { try Self.commentID($0) }
         return ToolResult(text: Render.write(try await reviews.markAddressed(ids), verb: "Marked addressed:"))
       default:
         return ToolResult(text: "Unknown tool \(name).", isError: true)
@@ -126,9 +125,17 @@ public struct ReviewTools: ToolProvider {
     return id
   }
 
-  static func commentID(_ text: String?) throws(AgentError) -> CommentID {
-    guard let text else { throw .noCommentIDs }
-    guard let id = CommentID(text: text) else { throw .invalidCommentID(text) }
-    return id
+  /// A comment id given as text, such as "c3", or as a number.
+  static func commentID(_ value: JSON?) throws(AgentError) -> CommentID {
+    switch value {
+    case nil, .null?: throw .noCommentIDs
+    case let .string(text)?:
+      guard let id = CommentID(text: text) else { throw .invalidCommentID("\"\(text)\"") }
+      return id
+    case let .int(number)? where number > 0:
+      return CommentID(number)
+    case let other?:
+      throw .invalidCommentID(String(decoding: other.encodedLine(), as: UTF8.self))
+    }
   }
 }

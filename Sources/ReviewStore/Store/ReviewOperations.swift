@@ -385,8 +385,12 @@ extension ReviewStore {
 
   // MARK: Rules
 
+  /// The longest comment or reply, in UTF-8 bytes: the most the thread view parses as Markdown.
+  public static let maximumBodyBytes = 256 * 1024
+
   static func validBody(_ body: String) throws(StoreError) -> String {
     guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw .emptyBody }
+    guard body.utf8.count <= maximumBodyBytes else { throw .bodyTooLong(limit: maximumBodyBytes) }
     return body
   }
 

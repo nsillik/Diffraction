@@ -101,13 +101,10 @@ public struct AgentReviews: Sendable {
 
   private func findReview(_ id: ReviewID?, in store: ReviewStore) async throws(AgentError) -> Review {
     if let id { return try await call { try await store.review(id) } }
+    // Only this worktree's reviews: a sibling worktree's review belongs to another agent.
     let open = try await openReviews(in: store)
     let here = await currentRepository()
     if let here, let match = open.first(where: { $0.review.worktree == here.topLevel }) { return match.review }
-    if let here, let match = open.first(where: { $0.review.commonDirectory == here.commonDirectory }) {
-      return match.review
-    }
-    if here == nil, open.count == 1, let only = open.first { return only.review }
     throw .noOpenReview(here?.topLevel ?? workingDirectory, others: open.map(\.review.id.description))
   }
 
@@ -155,6 +152,7 @@ public enum AgentError: Error, Equatable, Sendable, LocalizedError {
   case noOpenReview(String, others: [String])
   case notAllowed(String)
   case emptyBody
+  case bodyTooLong(limit: Int)
   case other(String)
 
   init(_ error: StoreError) {
@@ -163,6 +161,7 @@ public enum AgentError: Error, Equatable, Sendable, LocalizedError {
     case let .reviewNotFound(id): self = .unknownReview(id)
     case let .notAllowed(message): self = .notAllowed(message)
     case .emptyBody: self = .emptyBody
+    case let .bodyTooLong(limit): self = .bodyTooLong(limit: limit)
     default: self = .store(error)
     }
   }
@@ -176,7 +175,7 @@ public enum AgentError: Error, Equatable, Sendable, LocalizedError {
     case let .unknownReview(id):
       "No review \(id). Review ids look like \"r2\"; call show_review without an id for this worktree's review."
     case let .invalidCommentID(text):
-      "\"\(text)\" is not a comment id. Comment ids look like \"c3\"; call show_review to list them."
+      "\(text) is not a comment id. Comment ids look like \"c3\"; call show_review to list them."
     case let .invalidReviewID(text):
       "\"\(text)\" is not a review id. Review ids look like \"r2\"."
     case .noCommentIDs:
@@ -185,12 +184,14 @@ public enum AgentError: Error, Equatable, Sendable, LocalizedError {
       "Review \(id) has no comments sent to you yet. Wait for the user to send it."
     case let .noOpenReview(place, others):
       others.isEmpty
-        ? "No review with open comments for \(place). Ask the user to send one from Diffraction."
-        : "No review with open comments for \(place). Open reviews elsewhere: \(others.joined(separator: ", ")). Pass review_id to read one."
+        ? "No review with open comments for this worktree, \(place). Ask the user to send one from Diffraction."
+        : "No review with open comments for this worktree, \(place). Reviews for other worktrees are open: \(others.joined(separator: ", ")). Read one only if the user asked you to, by passing its review_id."
     case let .notAllowed(message):
       message
     case .emptyBody:
       "A reply needs some text."
+    case let .bodyTooLong(limit):
+      "A reply can be at most \(limit / 1024) KB. Say what changed in a few lines; the user can read the code."
     case let .other(message):
       message
     }

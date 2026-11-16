@@ -209,6 +209,8 @@ public enum StoreError: Error, Equatable, Sendable, LocalizedError {
   /// A comment's anchor does not fit its file, such as lines past the end.
   case invalidAnchor(String)
   case emptyBody
+  /// A comment or reply is longer than ``ReviewStore/maximumBodyBytes``.
+  case bodyTooLong(limit: Int)
   case objects(ObjectStoreError)
 
   public var errorDescription: String? {
@@ -228,6 +230,7 @@ public enum StoreError: Error, Equatable, Sendable, LocalizedError {
     case let .contentMismatch(path): "The content of \(path) does not match the diff it was shown in."
     case let .invalidAnchor(message): message
     case .emptyBody: "A comment or reply needs some text."
+    case let .bodyTooLong(limit): "A comment or reply can be at most \(limit / 1024) KB."
     case let .objects(error): error.errorDescription
     }
   }

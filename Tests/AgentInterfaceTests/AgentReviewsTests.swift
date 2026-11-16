@@ -157,6 +157,48 @@ final class AgentReviewsTests {
     #expect(empty.isError)
   }
 
+  /// A sibling worktree's review belongs to another agent: without an id, it is never taken.
+  @Test func anotherWorktreesReviewIsNotTaken() async throws {
+    let (review, line, _, _) = try await sentReview()
+    let sibling = root.appendingPathComponent("sibling").path
+    _ = try await git.output(["worktree", "add", "-q", "-b", "other", sibling], in: repositoryPath)
+    let elsewhere = AgentReviews(
+      connection: ReviewStoreConnection(store: store), git: git, workingDirectory: sibling,
+      participant: .agent(session: "other-agent"))
+
+    await #expect(throws: AgentError.self) { try await elsewhere.showReview(nil) }
+    let error = await #expect(throws: AgentError.self) { try await elsewhere.showReview(nil) }
+    #expect(error?.errorDescription?.contains("\(review.id)") == true)
+    #expect(try await store.rounds(of: review.id).first?.pickedUpBy == nil)
+    // Asked by id, as when the user points the agent at it, it reads.
+    #expect(try await elsewhere.showReview(review.id).threads.first?.id == line.id.description)
+
+    // Outside any repository, there is no worktree, so nothing is taken either.
+    let nowhere = AgentReviews(
+      connection: ReviewStoreConnection(store: store), git: git, workingDirectory: root.path, participant: .agent(session: nil))
+    await #expect(throws: AgentError.self) { try await nowhere.showReview(nil) }
+  }
+
+  @Test func repliesAreCapped() async throws {
+    let (_, line, _, _) = try await sentReview()
+    let long = String(repeating: "x", count: ReviewStore.maximumBodyBytes + 1)
+    await #expect(throws: AgentError.bodyTooLong(limit: ReviewStore.maximumBodyBytes)) {
+      try await reviews().reply(to: line.id, body: long, addressed: true)
+    }
+    #expect(try await store.thread(line.id).replies.isEmpty)
+  }
+
+  @Test func idsAreReadAsTextOrNumbersAndBadOnesNamed() async throws {
+    let (_, line, whole, _) = try await sentReview()
+    let tools = ReviewTools(reviews: reviews())
+    let numeric = await tools.call("reply", arguments: ["comment_id": .int(line.id.rawValue), "body": "Done"])
+    #expect(!numeric.isError)
+    let mixed = await tools.call("mark_addressed", arguments: ["comment_ids": [.string(whole.id.description), true]])
+    #expect(mixed.isError)
+    #expect(mixed.text.contains("true is not a comment id"))
+    #expect(try await store.comment(whole.id).status == .open)
+  }
+
   @Test func withNoSentReviewTheAgentIsToldToWait() async throws {
     let repository = try await git.locateRepository(at: repositoryPath)
     let review = try await store.startReview(
