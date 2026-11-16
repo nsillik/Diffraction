@@ -113,6 +113,9 @@ The live refresher works as follows.
 - A working-tree version that no window holds leaves both caches at once, rather than waiting for the bound.
 - Committed blobs never change, so they stay under the least-recently-used bound.
 - A version loaded during a refresh but never shown is not held, so it waits for the bound like a committed one.
+- Marking is O(1). Working-tree ids that no window holds are forgotten all at once past 100,000, and their content waits for the bound. A document load marks its versions before its window holds them, so the limit is far above the files in a realistic diff.
+- A load or highlight that finishes after its version was released adds it back, and it then waits for the bound. Values are copies, so stale content is never shown.
+- Release notifies the caches just after the registry updates. If another window starts holding the same version in that moment, the caches may still drop it, which costs one reload.
 
 ## Threading
 

@@ -17,13 +17,18 @@ public final class ContentRetention: Sendable {
     let id: UInt64
   }
 
-  /// Working-tree ids nobody has held yet are forgotten past this many, and stay under plain LRU.
-  static let unheldLimit = 10_000
+  /// Working-tree ids nobody holds yet are forgotten, all at once, past this many. Their content stays
+  /// under plain LRU. Held ids never count against it, however many there are. A document load marks its
+  /// rebuilt sides before the window holds them, so this must exceed the files in any realistic diff; at
+  /// about 100 bytes an id, it bounds the registry near 10 MB.
+  static let unheldLimit = 100_000
 
   private struct State {
     var held: [Holder: Set<ObjectID>] = [:]
     var holders: [ObjectID: Int] = [:]
     var workingTree: Set<ObjectID> = []
+    /// The working-tree ids that no holder holds: a subset of `workingTree`, kept so marking stays O(1).
+    var unheld: Set<ObjectID> = []
     var nextID: UInt64 = 0
     var observers: [UInt64: @Sendable (Set<ObjectID>) -> Void] = [:]
   }
@@ -40,12 +45,17 @@ public final class ContentRetention: Sendable {
   }
 
   /// Marks content as a working-tree version, which leaves the caches once no window holds it.
+  ///
+  /// O(1), amortized: the unheld ids are forgotten in one pass each time they pass the limit.
   public func markWorkingTree(_ id: ObjectID) {
     state.withLock { state in
-      if state.workingTree.count >= ContentRetention.unheldLimit {
-        state.workingTree = state.workingTree.filter { state.holders[$0] != nil }
-      }
       state.workingTree.insert(id)
+      guard state.holders[id] == nil else { return }
+      state.unheld.insert(id)
+      if state.unheld.count > ContentRetention.unheldLimit {
+        state.workingTree.subtract(state.unheld)
+        state.unheld.removeAll(keepingCapacity: true)
+      }
     }
   }
 
@@ -55,7 +65,10 @@ public final class ContentRetention: Sendable {
     let (released, observers) = state.withLock { state -> (Set<ObjectID>, [@Sendable (Set<ObjectID>) -> Void]) in
       let previous = state.held[holder] ?? []
       state.held[holder] = ids.isEmpty ? nil : ids
-      for id in ids.subtracting(previous) { state.holders[id, default: 0] += 1 }
+      for id in ids.subtracting(previous) {
+        state.holders[id, default: 0] += 1
+        state.unheld.remove(id)
+      }
       var released = Set<ObjectID>()
       for id in previous.subtracting(ids) {
         let count = (state.holders[id] ?? 1) - 1
@@ -88,6 +101,9 @@ public final class ContentRetention: Sendable {
 
   /// Whether an id is a working-tree version that has not been released. For tests.
   func isWorkingTree(_ id: ObjectID) -> Bool { state.withLock { $0.workingTree.contains(id) } }
+
+  /// Working-tree ids that no holder holds. For tests.
+  var unheldCount: Int { state.withLock { $0.unheld.count } }
 }
 
 extension DiffDocument {

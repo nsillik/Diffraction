@@ -56,6 +56,52 @@ import Testing
     #expect(cache.byteCount == text.memoryBytes)
   }
 
+  static func id(_ number: Int) -> ObjectID { ObjectID(String(format: "%040x", number)) }
+
+  /// A codemod across 12,000 files leaves 12,000 held working-tree ids. Marking more must stay cheap: the
+  /// cap counts only unheld ids, so held ones are never filtered again.
+  @Test(.timeLimit(.minutes(1))) func markingStaysCheapWithManyHeldIDs() {
+    let retention = ContentRetention()
+    let held = Set((0..<12_000).map(Self.id))
+    for id in held { retention.markWorkingTree(id) }
+    let window = retention.makeHolder()
+    retention.hold(held, by: window)
+    #expect(retention.unheldCount == 0)
+
+    let start = ContinuousClock.now
+    for number in 12_000..<15_000 { retention.markWorkingTree(Self.id(number)) }
+    let elapsed = start.duration(to: .now)
+
+    #expect(retention.unheldCount == 3_000)
+    #expect(held.allSatisfy { retention.isWorkingTree($0) })
+    // Re-filtering the held set on every mark took 12.6 s here. Marking is now O(1), amortized.
+    #expect(elapsed < .seconds(5), "3,000 marks took \(elapsed)")
+  }
+
+  /// Past the limit, unheld ids are forgotten and left to the byte bound. Held ones are kept.
+  @Test func theCapForgetsOnlyUnheldIDs() {
+    let retention = ContentRetention()
+    let held = Set((0..<5).map(Self.id))
+    for id in held { retention.markWorkingTree(id) }
+    let window = retention.makeHolder()
+    retention.hold(held, by: window)
+    for number in 100..<(100 + ContentRetention.unheldLimit) { retention.markWorkingTree(Self.id(number)) }
+    #expect(retention.unheldCount == ContentRetention.unheldLimit)
+
+    retention.markWorkingTree(Self.id(999_999))
+
+    #expect(retention.unheldCount == 0)
+    #expect(!retention.isWorkingTree(Self.id(100)))
+    #expect(held.allSatisfy { retention.isWorkingTree($0) })
+    // A forgotten id that is held later is not released when dropped: it was left to the byte bound.
+    let cache = ContentCache(retention: retention)
+    let content = FileContent(id: Self.id(100), utf8: Array("x\n".utf8))
+    cache.insert(content)
+    retention.hold(held.union([Self.id(100)]), by: window)
+    retention.hold(held, by: window)
+    #expect(cache[Self.id(100)] != nil)
+  }
+
   @Test func aReleasedCacheStopsObserving() {
     let retention = ContentRetention()
     var cache: ContentCache? = ContentCache(retention: retention)
