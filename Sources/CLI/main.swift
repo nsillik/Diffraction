@@ -1,3 +1,4 @@
+import AgentInterface
 import AppKit
 import Foundation
 import Git
@@ -45,14 +46,60 @@ func diffractionApp() -> URL? {
   enclosingApp() ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "dev.diffraction.Diffraction")
 }
 
+/// The app's version and build, or nil for a development CLI outside an app.
+func appVersion() -> String? {
+  guard let app = enclosingApp(), let info = Bundle(url: app)?.infoDictionary else { return nil }
+  let version = info["CFBundleShortVersionString"] as? String ?? "unknown"
+  let build = info["CFBundleVersion"] as? String ?? "unknown"
+  return "\(version) (\(build))"
+}
+
 func printVersion() {
-  guard let app = enclosingApp(), let info = Bundle(url: app)?.infoDictionary else {
+  guard let version = appVersion() else {
     print("diffraction (development build, not inside Diffraction.app)")
     return
   }
-  let version = info["CFBundleShortVersionString"] as? String ?? "unknown"
-  let build = info["CFBundleVersion"] as? String ?? "unknown"
-  print("diffraction \(version) (\(build))")
+  print("diffraction \(version)")
+}
+
+/// The review commands and the MCP server: `review`, `thread`, `reply`, `addressed`, and `mcp`.
+func runAgentCommand(_ arguments: [String]) async -> Never {
+  if arguments.contains("--help") || arguments.contains("-h") {
+    print(AgentCommand.usage)
+    exit(ExitCode.success.rawValue)
+  }
+  let command: AgentCommand
+  do {
+    command = try AgentCommand.parse(arguments)
+  } catch {
+    fail("\(error.errorDescription ?? "\(error)")\n\n\(AgentCommand.usage)", code: .usage)
+  }
+  let tools = await ToolsClient.processEnvironment(overrides: { [:] }).environment()
+  let environment = ProcessInfo.processInfo.environment
+  // Claude Code tells its MCP servers and shell commands which session they serve.
+  let session = environment["CLAUDE_CODE_SESSION_ID"].flatMap { $0.isEmpty ? nil : $0 }
+  let reviews = AgentReviews(
+    connection: ReviewStoreConnection(location: .standard, role: .client), git: try? Git(tools: tools),
+    workingDirectory: FileManager.default.currentDirectoryPath, participant: .agent(session: session))
+
+  if command == .mcp {
+    ParentWatch.exitWhenParentExits()
+    var configuration = MCPServer.Configuration()
+    configuration.version = appVersion() ?? "development"
+    configuration.instructions = ReviewTools.instructions
+    configuration.modern = environment["DIFFRACTION_MCP_MODERN"] == "1"
+    await MCPServer(configuration: configuration, provider: ReviewTools(reviews: reviews)).serve()
+    exit(ExitCode.success.rawValue)
+  }
+
+  let result = await reviews.run(command) {
+    // Read one byte past the limit, so an over-long reply is refused rather than cut.
+    let data = (try? FileHandle.standardInput.read(upToCount: ReviewStore.maximumBodyBytes + 1)) ?? nil
+    return String(decoding: data ?? Data(), as: UTF8.self)
+  }
+  if !result.output.isEmpty { print(result.output) }
+  if let error = result.error { FileHandle.standardError.write(Data("diffraction: \(error)\n".utf8)) }
+  exit(result.exitCode)
 }
 
 func openRepository(at path: String, comparison: Comparison, guessedRevision: Bool) async {
@@ -117,6 +164,10 @@ if arguments == [LFSPointerFilter.subcommand], isatty(STDIN_FILENO) == 0 {
   } catch {
     fail("lfs-pointer-filter: \(error)")
   }
+}
+
+if let first = arguments.first, AgentCommand.words.contains(first) {
+  await runAgentCommand(arguments)
 }
 
 let command: LaunchCommand

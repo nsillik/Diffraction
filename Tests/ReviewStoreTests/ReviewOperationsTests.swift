@@ -267,6 +267,20 @@ struct ReviewOperationsTests {
     #expect(try await store.comment(comment.id).status == .open)
   }
 
+  /// `updatedAt` says when the text was edited, so a thread is labelled edited only then.
+  @Test func statusChangesDoNotCountAsEdits() async throws {
+    let (_, comment) = try await sentComment()
+    try await withDependencies {
+      $0.date.now = Date(timeIntervalSince1970: 1_800_000_500)
+    } operation: {
+      _ = try await store.reply(to: comment.id, body: "Done", by: .agent(session: nil), setting: .addressed)
+      _ = try await store.setStatus(.resolved, of: [comment.id], by: .user)
+    }
+    let after = try await store.comment(comment.id)
+    #expect(after.status == .resolved)
+    #expect(after.updatedAt == comment.updatedAt)
+  }
+
   @Test func settingStatusIsAllOrNothing() async throws {
     let (review, comment) = try await sentComment()
     let other = try await store.addComment(.review, body: "Second", to: review)

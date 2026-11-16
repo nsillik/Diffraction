@@ -101,6 +101,7 @@ import SQLiteData
   /// The agent session that wrote the comment, if an agent did.
   public var authorSession: String?
   public var createdAt: Date
+  /// When the text was last edited. A status change does not count.
   public var updatedAt: Date
 
   public init(
