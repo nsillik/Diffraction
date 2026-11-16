@@ -1,0 +1,142 @@
+import ReviewStore
+import SwiftUI
+
+/// The trailing inspector: the review's threads by status, with a click to jump to each in the diff.
+///
+/// An outdated thread has no place in the diff, so it opens here instead, with the lines it was written on.
+public struct ReviewInspector: View {
+  let threads: [ThreadModel]
+  let problem: String?
+  let select: (ThreadModel) -> Void
+  let commentOnReview: () -> Void
+  @State private var opened: Set<CommentID> = []
+
+  public init(
+    threads: [ThreadModel], problem: String?, select: @escaping (ThreadModel) -> Void,
+    commentOnReview: @escaping () -> Void
+  ) {
+    self.threads = threads
+    self.problem = problem
+    self.select = select
+    self.commentOnReview = commentOnReview
+  }
+
+  /// Threads grouped by status, in the order they were written.
+  public static func sections(_ threads: [ThreadModel]) -> [(status: CommentStatus, threads: [ThreadModel])] {
+    CommentStatus.allCases.compactMap { status in
+      let matching = threads.filter { $0.comment.status == status }
+      return matching.isEmpty ? nil : (status, matching)
+    }
+  }
+
+  public var body: some View {
+    List {
+      Section {
+        if let problem {
+          Label(problem, systemImage: "exclamationmark.triangle")
+            .foregroundStyle(.secondary)
+        }
+        Text(summary)
+          .foregroundStyle(.secondary)
+        Button("Comment on Review", systemImage: "plus.bubble", action: commentOnReview)
+          .buttonStyle(.borderless)
+      }
+      ForEach(Self.sections(threads), id: \.status) { section in
+        Section(title(section.status)) {
+          ForEach(section.threads) { thread in
+            InspectorRow(thread: thread, isOpen: opened.contains(thread.id))
+              .contentShape(Rectangle())
+              .onTapGesture { tapped(thread) }
+              .accessibilityAddTraits(.isButton)
+              .accessibilityAction { tapped(thread) }
+          }
+        }
+      }
+    }
+    .overlay {
+      if threads.isEmpty && problem == nil {
+        ContentUnavailableView(
+          "No Comments", systemImage: "text.bubble",
+          description: Text("Click a line number, press C, or use the gutter's + to comment."))
+      }
+    }
+  }
+
+  private var summary: String {
+    let drafts = threads.count { $0.comment.isDraft }
+    let open = threads.count { $0.comment.status == .open }
+    let outdated = threads.count { $0.isOutdated }
+    var parts = ["\(threads.count) \(threads.count == 1 ? "thread" : "threads")", "\(open) open"]
+    if drafts > 0 { parts.append("\(drafts) \(drafts == 1 ? "draft" : "drafts")") }
+    if outdated > 0 { parts.append("\(outdated) outdated") }
+    return parts.joined(separator: ", ")
+  }
+
+  private func title(_ status: CommentStatus) -> String {
+    switch status {
+    case .open: "Open"
+    case .addressed: "Addressed"
+    case .resolved: "Resolved"
+    }
+  }
+
+  private func tapped(_ thread: ThreadModel) {
+    if thread.isOutdated {
+      if opened.contains(thread.id) { opened.remove(thread.id) } else { opened.insert(thread.id) }
+    } else {
+      select(thread)
+    }
+  }
+}
+
+/// One thread in the inspector: where it points, how its code changed, and the start of its text. An
+/// outdated thread that is open shows the lines it was written on and the whole thread.
+struct InspectorRow: View {
+  let thread: ThreadModel
+  let isOpen: Bool
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      HStack(spacing: 4) {
+        Text(thread.comment.id.description)
+          .font(.caption.monospaced())
+          .foregroundStyle(.secondary)
+        Text(thread.anchorDescription)
+          .font(.caption)
+          .lineLimit(1)
+          .truncationMode(.head)
+        Spacer(minLength: 0)
+        if thread.comment.isDraft { Badge(text: "Draft", color: .secondary) }
+        if let status = thread.anchor?.status, status != .current { Badge(anchor: status) }
+      }
+      Text(firstLine)
+        .font(.callout)
+        .lineLimit(2)
+      if !thread.thread.replies.isEmpty {
+        Text(thread.thread.replies.count == 1 ? "1 reply" : "\(thread.thread.replies.count) replies")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      if isOpen {
+        if let quoted = thread.comment.quotedLines {
+          Text(verbatim: quoted)
+            .font(.system(.caption, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .padding(6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 4).fill(.quaternary.opacity(0.5)))
+            .accessibilityLabel("Lines it was written on: \(quoted)")
+        }
+        ThreadView(model: thread)
+      }
+    }
+    .padding(.vertical, 2)
+    .accessibilityElement(children: isOpen ? .contain : .combine)
+  }
+
+  /// The comment's first line of text, without Markdown markers once it has been parsed.
+  private var firstLine: String {
+    let text = MarkdownCache.shared.content(for: thread.comment.body)?.plainText ?? thread.comment.body
+    return text.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
+  }
+}

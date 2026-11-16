@@ -23,6 +23,8 @@ final class WindowReviewModelTests {
   static let newText = content("let total = 1\nlet tax = 2\nlet rate = 3\n")
   /// The same file after the agent inserts two lines above.
   static let editedText = content("// one\n// another\nlet total = 1\nlet tax = 2\nlet rate = 3\n")
+  /// The same file after the agent deletes the commented line.
+  static let withoutTax = content("let total = 1\nlet rate = 3\n")
 
   init() throws {
     folder = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -52,7 +54,7 @@ final class WindowReviewModelTests {
   /// A review model and its diff, with the store and a fixed clock.
   func make(at seconds: TimeInterval = 1_800_000_000) -> (WindowReviewModel, DiffViewModel) {
     let document = Self.document
-    let texts = [Self.newText.id: Self.newText, Self.editedText.id: Self.editedText]
+    let texts = [Self.newText.id: Self.newText, Self.editedText.id: Self.editedText, Self.withoutTax.id: Self.withoutTax]
     return withDependencies {
       $0.reviewStore = ReviewStoreConnection(store: store)
       $0.date.now = Date(timeIntervalSince1970: seconds)
@@ -170,6 +172,109 @@ final class WindowReviewModelTests {
     #expect(comment.lines == 2...2)
     #expect(comment.quotedLines == "let tax = 2")
     #expect(comment.fileVersion == Self.newText.id.rawValue)
+  }
+
+  /// A document of `a.swift` showing the given text, following the one on screen.
+  func document(showing text: FileContent, after diff: DiffViewModel) -> DiffDocument {
+    var builder = DiffDocumentBuilder(
+      comparison: ResolvedComparison(comparison: .workingTree, base: .commit(Self.base), head: .workingTree),
+      generation: diff.document.generation + 1, firstRowID: diff.document.nextRowID)
+    builder.appendTextFile(
+      status: .added, old: nil, new: FileSide(path: "a.swift", mode: .regular, blob: text.id, lineCount: text.lineCount),
+      hunks: [
+        .init(
+          oldStart: 0, oldCount: 0, newStart: 1, newCount: text.lineCount,
+          lines: Array(repeating: .added, count: text.lineCount))
+      ])
+    return builder.build()
+  }
+
+  /// Saves a line comment on `a.swift` line 2 and waits for its thread.
+  func commentOnTax(_ review: WindowReviewModel, _ diff: DiffViewModel) async throws -> ThreadModel {
+    _ = await diff.content(file: 0, side: .new)
+    diff.commentRequested?(CommentRequest(target: .lines(path: "a.swift", side: .new, lines: 2...2), fileIndex: 0))
+    let composer = try #require(review.composers.first)
+    composer.text = "Why tax?"
+    await composer.submitTapped()
+    await waitUntil { review.threads.count == 1 && review.composers.isEmpty }
+    return try #require(review.threads.first)
+  }
+
+  @Test func aThreadFollowsItsLineThroughARefresh() async throws {
+    let (review, diff) = make()
+    let observer = observing(review)
+    defer { observer.cancel() }
+    let thread = try await commentOnTax(review, diff)
+    await waitUntil { thread.anchor != nil }
+    #expect(thread.anchor == LineAnchor(status: .current, lines: 2...2))
+
+    diff.replaceDocument(document(showing: Self.editedText, after: diff))
+    review.documentDidChange()
+    await waitUntil { thread.anchor?.lines == 4...4 }
+    #expect(thread.anchor?.status == .current)
+    #expect(thread.anchorDescription == "a.swift, line 4, new")
+    #expect(diff.attachments.map(\.placement) == [.line(path: "a.swift", side: .new, line: 4)])
+  }
+
+  @Test func aThreadWhoseLinesAreGoneLeavesTheDiff() async throws {
+    let (review, diff) = make()
+    let observer = observing(review)
+    defer { observer.cancel() }
+    let thread = try await commentOnTax(review, diff)
+
+    diff.replaceDocument(document(showing: Self.withoutTax, after: diff))
+    review.documentDidChange()
+    await waitUntil { thread.isOutdated }
+    #expect(diff.attachments.isEmpty)
+    #expect(review.threads.count == 1)
+
+    // The code comes back, and so does the thread.
+    diff.replaceDocument(document(showing: Self.newText, after: diff))
+    review.documentDidChange()
+    await waitUntil { thread.anchor?.status == .current }
+    #expect(diff.attachments.map(\.placement) == [.line(path: "a.swift", side: .new, line: 2)])
+  }
+
+  @Test func anOpenComposerFollowsItsLineAndStaysWhenItIsGone() async throws {
+    let (review, diff) = make()
+    _ = await diff.content(file: 0, side: .new)
+    diff.commentRequested?(CommentRequest(target: .lines(path: "a.swift", side: .new, lines: 2...2), fileIndex: 0))
+    let composer = try #require(review.composers.first)
+    composer.text = "Half-written"
+
+    diff.replaceDocument(document(showing: Self.editedText, after: diff))
+    review.documentDidChange()
+    await waitUntil { composer.anchorStatus != nil }
+    #expect(diff.attachments.map(\.placement) == [.line(path: "a.swift", side: .new, line: 4)])
+
+    diff.replaceDocument(document(showing: Self.withoutTax, after: diff))
+    review.documentDidChange()
+    await waitUntil { composer.anchorStatus == .outdated }
+    // The composer stays, at the place its line was, with its text.
+    #expect(review.composers.first === composer)
+    #expect(composer.text == "Half-written")
+    #expect(diff.attachments.count == 1)
+  }
+
+  @Test func theInspectorGroupsThreadsByStatus() async throws {
+    let (review, diff) = make()
+    let observer = observing(review)
+    defer { observer.cancel() }
+    let first = try await commentOnTax(review, diff)
+    diff.commentRequested?(CommentRequest(target: .file(path: "a.swift"), fileIndex: 0))
+    let composer = try #require(review.composers.first)
+    composer.text = "Split it"
+    await composer.submitTapped()
+    await waitUntil { review.threads.count == 2 }
+    let saved = try #require(review.review)
+    _ = try await store.send(saved.id, headCommit: nil)
+    await waitUntil { !first.comment.isDraft }
+    await first.resolveTapped()
+    await waitUntil { first.comment.status == .resolved }
+
+    let sections = ReviewInspector.sections(review.threads)
+    #expect(sections.map(\.status) == [.open, .resolved])
+    #expect(sections.map { $0.threads.map(\.id) } == [[review.threads[1].id], [first.id]])
   }
 
   @Test func escapeKeepsTheTextAndCancelDiscardsIt() throws {

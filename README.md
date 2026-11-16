@@ -4,7 +4,7 @@ Diffraction is a native macOS git diff viewer for reviewing agent-written code.
 See [PLAN.md](PLAN.md) for the plan and [docs/](docs/) for the design.
 
 Milestone 2 is in progress.
-The review store and commenting in the diff are in place. The inspector and the agent interface are arriving.
+The review store, commenting in the diff, and the inspector are in place. The agent interface is arriving.
 
 ## Requirements
 

@@ -80,6 +80,7 @@ final class ComparisonWindowModel {
     switch comparison {
     case .workingTree:
       guard let repository else { return "Working Tree" }
+      if let base = repository.pinnedBase { return "Working Tree against the review's base (\(base.short))" }
       return "Working Tree against HEAD (\(repository.head.displayName))"
     default:
       return comparison.title
@@ -146,7 +147,25 @@ final class ComparisonWindowModel {
   func load() async {
     if repository == nil { content = .loading }
     do {
-      let repository = try await Self.locateRepository(git, repositoryPath)
+      var repository = try await Self.locateRepository(git, repositoryPath)
+      let key = ReviewKey(repository: repository, comparison: comparison)
+      if review?.key != key {
+        let review = WindowReviewModel(key: key)
+        review.baseChanged = { [weak self] base in
+          guard let self else { return }
+          Task { await self.pin(base) }
+        }
+        self.review = review
+        reviewCreatedContinuation.yield()
+      }
+      // A review pins its base, so an agent's commit changes nothing on screen.
+      if Self.followsHEAD(comparison) {
+        if let pinned = self.repository?.pinnedBase {
+          repository.pinnedBase = pinned
+        } else {
+          repository.pinnedBase = await review?.pinnedBase()
+        }
+      }
       self.repository = repository
       if refresher == nil {
         refresher = refreshClient.refresher(repository, comparison)
@@ -155,15 +174,13 @@ final class ComparisonWindowModel {
       }
       // A later document follows the one on screen, so generations and row ids never repeat in a window.
       let document = try await Self.loadDocument(diffClient, repository, comparison, following: diff?.document)
-      if let diff, diff.repository == repository, diff.document.comparison.comparison == document.comparison.comparison {
+      if let diff, diff.repository.topLevel == repository.topLevel,
+        diff.document.comparison.comparison == document.comparison.comparison
+      {
         diff.replaceDocument(document)
+        review?.documentDidChange()
       } else {
         diff = DiffViewModel(document: document, repository: repository)
-      }
-      let key = ReviewKey(repository: repository, comparison: comparison)
-      if review?.key != key {
-        review = WindowReviewModel(key: key)
-        reviewCreatedContinuation.yield()
       }
       if let diff { review?.attach(to: diff) }
       sidebar.repositoryName = repository.name
@@ -210,6 +227,7 @@ final class ComparisonWindowModel {
           failures = 0
           if case .failing = liveUpdatesProblem { liveUpdatesProblem = nil }
           documentDidRefresh(update, from: previous)
+          review?.documentDidChange()
           logger.info(
             "Applied generation \(update.document.generation): prefetch \((prefetched - received).milliseconds) ms, apply \((ContinuousClock.now - prefetched).milliseconds) ms, \(update.document.rows.count) rows")
         } else {
@@ -229,6 +247,21 @@ final class ComparisonWindowModel {
         }
       }
     }
+  }
+
+  /// Whether a comparison's base is HEAD, which moves. A review pins it instead.
+  static func followsHEAD(_ comparison: Comparison) -> Bool {
+    comparison == .workingTree || comparison == .staged
+  }
+
+  /// Compares against a review's pinned base from now on: the documents, and the refresher, which is
+  /// replaced so that its next job uses the pin. The window then reloads.
+  func pin(_ base: ObjectID?) async {
+    guard Self.followsHEAD(comparison), var repository, repository.pinnedBase != base else { return }
+    repository.pinnedBase = base
+    self.repository = repository
+    refresher = refreshClient.refresher(repository, comparison)
+    await load()
   }
 
   /// Starts live updates again after they stopped, by reloading, which also catches up on changes.

@@ -77,6 +77,9 @@ public struct ThreadView: View {
         Badge(text: "Draft", color: .secondary)
       }
       Badge(status: model.comment.status)
+      if let status = model.anchor?.status, status != .current {
+        Badge(anchor: status)
+      }
       Spacer(minLength: 8)
       if model.isCollapsed {
         Text(model.thread.replies.isEmpty ? "" : "\(model.thread.replies.count + 1) messages")
@@ -167,11 +170,16 @@ public struct ComposerView: View {
 
   public var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text(model.title)
-        .font(.system(size: 11))
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-        .truncationMode(.head)
+      HStack(spacing: 6) {
+        Text(model.title)
+          .font(.system(size: 11))
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .truncationMode(.head)
+        if let status = model.anchorStatus, status != .current {
+          Badge(anchor: status)
+        }
+      }
       CommentTextEditor(prompt: "Write a comment. Markdown works.", text: $model.text, focusOnAppear: true) {
         Task { await model.submitTapped() }
       } cancel: {
@@ -238,6 +246,16 @@ struct Badge: View {
   init(text: String, color: Color) {
     self.text = text
     self.color = color
+  }
+
+  /// A non-current anchor is always labelled, so no comment moves silently.
+  init(anchor: AnchorStatus) {
+    switch anchor {
+    case .current: self.init(text: "Current", color: .secondary)
+    case .moved: self.init(text: "Moved", color: .purple)
+    case .changed: self.init(text: "Changed", color: .orange)
+    case .outdated: self.init(text: "Outdated", color: .red)
+    }
   }
 
   init(status: CommentStatus) {

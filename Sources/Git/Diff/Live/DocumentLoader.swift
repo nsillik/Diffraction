@@ -30,6 +30,11 @@ extension Git {
   public func resolve(_ comparison: Comparison, in repository: Repository) async throws(GitError) -> ResolvedComparison {
     switch comparison {
     case .workingTree, .staged:
+      if let pin = repository.pinnedBase {
+        return ResolvedComparison(
+          comparison: comparison, base: try await pinnedBase(pin, in: repository),
+          head: comparison == .staged ? .index : .workingTree)
+      }
       // HEAD is resolved on every load, because `repository` is a snapshot and HEAD moves.
       let head = try await run(["rev-parse", "--verify", "-q", "HEAD^{commit}"], in: repository)
       let base: ResolvedComparison.Base
@@ -86,6 +91,17 @@ extension Git {
     case .pullRequest:
       throw .unsupportedComparison(comparison)
     }
+  }
+
+  /// A review's pinned base, checked to still be there: a commit, or the empty tree for a review started on
+  /// an unborn HEAD. A base that is gone, such as after history was rewritten and pruned, is an error that
+  /// says so, never a different diff.
+  func pinnedBase(_ pin: ObjectID, in repository: Repository) async throws(GitError) -> ResolvedComparison.Base {
+    let commit = try await run(["rev-parse", "--verify", "-q", "--end-of-options", pin.rawValue + "^{commit}"], in: repository)
+    if commit.status == 0, let id = Git.objectID(commit.standardOutput) { return .commit(id) }
+    let empty = try await emptyTree(in: repository)
+    if pin == empty { return .emptyTree(empty) }
+    throw .pinnedBaseMissing(pin)
   }
 
   /// The sides of a revision that name no commit, or none. One `rev-parse` per side, which writes nothing.

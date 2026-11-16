@@ -1,6 +1,8 @@
 import AppKit
 import DiffViewer
 import OSLog
+import ReviewUI
+import SwiftUI
 
 private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: "driver")
 
@@ -23,6 +25,9 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `wait:0.5` | Waits that many seconds. |
 /// | `shot:/path.png` | Captures the window with `screencapture`. |
 /// | `snap:/path.png` | Renders the window's content in process, which works while the screen is locked. |
+/// | `views:/path.txt` | Writes the window's view tree with frames. |
+/// | `snap-inspector:/path.png` | Renders the inspector alone, in a window of its own. |
+/// | `inspector`, `comment-review` | Toggles the inspector, or starts a review comment, without the menu, which needs a key window. |
 /// | `ax:/path.txt` | Writes the window's accessibility tree, as assistive apps would read it. |
 /// | `run:command` | Runs a shell command and waits for it, such as an edit for live refresh to pick up. |
 /// | `quit` | Quits. |
@@ -36,7 +41,7 @@ enum DevelopmentDriver {
     return arguments[index + 1]
   }()
 
-  static func run(in window: NSWindow) async {
+  static func run(in window: NSWindow, model: ComparisonWindowModel) async {
     guard let script else { return }
     // Screenshots should show an active window, so a driven run takes focus once.
     NSApp.activate()
@@ -69,6 +74,11 @@ enum DevelopmentDriver {
       case "wait": try? await Task.sleep(for: .seconds(Double(argument) ?? 0.5))
       case "shot": capture(window, to: argument)
       case "snap": snapshot(window, to: argument)
+      // Menu commands act on the key window, and a window cannot become key while the screen is locked.
+      case "inspector": model.inspectorButtonTapped()
+      case "views": writeViewTree(of: window, to: argument)
+      case "snap-inspector": await snapshotInspector(of: model, to: argument)
+      case "comment-review": model.review?.commentOnReview()
       case "ax": writeAccessibilityTree(of: window, to: argument)
       case "run": runShell(argument)
       case "quit": NSApp.terminate(nil)
@@ -255,6 +265,36 @@ enum DevelopmentDriver {
     } catch {
       logger.error("screencapture failed: \(error.localizedDescription, privacy: .public)")
     }
+  }
+
+  /// Renders the window's inspector alone, in a window of its own, because the inspector slides in with an
+  /// animation that does not run while the screen is locked.
+  private static func snapshotInspector(of model: ComparisonWindowModel, to path: String) async {
+    guard let review = model.review else { return }
+    let view = NSHostingView(
+      rootView: ReviewInspector(
+        threads: review.threads, problem: review.problem, select: { _ in }, commentOnReview: {}
+      ).frame(width: 300, height: 700))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 300, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+    window.contentView = view
+    window.orderFront(nil)
+    try? await Task.sleep(for: .seconds(1))
+    snapshot(window, to: path)
+    window.orderOut(nil)
+  }
+
+  /// Writes the window's view tree, one view per line with its class and frame, to see what is on screen.
+  private static func writeViewTree(of window: NSWindow, to path: String) {
+    var lines: [String] = []
+    func walk(_ view: NSView, depth: Int) {
+      guard depth < 14 else { return }
+      let frame = view.convert(view.bounds, to: nil)
+      lines.append(String(repeating: "  ", count: depth) + "\(type(of: view)) \(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))\(view.isHidden ? " hidden" : "")")
+      for subview in view.subviews { walk(subview, depth: depth + 1) }
+    }
+    if let root = window.contentView?.superview ?? window.contentView { walk(root, depth: 0) }
+    try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
   }
 
   /// Renders the window's layers in process and writes a PNG. Unlike `shot`, this works while the screen

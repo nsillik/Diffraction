@@ -87,7 +87,16 @@ How milestone 2 builds them:
 - Each file header, including the sticky one, has a comment button for the whole file.
 - In a composer, Return adds a line, ⌘↩ saves, and Escape closes it and keeps the text for next time. Cancel discards the text. Saving returns the keys to the diff.
 
-The draft review's comment count shows in the toolbar or inspector. In milestone 2 it shows in the sidebar's footer, with any reason comments are unavailable.
+The draft review's comment count shows in the toolbar or inspector. In milestone 2 it shows in the sidebar's footer, with any reason comments are unavailable, and at the top of the inspector.
+
+## Inspector
+
+- The inspector lists the review's threads in sections by status: Open, Addressed, and Resolved, in the order they were written.
+- Its top says how many threads there are, how many are open, drafts, and outdated, and has a Comment on Review button.
+- Each row shows the thread's id, where it points now, its Draft and anchor badges, the first line of its text, and its reply count.
+- Clicking a row scrolls the diff to the thread and expands it.
+- An outdated thread has no place in the diff, so clicking it opens it in the inspector instead, with the lines it was written on.
+- With no threads, the inspector says how to start a comment.
 
 ## Keyboard
 

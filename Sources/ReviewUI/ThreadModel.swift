@@ -32,6 +32,8 @@ public final class ThreadModel: Identifiable {
   public var editDraft = ""
   public private(set) var isWorking = false
   public var errorMessage: String?
+  /// Where a line comment sits in the code on screen. Nil until it is worked out, and for other scopes.
+  public var anchor: LineAnchor?
   @ObservationIgnored public weak var actions: (any ReviewActions)?
 
   public init(thread: ReviewThread, actions: (any ReviewActions)?) {
@@ -53,14 +55,18 @@ public final class ThreadModel: Identifiable {
     if isResolved != wasResolved { isCollapsed = isResolved }
   }
 
-  /// Where the comment points, such as "Sources/Cart.swift, lines 3–5, new".
+  /// Whether the comment has lost its lines. It then shows only in the inspector.
+  public var isOutdated: Bool { anchor?.status == .outdated }
+
+  /// Where the comment points now, such as "Sources/Cart.swift, lines 3–5, new". An outdated comment
+  /// gives the lines it was written on.
   public var anchorDescription: String {
     switch comment.scope {
     case .review: return "Review"
     case .file: return comment.path ?? ""
     case .line:
       let path = comment.path ?? ""
-      guard let lines = comment.lines else { return path }
+      guard let lines = anchor?.lines ?? comment.lines else { return path }
       let span = lines.count == 1 ? "line \(lines.lowerBound)" : "lines \(lines.lowerBound)\u{2013}\(lines.upperBound)"
       return "\(path), \(span), \(comment.side == .old ? "old" : "new")"
     }
@@ -150,6 +156,8 @@ public final class ComposerModel: Identifiable {
 
   public let id: UUID
   public let target: Target
+  /// How the composer's lines relate to the code now, after a refresh. Nil until there is one.
+  public var anchorStatus: AnchorStatus?
   public var text = ""
   public private(set) var isSaving = false
   public var errorMessage: String?
