@@ -37,13 +37,32 @@ The plan reaches a usable review loop on a lean viewer, then widens.
 
 The viewer is deliberately incomplete until milestone 4.
 
+### Status
+
+| Milestone | State |
+|---|---|
+| 0 | Done on 2026-11-15. |
+| 1 | Done on 2026-11-15. |
+| 2 to 6 | Not started. |
+
+Milestone 1 also delivered two things planned for later milestones.
+
+- The staged comparison works, from the URL scheme and from `diffraction --staged`.
+- The CLI opens a commit or range, as `diffraction [path] [revision]`.
+
+Milestone 1 left these gaps open.
+
+- Very long lines still miss the frame budget on fast scrolls and sideways flings.
+- VoiceOver reads rows near the viewport, but not beyond them, and cannot move by word.
+- Nothing has run on macOS 26. All development and testing ran on macOS 27.
+- Most benchmarks in the docs were taken while the machine was overloaded and need a clean rerun.
+
 ### Blockers
 
 These open questions must be settled before the milestone they block.
 
 | Before | Settle |
 |---|---|
-| Milestone 1 | Nothing open. |
 | Milestone 2 | Nothing open. |
 | Milestone 3 | Nothing open. |
 
