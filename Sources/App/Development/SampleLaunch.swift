@@ -4,6 +4,7 @@ import DiffViewer
 import Foundation
 import Git
 import Highlighting
+import ReviewStore
 
 /// Runs the app against a sample document instead of git, for development before the live diff client
 /// exists and for measurements.
@@ -89,6 +90,11 @@ nonisolated enum SampleLaunch: Equatable, Sendable {
       dependencies.diff = SyntheticDiff(lines: 1_000, longLines: true).client
     }
     dependencies.highlighter = .preview
+    // Comments on a sample go to a store of their own, unless `DIFFRACTION_STORE` names one.
+    if ProcessInfo.processInfo.environment["DIFFRACTION_STORE"] == nil {
+      let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("DiffractionSampleStore")
+      dependencies.reviewStore = ReviewStoreConnection(location: StoreLocation(directory: folder), role: .app)
+    }
     // A sample never changes, and its folder is not a repository to watch.
     dependencies.refresh = RefreshClient.previewValue
     // Any folder stands in for a repository, so no git runs.

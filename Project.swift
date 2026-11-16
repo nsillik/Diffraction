@@ -62,7 +62,9 @@ let project = Project(
     framework("Git", dependencies: [.external(name: "Dependencies")]),
     framework(
       "ReviewStore",
-      dependencies: [.target(name: "Git"), .external(name: "Dependencies"), .external(name: "SQLiteData")]
+      dependencies: [
+        .target(name: "Git"), .external(name: "Dependencies"), .external(name: "SQLiteData"), .external(name: "GRDB"),
+      ]
     ),
     // Highlighting stays nonisolated, because it runs on worker threads. The CLI never links it.
     framework(
@@ -79,6 +81,15 @@ let project = Project(
     framework(
       "DiffViewer",
       dependencies: [.target(name: "Git"), .target(name: "Highlighting"), .external(name: "Dependencies")],
+      settings: mainActorByDefault
+    ),
+    // Comment threads, the composer, and Markdown, shared by the inline threads and the inspector.
+    framework(
+      "ReviewUI",
+      dependencies: [
+        .target(name: "Git"), .target(name: "ReviewStore"), .external(name: "Dependencies"),
+        .external(name: "Markdown"),
+      ],
       settings: mainActorByDefault
     ),
     .target(
@@ -142,6 +153,7 @@ let project = Project(
         .target(name: "Git"),
         .target(name: "ReviewStore"),
         .target(name: "DiffViewer"),
+        .target(name: "ReviewUI"),
         // Build order only: the CLI is copied into the bundle, not linked.
         .target(name: "DiffractionCLI"),
         .external(name: "Dependencies"),
@@ -152,6 +164,7 @@ let project = Project(
     tests("ReviewStore", testing: "ReviewStore", dependencies: [.external(name: "DependenciesTestSupport")]),
     tests("Highlighting", testing: "Highlighting"),
     tests("DiffViewer", testing: "DiffViewer"),
+    tests("ReviewUI", testing: "ReviewUI"),
     // Hosted by the app, which skips its bare-launch open panel under tests.
     .target(
       name: "DiffractionTests",
@@ -168,7 +181,7 @@ let project = Project(
     .scheme(
       name: "Diffraction",
       buildAction: .buildAction(targets: ["Diffraction", "DiffractionCLI"]),
-      testAction: .targets(["GitTests", "ReviewStoreTests", "HighlightingTests", "DiffViewerTests", "DiffractionTests"]),
+      testAction: .targets(["GitTests", "ReviewStoreTests", "HighlightingTests", "DiffViewerTests", "ReviewUITests", "DiffractionTests"]),
       runAction: .runAction(executable: "Diffraction")
     ),
     .scheme(

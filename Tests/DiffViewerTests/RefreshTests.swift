@@ -65,6 +65,8 @@ import Testing
     func modelDidLoadText(fileIndex: Int) {}
     func modelDidMoveCursor(from: DiffCursor?, to: DiffCursor?, selection: DiffSelection?, to newSelection: DiffSelection?) {}
     func modelRequestsReveal(_ reveal: DiffViewModel.Reveal) {}
+    func modelDidChangeAttachments() {}
+    func modelRequestsFocus() {}
   }
 
   func makeModel(document: DiffDocument = Fixture.document, requests: LockIsolated<[String]> = LockIsolated([]))

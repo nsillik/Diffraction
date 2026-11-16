@@ -23,12 +23,58 @@ Claude Code is the first target, and the design must work for other agents.
 
 ## Comments
 
-- Comments are plain text in v1.
+- Comments and replies are Markdown, rendered in the thread (see [Markdown](#markdown)).
 - A comment anchors to a line or line range on either side of the diff.
 - File-level and review-level comments are supported.
 - The agent can reply in a thread and mark a comment addressed.
 - Only the user resolves a thread.
 - Threads appear inline in the diff and in a trailing inspector that lists them with their status.
+
+### Markdown
+
+The user decided on 2026-11-15 that comments render Markdown in v1, because agents write a lot of it.
+
+- Supported: paragraphs, emphasis, strong, strikethrough, inline code, fenced code blocks in a monospaced font, lists and task lists, block quotes, headings, tables, and links.
+- A single newline breaks the line, as in GitHub comments, rather than joining lines as CommonMark does.
+- Code blocks are not syntax coloured yet.
+
+Comment text is untrusted, because agents write it.
+
+- Nothing is rendered as HTML. HTML blocks and inline HTML show as their source text.
+- Nothing is loaded from the network. An image shows its description and address as text.
+- A link shows its address after its text, unless the text is the address, so a link cannot pass for another.
+- Only `http` and `https` links with a host open on click, in the default browser. Other links are text.
+- Nesting deeper than eight blocks is flattened to text.
+- Text over 256 KB, a line with more than 32 quote or list markers, or a run of more than 256 brackets or emphasis markers, is shown as plain text unparsed. The parser converts nested nodes recursively, so this bounds its stack depth.
+
+The parser is Apple's [swift-markdown](https://github.com/swiftlang/swift-markdown) 0.9.0, over swift-cmark.
+
+- It gives a full CommonMark and GitHub-flavoured syntax tree, with tables, strikethrough, and task lists, so the renderer decides what each node becomes.
+- Foundation's `AttributedString(markdown:)` was set aside. It is good for inline styles, but block structure comes back as presentation intents that are awkward to lay out, and it has no tables.
+- A Markdown view package was set aside, because each one loads images and decides link handling for us.
+- swift-markdown is maintained in the Swift project, and its C core is the same cmark-gfm that GitHub uses.
+
+The renderer is `MarkdownContent`, in `Sources/ReviewUI/Markdown`, and its tests cover each rule above.
+
+### Starting a comment
+
+See [user experience](ux.md#adding-a-comment) for the ways to start one.
+
+- A new comment opens a composer in place: below its last line, below its file's header, or above the first file for the review.
+- Starting a comment where a composer is already open scrolls to that composer instead of opening a second.
+- Saving writes the comment as a draft. The composer stays until the saved thread is there to replace it.
+- Drafts live in the database, so they survive a relaunch, and a window opened later shows them.
+- A line comment keeps the side's whole text as it was shown, in the review's object folder.
+- The first comment on a comparison starts its review, pinning the base the diff shows.
+- In milestone 2 a thread stays at the line numbers it was written on. Following lines through live refresh arrives with the inspector, in the next pull request.
+
+### Threads
+
+- A thread shows its id, where it points, a Draft badge until it is sent, and its status as a word and a colour.
+- Resolve and Reopen are in the thread's header. A resolved thread collapses, and reopening expands it.
+- The user can reply to a thread once it is sent. Replies take effect at once.
+- The user can edit their own comment and delete a thread from the thread's menu.
+- A thread updates in place when an agent replies from another process. What the user is typing in it is kept.
 
 ### Anchoring
 

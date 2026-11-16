@@ -16,8 +16,8 @@ struct DiffractionApp: App {
     prepareDependencies {
       // Launched from Finder or the Dock, the app has a minimal PATH, so tools are found through the login shell.
       $0.tools = .loginShell(overrides: { ToolOverrides.current() })
-      SampleLaunch.current?.prepare(&$0)
       $0.bootstrapDatabase()
+      SampleLaunch.current?.prepare(&$0)
     }
   }
 
@@ -152,6 +152,21 @@ struct DiffractionCommands: Commands {
       Button("Previous File") { diff?.previousFile() }
         .keyboardShortcut(.upArrow, modifiers: [.command, .control])
         .disabled(diff?.canGoToPreviousFile != true)
+    }
+    CommandMenu("Review") {
+      let model = coordinator.keyWindowModel
+      let diff = model?.diff
+      // `c` does the same in the diff (see docs/ux.md, "Keyboard").
+      Button("Comment on Line") { diff?.commentAtCursor() }
+        .keyboardShortcut("c", modifiers: [.command, .option])
+        .disabled(diff?.commentRequestAtCursor == nil || model?.review == nil)
+      Button("Comment on File") {
+        if let file = diff?.fileAtCursor { diff?.commentOnFile(file) }
+      }
+      .keyboardShortcut("c", modifiers: [.command, .option, .shift])
+      .disabled(diff?.fileAtCursor == nil || model?.review == nil)
+      Button("Comment on Review") { model?.review?.commentOnReview() }
+        .disabled(model?.review == nil || diff == nil)
     }
   }
 }

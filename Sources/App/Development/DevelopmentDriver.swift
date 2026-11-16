@@ -14,7 +14,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | Step | Does |
 /// |---|---|
 /// | `type:jjk` | Types each character. |
-/// | `key:down`, `key:shift-down`, `key:left`, `key:esc`, `key:cmd-c`, `key:opt-cmd-down` | Presses a key. |
+/// | `key:down`, `key:shift-down`, `key:left`, `key:esc`, `key:return`, `key:cmd-return`, `key:opt-cmd-down` | Presses a key. |
 /// | `click:x,y` | Clicks at a point in the window's content, from its top left, in points. |
 /// | `drag:x1,y1,x2,y2` | Drags between two points. |
 /// | `scroll:dx,dy` | Scrolls by points, like a trackpad. |
@@ -22,6 +22,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `appearance:dark`, `appearance:light`, `appearance:dark-contrast`, `appearance:light-contrast` | Sets the app's appearance. |
 /// | `wait:0.5` | Waits that many seconds. |
 /// | `shot:/path.png` | Captures the window with `screencapture`. |
+/// | `snap:/path.png` | Renders the window's content in process, which works while the screen is locked. |
 /// | `ax:/path.txt` | Writes the window's accessibility tree, as assistive apps would read it. |
 /// | `run:command` | Runs a shell command and waits for it, such as an edit for live refresh to pick up. |
 /// | `quit` | Quits. |
@@ -67,6 +68,7 @@ enum DevelopmentDriver {
       case "appearance": setAppearance(argument)
       case "wait": try? await Task.sleep(for: .seconds(Double(argument) ?? 0.5))
       case "shot": capture(window, to: argument)
+      case "snap": snapshot(window, to: argument)
       case "ax": writeAccessibilityTree(of: window, to: argument)
       case "run": runShell(argument)
       case "quit": NSApp.terminate(nil)
@@ -96,6 +98,8 @@ enum DevelopmentDriver {
     "left": (123, String(UnicodeScalar(NSLeftArrowFunctionKey)!)),
     "right": (124, String(UnicodeScalar(NSRightArrowFunctionKey)!)),
     "esc": (53, "\u{1B}"),
+    "return": (36, "\r"),
+    "tab": (48, "\t"),
     "space": (49, " "),
     "c": (8, "c"),
   ]
@@ -251,6 +255,34 @@ enum DevelopmentDriver {
     } catch {
       logger.error("screencapture failed: \(error.localizedDescription, privacy: .public)")
     }
+  }
+
+  /// Renders the window's layers in process and writes a PNG. Unlike `shot`, this works while the screen
+  /// is locked, but it does not draw the window's frame or effects such as Liquid Glass.
+  private static func snapshot(_ window: NSWindow, to path: String) {
+    window.displayIfNeeded()
+    CATransaction.flush()
+    guard let view = window.contentView, let layer = view.layer else { return }
+    let scale = window.backingScaleFactor
+    let size = view.bounds.size
+    guard size.width > 0, size.height > 0, let space = CGColorSpace(name: CGColorSpace.sRGB),
+      let context = CGContext(
+        data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8,
+        bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { return }
+    context.setFillColor(NSColor.windowBackgroundColor.cgColor)
+    context.fill(CGRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale))
+    context.scaleBy(x: scale, y: scale)
+    if layer.isGeometryFlipped || view.isFlipped {
+      context.translateBy(x: 0, y: size.height)
+      context.scaleBy(x: 1, y: -1)
+    }
+    layer.render(in: context)
+    guard let image = context.makeImage(),
+      let destination = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, "public.png" as CFString, 1, nil)
+    else { return }
+    CGImageDestinationAddImage(destination, image, nil)
+    CGImageDestinationFinalize(destination)
   }
 
   /// Walks the accessibility tree from the window, depth first, through the same methods the

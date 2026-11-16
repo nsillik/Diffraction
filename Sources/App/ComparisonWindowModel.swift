@@ -25,6 +25,8 @@ final class ComparisonWindowModel {
   /// The diff on screen, once a document has loaded. A reload keeps it and gives it the new document.
   private(set) var diff: DiffViewModel?
   let sidebar = SidebarModel()
+  /// The comparison's review, once the repository is known.
+  private(set) var review: WindowReviewModel?
   var isInspectorPresented = false
   /// What is wrong with live updates, if anything.
   private(set) var liveUpdatesProblem: LiveUpdatesProblem?
@@ -57,6 +59,8 @@ final class ComparisonWindowModel {
   @ObservationIgnored private var refresher: (any DocumentRefresher)?
   @ObservationIgnored private let documentLoaded: AsyncStream<Void>
   @ObservationIgnored private let documentLoadedContinuation: AsyncStream<Void>.Continuation
+  @ObservationIgnored private let reviewCreated: AsyncStream<Void>
+  @ObservationIgnored private let reviewCreatedContinuation: AsyncStream<Void>.Continuation
 
   /// How long the sidebar marks a file that just updated.
   static let updateMarkDuration: Duration = .seconds(8)
@@ -65,6 +69,7 @@ final class ComparisonWindowModel {
     self.repositoryPath = repositoryPath
     self.comparison = comparison
     (documentLoaded, documentLoadedContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+    (reviewCreated, reviewCreatedContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
   }
 
   var title: String {
@@ -95,10 +100,26 @@ final class ComparisonWindowModel {
     return path == repositoryPath || path == repository?.topLevel
   }
 
-  /// Loads the document, then keeps it current until the window's task is cancelled.
+  /// Loads the document, then keeps it and the review current until the window's task is cancelled.
   func task() async {
     await load()
-    await refreshLoop()
+    await withDiscardingTaskGroup { group in
+      group.addTask { await self.refreshLoop() }
+      group.addTask { await self.observeReview() }
+    }
+  }
+
+  /// Observes the review's threads once the repository is known. If the store cannot be read, it tries
+  /// again every ``retryInterval``.
+  private func observeReview() async {
+    while !Task.isCancelled {
+      guard let review else {
+        for await _ in reviewCreated { break }
+        continue
+      }
+      await review.observe()
+      try? await clock.sleep(for: Self.retryInterval)
+    }
   }
 
   func reloadButtonTapped() async {
@@ -139,6 +160,12 @@ final class ComparisonWindowModel {
       } else {
         diff = DiffViewModel(document: document, repository: repository)
       }
+      let key = ReviewKey(repository: repository, comparison: comparison)
+      if review?.key != key {
+        review = WindowReviewModel(key: key)
+        reviewCreatedContinuation.yield()
+      }
+      if let diff { review?.attach(to: diff) }
       sidebar.repositoryName = repository.name
       sidebar.files = document.files.map { ChangedFile(path: $0.path, status: $0.status) }
       content = .loaded

@@ -47,6 +47,8 @@ final class DiffAccessibility {
         continue
       }
     }
+    // Inline threads follow their row, after both of its sides.
+    for (row, attachment) in view.placedAttachmentViews { indexed.append((row, 3, attachment)) }
     indexed.sort { ($0.0, $0.1) < ($1.0, $1.1) }
     var live = Set<Key>()
     for (index, _, item) in indexed where item is DiffCellElement {

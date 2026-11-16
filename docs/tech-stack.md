@@ -15,6 +15,7 @@ The minimum version rises to macOS 27 only if a must-have feature needs it.
 | Syntax highlighting | Tree-sitter through our own thin wrapper over its C API | A spike showed it is faster than SwiftTreeSitter, cancellable, and current with the core. |
 | Image diff | Core Image | Difference and split modes map to built-in filters. |
 | Storage | SQLite via SQLiteData | One database shared by the app, the CLI, and the MCP server. |
+| Comment text | Markdown, parsed by swift-markdown and drawn by our own SwiftUI renderer | Agents write Markdown, and our renderer decides what untrusted text may do (see [agentic features](agentic-features.md#markdown)). |
 | CLI and MCP | One Swift executable with a hand-rolled MCP server | `diffraction mcp` serves MCP over stdio from the same binary as the CLI, with no MCP dependency. |
 | Live refresh | FSEvents, debounced and filtered | Native watching of the working tree and `.git`. |
 | Distribution | Developer ID, notarised, not sandboxed | The sandbox fights running `git` and `gh` against arbitrary repos. |
@@ -29,6 +30,7 @@ The project is managed by Tuist, which is installed and pinned through mise.
 | Diff viewer | UI only: the AppKit diff view and word-level highlights. |
 | Highlighting | Syntax highlighting: the Tree-sitter wrapper and its query files. No UI. |
 | Review store | The SQLite database, comments, reviews, the review object folders, anchoring, and change signalling. |
+| Review UI | Comment threads, the composer, and the Markdown renderer, shared by the inline threads and the inspector. |
 | App | SwiftUI shell, window models, image diff views. |
 | CLI | Launcher, review commands, MCP server. |
 
@@ -188,6 +190,20 @@ The 240 MB jump from the first spike is explained.
 - A comment's real cost is 1 to 3 MB.
 
 The spike used synthetic input, not real key events, and did not test accessibility, animation, or more than twenty threads.
+
+### How milestone 2 builds it
+
+- The diff view knows nothing about reviews. Its model takes a list of `InlineAttachment`s, each an id and a place: below a line on one side, below a file's header, or above the first file. A provider the window supplies makes their views.
+- `HostedAttachmentView` in `Sources/DiffViewer/Attachments` is the spike's wrapper, with all five workarounds.
+- `RowLayout` keeps extra space below rows, and above the first row, in its prefix sum. A row's own height is unchanged, so navigation, selection, and refresh mapping still count rows. A point in a row's extra space belongs to that row.
+- An attachment grows by moving only the rows after it. One that grows above the viewport scrolls the view by the same amount, so the reader's place holds when an agent's reply arrives above it.
+- A line hidden in a collapsed region places its thread below that collapsed row. A file that is not in the document hides its threads. Forcing the region open is still not built.
+- Line threads sit under their side's column. File and review threads span the width.
+- Attachment views are never recycled. A view whose attachment stays in the list is kept, so focus and text survive.
+- The comment field is an `NSTextView`, not a SwiftUI `TextField`, so Return adds a line, Command-Return saves, and Escape cancels. It never draws its own background, so the 240 MB transient does not occur.
+- The window's `WindowReviewModel` observes its comparison's review with a GRDB `ValueObservation` through the store, rather than `@FetchAll`, because each change must also move views in the AppKit diff view. The app does not set SQLiteData's `defaultDatabase`.
+- Threads appear to VoiceOver as groups after their row, labelled with their id and place.
+- The document view's background shows around threads, so it changes with the theme at once.
 
 ## Row identity and live refresh
 
@@ -506,7 +522,7 @@ The code is in `Sources/ReviewStore/Store`.
 - A test writes from a second connection and waits for the first connection's observed query to change. Without the signal, the query never changes.
 - The app opens the store at launch, in the background through `ReviewStoreConnection`, because a pending migration can wait the whole busy timeout. The window does not wait for it.
 - A failed open is logged and not kept. The app tries again whenever it becomes active, and every caller of the connection tries again too, so the store becomes available once a lock is released. Until then the diff viewer works without comments.
-- A store's folder is resolved to its real path, so every process that names the same store, through a symlink or a relative `DIFFRACTION_STORE`, derives the same signal.
+- A store's folder is resolved to its real path, so every process that names the same store through a symlink derives the same signal. A relative `DIFFRACTION_STORE` names the same folder only from the same working directory.
 - Migration 1's checks give each comment scope exactly its own columns. A line comment needs its range, quoted lines, and file version.
 - A round cannot be deleted while comments belong to it, so a sent comment never turns back into a draft. The check is deferred to the commit, so deleting a whole review still removes both.
 

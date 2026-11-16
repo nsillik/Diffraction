@@ -25,7 +25,14 @@ public final class DiffViewModel {
   public private(set) var cursor: DiffCursor?
   public private(set) var selection: DiffSelection?
   /// Whether `v` started a line range that the cursor keys extend.
-  public private(set) var isExtendingLines = false
+  public internal(set) var isExtendingLines = false
+  /// Views placed among the rows, such as comment threads, in the order they stack below a row.
+  public internal(set) var attachments: [InlineAttachment] = []
+  /// Makes the views for ``attachments``.
+  @ObservationIgnored public weak var attachmentProvider: (any InlineAttachmentProvider)?
+  /// Called when the reader asks to comment: `c`, a click on a line number, the gutter's `+`, or a file
+  /// header's comment button.
+  @ObservationIgnored public var commentRequested: ((CommentRequest) -> Void)?
 
   /// The view that shows this model. It is told about changes it must draw or scroll to.
   @ObservationIgnored weak var view: (any DiffModelView)?
@@ -386,7 +393,7 @@ public final class DiffViewModel {
   }
 
   /// Loads the text a copy needs, wherever it is in the document.
-  private func ensureText(files: Set<Int>, side: DiffSide) async {
+  func ensureText(files: Set<Int>, side: DiffSide) async {
     for file in files.sorted() {
       guard let blob = needsText(document.files[file], side), contents[blob] == nil, !failedContent.contains(blob)
       else { continue }
@@ -891,6 +898,8 @@ public final class DiffViewModel {
     case row(Int)
     /// Put a file's header at the top.
     case fileHeader(Int)
+    /// Scroll as little as possible to show an attachment.
+    case attachment(String)
   }
 }
 
@@ -904,6 +913,10 @@ protocol DiffModelView: AnyObject {
   func modelDidLoadText(fileIndex: Int)
   func modelDidMoveCursor(from: DiffCursor?, to: DiffCursor?, selection: DiffSelection?, to: DiffSelection?)
   func modelRequestsReveal(_ reveal: DiffViewModel.Reveal)
+  /// The attachments changed: some were added or removed, or moved to other rows.
+  func modelDidChangeAttachments()
+  /// Make the diff the first responder, such as after a comment is saved.
+  func modelRequestsFocus()
 }
 
 /// Finds, in a replacement document, the row that shows what a row of the previous one showed: the same

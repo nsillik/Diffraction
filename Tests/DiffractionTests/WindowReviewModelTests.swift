@@ -1,0 +1,239 @@
+import Dependencies
+import DiffViewer
+import Foundation
+import Git
+import Highlighting
+import Observation
+import ReviewStore
+import ReviewUI
+import Testing
+
+@testable import Diffraction
+
+/// The window's review: composers, saving comments, threads from the store, and their placement in the diff.
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+final class WindowReviewModelTests {
+  let folder: URL
+  let store: ReviewStore
+  let repository = Repository(
+    topLevel: "/project", gitDirectory: "/project/.git", commonDirectory: "/project/.git",
+    head: .branch("main", commit: nil), disablesFSMonitor: true)
+  static let base = ObjectID(String(repeating: "a", count: 40))
+  static let newText = content("let total = 1\nlet tax = 2\nlet rate = 3\n")
+
+  init() throws {
+    folder = URL(fileURLWithPath: NSTemporaryDirectory())
+      .appendingPathComponent("WindowReviewModelTests-\(UUID().uuidString)", isDirectory: true)
+    store = try ReviewStore.open(at: StoreLocation(directory: folder), role: .app)
+  }
+
+  deinit {
+    try? FileManager.default.removeItem(at: folder)
+  }
+
+  static func content(_ text: String) -> FileContent {
+    let bytes = Array(text.utf8)
+    return FileContent(id: GitHash.blobID(bytes), decoding: bytes)
+  }
+
+  /// One added file, `a.swift`, with three lines.
+  static var document: DiffDocument {
+    var builder = DiffDocumentBuilder(
+      comparison: ResolvedComparison(comparison: .workingTree, base: .commit(base), head: .workingTree))
+    builder.appendTextFile(
+      status: .added, old: nil, new: FileSide(path: "a.swift", mode: .regular, blob: newText.id, lineCount: 3),
+      hunks: [.init(oldStart: 0, oldCount: 0, newStart: 1, newCount: 3, lines: [.added, .added, .added])])
+    return builder.build()
+  }
+
+  /// A review model and its diff, with the store and a fixed clock.
+  func make(at seconds: TimeInterval = 1_800_000_000) -> (WindowReviewModel, DiffViewModel) {
+    let document = Self.document
+    let text = Self.newText
+    return withDependencies {
+      $0.reviewStore = ReviewStoreConnection(store: store)
+      $0.date.now = Date(timeIntervalSince1970: seconds)
+      $0.diff = DiffClient(document: { _, _, _ in document }, content: { _, _ in text })
+      $0.highlighter = .preview
+    } operation: {
+      let diff = DiffViewModel(document: document, repository: repository)
+      let review = WindowReviewModel(key: ReviewKey(repository: repository, comparison: .workingTree))
+      review.attach(to: diff)
+      return (review, diff)
+    }
+  }
+
+  /// Observes the store for as long as the test runs.
+  func observing(_ review: WindowReviewModel) -> Task<Void, Never> {
+    Task { await review.observe() }
+  }
+
+  @Test func aLineCommentGoesFromComposerToThread() async throws {
+    let (review, diff) = make()
+    let observer = observing(review)
+    defer { observer.cancel() }
+
+    diff.commentRequested?(CommentRequest(target: .lines(path: "a.swift", side: .new, lines: 2...2), fileIndex: 0))
+    let composer = try #require(review.composers.first)
+    #expect(diff.attachments.map(\.placement) == [.line(path: "a.swift", side: .new, line: 2)])
+
+    composer.text = "Rename **tax**."
+    await withDependencies { $0.date.now = Date(timeIntervalSince1970: 1_800_000_000) } operation: {
+      await composer.submitTapped()
+    }
+    #expect(composer.errorMessage == nil)
+    await waitUntil { review.threads.count == 1 && review.composers.isEmpty }
+
+    let thread = try #require(review.threads.first)
+    #expect(thread.comment.body == "Rename **tax**.")
+    #expect(thread.comment.quotedLines == "let tax = 2")
+    #expect(thread.comment.fileVersion == Self.newText.id.rawValue)
+    #expect(thread.comment.isDraft)
+    #expect(review.review?.base == Self.base.rawValue)
+    #expect(review.draftCount == 1)
+    #expect(diff.attachments == [
+      InlineAttachment(id: WindowReviewModel.attachmentID(thread), placement: .line(path: "a.swift", side: .new, line: 2))
+    ])
+  }
+
+  /// Drafts live in the store, so a window opened later, as after a relaunch, shows them.
+  @Test func draftsShowInANewWindow() async throws {
+    let first = make()
+    let firstObserver = observing(first.0)
+    first.1.commentRequested?(CommentRequest(target: .file(path: "a.swift"), fileIndex: 0))
+    let composer = try #require(first.0.composers.first)
+    composer.text = "Split this file."
+    await composer.submitTapped()
+    await waitUntil { first.0.threads.count == 1 }
+    firstObserver.cancel()
+
+    let (review, diff) = make()
+    let observer = observing(review)
+    defer { observer.cancel() }
+    await waitUntil { review.threads.count == 1 }
+    #expect(review.threads.first?.comment.body == "Split this file.")
+    #expect(diff.attachments.map(\.placement) == [.file(path: "a.swift")])
+  }
+
+  @Test func aReviewCommentSitsAboveTheFirstFile() async throws {
+    let (review, diff) = make()
+    let observer = observing(review)
+    defer { observer.cancel() }
+
+    review.commentOnReview()
+    #expect(diff.attachments.map(\.placement) == [.top])
+    // Asking again focuses the same composer instead of opening another.
+    review.commentOnReview()
+    #expect(review.composers.count == 1)
+
+    let composer = try #require(review.composers.first)
+    composer.text = "Run the formatter."
+    await composer.submitTapped()
+    await waitUntil { review.threads.first?.comment.scope == .review && review.composers.isEmpty }
+    #expect(diff.attachments.map(\.placement) == [.top])
+  }
+
+  @Test func cancellingAComposerSavesNothing() async throws {
+    let (review, diff) = make()
+    diff.commentRequested?(CommentRequest(target: .file(path: "a.swift"), fileIndex: 0))
+    let composer = try #require(review.composers.first)
+    composer.text = "Never mind"
+    composer.cancelTapped()
+
+    #expect(review.composers.isEmpty)
+    #expect(diff.attachments.isEmpty)
+    #expect(try await store.reviews().isEmpty)
+  }
+
+  /// What the reader types in a thread survives an agent's reply arriving from another process.
+  @Test func repliesArriveWithoutLosingTheDraft() async throws {
+    let (review, diff) = make()
+    let observer = observing(review)
+    defer { observer.cancel() }
+    diff.commentRequested?(CommentRequest(target: .file(path: "a.swift"), fileIndex: 0))
+    let composer = try #require(review.composers.first)
+    composer.text = "Why?"
+    await composer.submitTapped()
+    await waitUntil { review.threads.count == 1 }
+    let thread = try #require(review.threads.first)
+    let saved = try #require(review.review)
+    _ = try await store.send(saved.id, headCommit: nil)
+    thread.replyDraft = "half-written"
+
+    // The agent writes through its own connection, then signals, as `diffraction mcp` does.
+    let agent = try ReviewStore.open(at: StoreLocation(directory: folder), role: .client)
+    let refresher = store.startRefreshingObservers()
+    defer { refresher.cancel() }
+    _ = try await agent.reply(to: thread.id, body: "Because.", by: .agent(session: "s"), setting: .addressed)
+    await waitUntil { review.threads.first?.thread.replies.count == 1 }
+
+    #expect(review.threads.first === thread)
+    #expect(thread.replyDraft == "half-written")
+    #expect(thread.comment.status == .addressed)
+  }
+
+  @Test func resolvingCollapsesAndReopeningExpands() async throws {
+    let (review, diff) = make()
+    let observer = observing(review)
+    defer { observer.cancel() }
+    diff.commentRequested?(CommentRequest(target: .file(path: "a.swift"), fileIndex: 0))
+    let composer = try #require(review.composers.first)
+    composer.text = "Hm."
+    await composer.submitTapped()
+    await waitUntil { review.threads.count == 1 }
+    let thread = try #require(review.threads.first)
+
+    await thread.resolveTapped()
+    await waitUntil { thread.comment.status == .resolved }
+    #expect(thread.isCollapsed)
+
+    await thread.reopenTapped()
+    await waitUntil { thread.comment.status == .open }
+    #expect(!thread.isCollapsed)
+
+    thread.replyDraft = "More context"
+    await thread.replyTapped()
+    await waitUntil { thread.thread.replies.count == 1 }
+    #expect(thread.replyDraft.isEmpty)
+    #expect(thread.thread.replies.first?.author == .user)
+  }
+
+  @Test func anUnavailableStoreIsReported() async {
+    let review = withDependencies {
+      $0.reviewStore = .unavailable("No store in this test.")
+    } operation: {
+      WindowReviewModel(key: ReviewKey(repository: repository, comparison: .workingTree))
+    }
+    await review.observe()
+    #expect(review.problem?.contains("No store in this test.") == true)
+  }
+}
+
+/// Waits until a condition on observable state holds, checking again whenever that state changes.
+@MainActor
+func waitUntil(_ condition: @escaping @MainActor () -> Bool) async {
+  while !condition() {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      let once = Once(continuation)
+      withObservationTracking {
+        _ = condition()
+      } onChange: {
+        Task { @MainActor in once.resume() }
+      }
+      // The state may have changed before tracking began.
+      if condition() { once.resume() }
+    }
+  }
+}
+
+/// Resumes a continuation at most once.
+@MainActor
+final class Once {
+  private var continuation: CheckedContinuation<Void, Never>?
+  init(_ continuation: CheckedContinuation<Void, Never>) { self.continuation = continuation }
+  func resume() {
+    continuation?.resume()
+    continuation = nil
+  }
+}

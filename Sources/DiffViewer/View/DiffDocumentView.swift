@@ -13,7 +13,7 @@ final class DiffDocumentView: NSView {
   weak var scrollView: DiffScrollView?
   let metrics = DiffMetrics()
   private(set) var renderer: DiffRenderer
-  private(set) var layout: RowLayout
+  var layout: RowLayout
   private(set) var columns: ColumnLayout
   private var stats: [FileStats] = []
   private var headerContents: [FileHeaderContent?] = []
@@ -29,6 +29,14 @@ final class DiffDocumentView: NSView {
   private var headerViews: [RowID: FileHeaderView] = [:]
   private var rowPool: [RowView] = []
   private var headerPool: [FileHeaderView] = []
+  /// Views among the rows, by attachment id. They are never recycled, so their focus and text survive.
+  var attachmentViews: [String: any InlineAttachmentView] = [:]
+  /// Each attachment's row in the document on screen, or `RowLayout.aboveFirstRow`. Missing when its file
+  /// is not in the document.
+  var attachmentRows: [String: Int] = [:]
+  var fileIndexByPath: [String: Int] = [:]
+  /// The `+` shown in the gutter of the line under the pointer.
+  let gutterButton = GutterCommentButton()
   private var themeGeneration = 0
   let accessibility = DiffAccessibility()
 
@@ -52,6 +60,10 @@ final class DiffDocumentView: NSView {
     super.init(frame: .zero)
     wantsLayer = true
     layerContentsRedrawPolicy = .never
+    gutterButton.isHidden = true
+    gutterButton.target = self
+    gutterButton.action = #selector(gutterButtonClicked)
+    addSubview(gutterButton)
     accessibility.view = self
     documentDidChange()
     model.view = self
@@ -70,6 +82,9 @@ final class DiffDocumentView: NSView {
   /// Shows a different model, such as a new window's.
   func setModel(_ model: DiffViewModel) {
     guard model !== self.model else { return }
+    // Another model's attachments have their own views, even where their ids match.
+    for view in attachmentViews.values { view.removeFromSuperview() }
+    attachmentViews = [:]
     self.model = model
     model.view = self
     documentDidChange()
@@ -78,6 +93,7 @@ final class DiffDocumentView: NSView {
   // MARK: Document
 
   private func documentDidChange() {
+    syncAttachmentViews()
     rebuildLayout()
     for view in rowViews.values { recycle(view) }
     for view in headerViews.values { recycle(view) }
@@ -95,12 +111,17 @@ final class DiffDocumentView: NSView {
     stats = FileStats.compute(document)
     headerContents = Array(repeating: nil, count: document.files.count)
     largestLineNumber = document.files.reduce(1) { max($0, $1.old?.lineCount ?? 0, $1.new?.lineCount ?? 0) }
+    fileIndexByPath = Dictionary(
+      document.files.enumerated().map { ($0.element.path, $0.offset) }, uniquingKeysWith: { first, _ in first })
+    resolveAttachmentRows()
+    layout.setExtras(attachmentExtras())
     widestLineOfFile = [:]
     widestLine = 0
     for fileIndex in document.files.indices { measureWidestLine(fileIndex) }
     horizontalOffset = min(horizontalOffset, maximumHorizontalOffset)
     updateColumns()
     resizeToFit()
+    positionAttachments()
   }
 
   /// Shows a replacement document without moving the reader.
@@ -153,6 +174,7 @@ final class DiffDocumentView: NSView {
     if widthChanged {
       updateColumns()
       horizontalOffset = min(horizontalOffset, maximumHorizontalOffset)
+      positionAttachments()
       tile(forceUpdate: true)
     }
   }
@@ -220,6 +242,7 @@ final class DiffDocumentView: NSView {
     headerViews = keptHeaders
     CATransaction.commit()
     scrollView?.updateStickyHeader()
+    updateGutterButton()
     reportViewport()
   }
 
@@ -239,7 +262,8 @@ final class DiffDocumentView: NSView {
       return view
     }
     let view = FileHeaderView(frame: .zero)
-    addSubview(view)
+    view.onComment = { [weak self] file in self?.model.commentOnFile(file) }
+    addSubview(view, positioned: .below, relativeTo: gutterButton)
     return view
   }
 
@@ -505,6 +529,8 @@ final class DiffDocumentView: NSView {
     guard !theme.drawsLike(renderer.theme) else { return }
     themeGeneration += 1
     renderer.setTheme(theme)
+    // The background shows around inline threads, so it changes with the theme at once.
+    layer?.backgroundColor = theme.cg(theme.palette.background)
     needsDisplay = true
     updateVisibleRows()
   }
@@ -601,6 +627,7 @@ extension DiffDocumentView: NSMenuItemValidation {
     case "h": model.switchSide(to: .old)
     case "l": model.switchSide(to: .new)
     case "v": model.toggleLineRange()
+    case "c": if !model.commentAtCursor() { NSSound.beep() }
     case " ":
       if NSApp.currentEvent?.modifierFlags.contains(.shift) == true { scrollPage(.up) } else { scrollPage(.down) }
     default: NSSound.beep()
@@ -643,6 +670,13 @@ extension DiffDocumentView: NSMenuItemValidation {
     guard let hit = position(at: point) else { return }
     let row = model.document.rows[hit.row]
     let hasLine = row.cell(on: hit.side) != nil
+    // A click on a line number starts a comment on that line (see docs/ux.md, "Adding a comment").
+    if hasLine, event.clickCount == 1, event.modifierFlags.intersection([.shift, .command, .option]).isEmpty,
+      point.y < layout.bottom(of: hit.row), isInGutter(point, side: hit.side)
+    {
+      model.commentOnLine(row: hit.row, side: hit.side)
+      return
+    }
     if event.clickCount == 2, hasLine, let text = model.lineText(row, side: hit.side) {
       let word = NSAttributedString(string: text).doubleClick(at: min(hit.offset, max(0, (text as NSString).length - 1)))
       model.select(
@@ -697,6 +731,25 @@ extension DiffDocumentView: NSMenuItemValidation {
     let clamped = CGPoint(x: min(max(point.x, text.minX), text.maxX - 1), y: min(max(point.y, 0), max(0, layout.height - 1)))
     guard let hit = position(at: clamped, side: side) else { return TextPosition(row: 0, offset: 0) }
     return TextPosition(row: hit.row, offset: hit.offset)
+  }
+
+  // MARK: Hover
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    for area in trackingAreas { removeTrackingArea(area) }
+    addTrackingArea(
+      NSTrackingArea(
+        rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+  }
+
+  override func mouseMoved(with event: NSEvent) { updateGutterButton() }
+  override func mouseExited(with event: NSEvent) { gutterButton.isHidden = true }
+
+  @objc private func gutterButtonClicked() {
+    guard let line = gutterButton.line, line.generation == model.document.generation else { return }
+    window?.makeFirstResponder(self)
+    model.commentOnLine(row: line.row, side: line.side)
   }
 
   // MARK: Copy

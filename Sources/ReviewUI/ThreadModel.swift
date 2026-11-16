@@ -1,0 +1,186 @@
+import Foundation
+import Observation
+import ReviewStore
+
+/// What a thread or composer can ask the window to do. The window's review model provides it.
+@MainActor
+public protocol ReviewActions: AnyObject {
+  func reply(to comment: CommentID, body: String) async throws
+  func setStatus(_ status: CommentStatus, of comment: CommentID) async throws
+  func edit(_ comment: CommentID, body: String) async throws
+  func delete(_ comment: CommentID) async throws
+  /// Saves a new comment from a composer.
+  func submit(_ composer: ComposerModel) async throws
+  /// Closes a composer without saving.
+  func cancel(_ composer: ComposerModel)
+  /// Gives the keys back to the diff.
+  func returnFocusToDiff()
+}
+
+/// One thread as the inline view and the inspector show it, with what the reader is typing into it.
+///
+/// The window keeps one model per thread and updates it in place as the database changes, so a reply
+/// being typed survives an agent's reply arriving.
+@MainActor
+@Observable
+public final class ThreadModel: Identifiable {
+  public let id: CommentID
+  public private(set) var thread: ReviewThread
+  public var replyDraft = ""
+  public var isCollapsed: Bool
+  public var isEditing = false
+  public var editDraft = ""
+  public private(set) var isWorking = false
+  public var errorMessage: String?
+  @ObservationIgnored public weak var actions: (any ReviewActions)?
+
+  public init(thread: ReviewThread, actions: (any ReviewActions)?) {
+    self.id = thread.comment.id
+    self.thread = thread
+    self.isCollapsed = thread.comment.status == .resolved
+    self.actions = actions
+  }
+
+  public var comment: Comment { thread.comment }
+
+  /// Takes a newer copy of the thread. A thread that becomes resolved collapses, and one that is reopened
+  /// expands; what the reader is typing is kept.
+  public func update(_ thread: ReviewThread) {
+    guard thread != self.thread else { return }
+    let wasResolved = self.thread.comment.status == .resolved
+    let isResolved = thread.comment.status == .resolved
+    self.thread = thread
+    if isResolved != wasResolved { isCollapsed = isResolved }
+  }
+
+  /// Where the comment points, such as "Sources/Cart.swift, lines 3–5, new".
+  public var anchorDescription: String {
+    switch comment.scope {
+    case .review: return "Review"
+    case .file: return comment.path ?? ""
+    case .line:
+      let path = comment.path ?? ""
+      guard let lines = comment.lines else { return path }
+      let span = lines.count == 1 ? "line \(lines.lowerBound)" : "lines \(lines.lowerBound)\u{2013}\(lines.upperBound)"
+      return "\(path), \(span), \(comment.side == .old ? "old" : "new")"
+    }
+  }
+
+  public var canReply: Bool { !comment.isDraft && comment.status != .resolved }
+
+  // MARK: Actions
+
+  public func replyTapped() async {
+    let body = replyDraft
+    guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    await perform { try await $0.reply(to: self.id, body: body) } then: { self.replyDraft = "" }
+  }
+
+  public func cancelReplyTapped() {
+    replyDraft = ""
+    actions?.returnFocusToDiff()
+  }
+
+  public func resolveTapped() async {
+    await perform { try await $0.setStatus(.resolved, of: self.id) }
+  }
+
+  public func reopenTapped() async {
+    await perform { try await $0.setStatus(.open, of: self.id) }
+  }
+
+  public func editTapped() {
+    editDraft = comment.body
+    isEditing = true
+  }
+
+  public func cancelEditTapped() {
+    isEditing = false
+    editDraft = ""
+  }
+
+  public func saveEditTapped() async {
+    let body = editDraft
+    guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    await perform { try await $0.edit(self.id, body: body) } then: {
+      self.isEditing = false
+      self.editDraft = ""
+    }
+  }
+
+  public func deleteTapped() async {
+    await perform { try await $0.delete(self.id) }
+  }
+
+  public func toggleCollapsed() {
+    isCollapsed.toggle()
+  }
+
+  private func perform(
+    _ action: (any ReviewActions) async throws -> Void, then success: () -> Void = {}
+  ) async {
+    guard let actions, !isWorking else { return }
+    isWorking = true
+    defer { isWorking = false }
+    do {
+      try await action(actions)
+      errorMessage = nil
+      success()
+    } catch {
+      errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+    }
+  }
+}
+
+/// A new comment being written, before it is saved.
+@MainActor
+@Observable
+public final class ComposerModel: Identifiable {
+  public enum Target: Hashable, Sendable {
+    case review
+    case file(path: String)
+    case lines(path: String, side: CommentSide, lines: ClosedRange<Int>)
+  }
+
+  public let id: UUID
+  public let target: Target
+  public var text = ""
+  public private(set) var isSaving = false
+  public var errorMessage: String?
+  @ObservationIgnored public weak var actions: (any ReviewActions)?
+
+  public init(id: UUID = UUID(), target: Target, actions: (any ReviewActions)?) {
+    self.id = id
+    self.target = target
+    self.actions = actions
+  }
+
+  public var title: String {
+    switch target {
+    case .review: "Comment on the review"
+    case let .file(path): "Comment on \(path)"
+    case let .lines(path, side, lines):
+      lines.count == 1
+        ? "Comment on \(path), line \(lines.lowerBound), \(side == .old ? "old" : "new")"
+        : "Comment on \(path), lines \(lines.lowerBound)\u{2013}\(lines.upperBound), \(side == .old ? "old" : "new")"
+    }
+  }
+
+  public var canSubmit: Bool { !isSaving && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+  public func submitTapped() async {
+    guard canSubmit, let actions else { return }
+    isSaving = true
+    defer { isSaving = false }
+    do {
+      try await actions.submit(self)
+      errorMessage = nil
+    } catch {
+      errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+    }
+  }
+
+  public func cancelTapped() {
+    actions?.cancel(self)
+  }
+}

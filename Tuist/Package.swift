@@ -21,6 +21,8 @@ let package = Package(
     .package(url: "https://github.com/pointfreeco/swift-dependencies", exact: "1.17.2"),
     // The review store's database (see docs/tech-stack.md, "Cross-process changes").
     .package(url: "https://github.com/pointfreeco/sqlite-data", exact: "1.13.0"),
+    // Parses comments and replies as Markdown (see docs/agentic-features.md, "Comments").
+    .package(url: "https://github.com/swiftlang/swift-markdown", exact: "0.9.0"),
     // Tree-sitter core and grammars, vendored as C (see docs/tech-stack.md, "Syntax highlighting").
     .package(path: "../Packages/Grammars"),
   ]
