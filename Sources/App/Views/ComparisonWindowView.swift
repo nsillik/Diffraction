@@ -11,6 +11,7 @@ struct ComparisonWindowView: View {
       SidebarView(
         model: model.sidebar, content: model.content, liveUpdatesProblem: model.liveUpdatesProblem,
         reviewSummary: model.review?.summary,
+        lastSend: model.review?.lastSend,
         retryLiveUpdates: { Task { await model.liveUpdatesRetryTapped() } },
         selection: Binding(get: { model.selectedFilePath }, set: { model.sidebarFileSelected($0) })
       )
@@ -65,6 +66,18 @@ struct ComparisonWindowView: View {
         }
         .help(model.isInspectorPresented ? "Hide the inspector" : "Show the inspector")
       }
+      // The single prominent, tinted action (see docs/ux.md, "Toolbar").
+      ToolbarItem(placement: .primaryAction) {
+        Button {
+          Task { await model.sendToAgentTapped() }
+        } label: {
+          Label("Send to Agent", systemImage: "paperplane")
+            .labelStyle(.titleAndIcon)
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(model.review?.canSend != true)
+        .help("Send the review: copies a prompt that points your agent at it")
+      }
     }
     .task { await model.task() }
   }
@@ -76,6 +89,8 @@ struct SidebarView: View {
   let liveUpdatesProblem: ComparisonWindowModel.LiveUpdatesProblem?
   /// The draft's comment count, or why comments are unavailable.
   var reviewSummary: WindowReviewModel.Summary?
+  /// What the last send did.
+  var lastSend: WindowReviewModel.SendOutcome?
   let retryLiveUpdates: () -> Void
   @Binding var selection: String?
 
@@ -98,6 +113,13 @@ struct SidebarView: View {
           switch reviewSummary {
           case let .drafts(count)?: Text(count == 1 ? "1 draft comment" : "\(count) draft comments")
           case let .problem(message)?: Label(message, systemImage: "exclamationmark.triangle")
+          case nil: EmptyView()
+          }
+          switch lastSend {
+          case let .copied(round, _)?:
+            Label("Round \(round) sent. The prompt is on the clipboard: paste it into your agent's session.", systemImage: "paperplane")
+          case let .failed(message)?:
+            Label(message, systemImage: "exclamationmark.triangle")
           case nil: EmptyView()
           }
           if let liveUpdatesProblem {

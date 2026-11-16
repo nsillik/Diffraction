@@ -43,13 +43,21 @@ The viewer is deliberately incomplete until milestone 4.
 |---|---|
 | 0 | Done on 2026-11-15. |
 | 1 | Done on 2026-11-15. |
-| 2 | In progress: the review store, commenting in the diff, the inspector, and basic re-anchoring are built. |
+| 2 | Done on 2026-11-15. |
 | 3 to 6 | Not started. |
 
 Milestone 1 also delivered two things planned for later milestones.
 
 - The staged comparison works, from the URL scheme and from `diffraction --staged`.
 - The CLI opens a commit or range, as `diffraction [path] [revision]`.
+
+Milestone 2 left these gaps open.
+
+- The screen was locked throughout, so the hover `+`, the Review menu, the inspector in its pane, IME, undo, and VoiceOver in the comment field were not exercised by hand.
+- Renames are not followed: a comment whose path leaves the diff goes outdated.
+- Only working-tree and staged comparisons pin their base. Branch and pull request reviews are not pinned yet.
+- A review whose base is gone cannot be re-pinned or closed in the app.
+- The CLI under Claude Code's sandbox, interactive Claude Code sessions, and a second round where the agent re-reads one thread were not run.
 
 Milestone 1 left these gaps open.
 

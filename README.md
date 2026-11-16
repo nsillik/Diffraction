@@ -3,8 +3,7 @@
 Diffraction is a native macOS git diff viewer for reviewing agent-written code.
 See [PLAN.md](PLAN.md) for the plan and [docs/](docs/) for the design.
 
-Milestone 2 is in progress.
-The review store, commenting in the diff, and the inspector are in place. The agent interface is arriving.
+Milestone 2 is done: comment in the diff, then Send to Agent copies a prompt that points your agent at the review.
 
 ## Requirements
 
@@ -151,6 +150,20 @@ export PATH="$HOME/.local/bin:$PATH"
 | `Sources/App` | The SwiftUI app: windows, the trust prompt, and settings. `Development` holds the sample launch, the benchmark hook, and the event driver. |
 | `Sources/CLI` | The `diffraction` command. It links Git and ReviewStore, never DiffViewer. |
 | `Tests/` | Unit tests for each module, plus app tests hosted by the app. |
+
+## Set up Claude Code
+
+```sh
+diffraction setup claude            # shows the changes, then asks
+diffraction setup claude --dry-run  # shows the changes only
+```
+
+It registers the `diffraction` MCP server for all your projects and allows its tools, so Claude Code does not ask each time. Restart running sessions afterwards.
+In development, run it with a temporary `HOME` and no `CLAUDE_CONFIG_DIR`, so your own Claude Code configuration is untouched:
+
+```sh
+env -u CLAUDE_CONFIG_DIR HOME="$PWD/nsillik-tmp/home" diffraction setup claude --yes
+```
 
 ## Reviews from the command line
 

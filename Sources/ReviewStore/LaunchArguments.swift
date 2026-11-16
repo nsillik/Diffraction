@@ -77,7 +77,9 @@ public enum LaunchArguments {
       diffraction addressed <comment-id>...
       diffraction mcp
 
-    The subcommand setup is reserved and arrives later.
+    Setting up Claude Code (run diffraction setup claude --help for details):
+      diffraction setup claude [--dry-run] [--yes]
+
     To open a folder with one of these names, write it as a path, such as ./review.
     """
 

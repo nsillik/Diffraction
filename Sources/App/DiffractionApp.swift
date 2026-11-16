@@ -167,6 +167,10 @@ struct DiffractionCommands: Commands {
       .disabled(diff?.fileAtCursor == nil || model?.review == nil)
       Button("Comment on Review") { model?.review?.commentOnReview() }
         .disabled(model?.review == nil || diff == nil)
+      Divider()
+      Button("Send to Agent") { Task { await model?.sendToAgentTapped() } }
+        .keyboardShortcut("s", modifiers: [.command, .option])
+        .disabled(model?.review?.canSend != true)
     }
   }
 }

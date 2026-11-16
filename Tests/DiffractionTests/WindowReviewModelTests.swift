@@ -277,6 +277,31 @@ final class WindowReviewModelTests {
     #expect(sections.map { $0.threads.map(\.id) } == [[review.threads[1].id], [first.id]])
   }
 
+  /// "Send to agent" closes a round with the drafts and copies the prompt from the docs.
+  @Test func sendingClosesARoundAndCopiesThePrompt() async throws {
+    let (review, diff) = make()
+    let observer = observing(review)
+    defer { observer.cancel() }
+    var copied: [String] = []
+    review.copyPrompt = { copied.append($0) }
+    #expect(!review.canSend)
+    diff.commentRequested?(CommentRequest(target: .file(path: "a.swift"), fileIndex: 0))
+    let composer = try #require(review.composers.first)
+    composer.text = "Split it"
+    await composer.submitTapped()
+    await waitUntil { review.threads.count == 1 && review.canSend }
+
+    await review.sendToAgent { "abc" }
+    let saved = try #require(review.review)
+    #expect(try await store.rounds(of: saved.id).map(\.number) == [1])
+    #expect(try await store.rounds(of: saved.id).first?.headCommit == "abc")
+    #expect(copied == [AgentPrompt.text(review: saved.id, openComments: 1)])
+    #expect(copied.first?.contains("Review \(saved.id) has 1 open comment on your changes") == true)
+    #expect(review.lastSend == .copied(round: 1, prompt: copied[0]))
+    await waitUntil { review.threads.first?.comment.isDraft == false }
+    #expect(review.draftCount == 0)
+  }
+
   @Test func escapeKeepsTheTextAndCancelDiscardsIt() throws {
     let (review, diff) = make()
     let request = CommentRequest(target: .file(path: "a.swift"), fileIndex: 0)

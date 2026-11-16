@@ -67,7 +67,7 @@ The diff updates automatically when the code changes, with no refresh banner.
 | Centre | Layout switch, whitespace toggle, previous and next change. |
 | Trailing | Search, inspector toggle, and "Send to agent". |
 
-- "Send to agent" is the single prominent, tinted action.
+- "Send to agent" is the single prominent, tinted action. In milestone 2 it copies the prompt (see [agentic features](agentic-features.md#copy-as-prompt-as-milestone-2-builds-it)), and its shortcut is ⌥⌘S.
 - The centre group collapses into the system overflow menu when the window narrows.
 
 ## Adding a comment

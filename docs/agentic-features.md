@@ -301,6 +301,32 @@ The spike ran one session per variant, on Haiku only, and did not test a second 
 
 The comment store and CLI are the same for all three targets.
 
+### Copy as prompt, as milestone 2 builds it
+
+- **Send to Agent** is the toolbar's prominent button and the Review menu's item (⌥⌘S). It is enabled when the review has a draft or an open thread.
+- Sending closes a round in one transaction: it records the time and HEAD, and the draft comments join it. HEAD is read at send, since the agent may have committed since the window loaded. Snapshots arrive in milestone 3.
+- While a send is in flight the button is disabled, so a double press cannot make an empty second round.
+- The prompt above is then copied, with the review's id and its number of open sent comments. `AgentPrompt` in the review store builds it.
+- The sidebar's footer says which round was sent and that the prompt is on the clipboard.
+- In a real run, Haiku given the copied prompt read the review over MCP, made the change, and replied, with no further prompting.
+
+### Setting up Claude Code
+
+`diffraction setup claude` registers the MCP server for all the user's projects and adds the allow-list entries.
+
+- It shows what it will change first, and changes nothing that is already right, so running it again is harmless.
+- `--dry-run` only shows. Without `--yes`, it asks in a terminal and refuses elsewhere, so an agent cannot change the user's settings without the user.
+- The server is registered with `claude mcp add --scope user`, because Claude Code owns `~/.claude.json`. A registration with another command, such as an older app's, is removed and added again.
+- The server runs `~/.local/bin/diffraction mcp` when that link points at the running CLI, because the link follows the app through updates. Otherwise it runs the CLI's own path.
+- The allow-list entries are the four MCP tools and `Bash(diffraction review:*)`, `Bash(diffraction thread:*)`, `Bash(diffraction reply:*)`, and `Bash(diffraction addressed:*)`.
+- They are inserted into the settings file's own text, after its existing entries and in its layout. Every other byte stays as the user wrote it: key order, indentation, and numbers such as `0.1`. The result is parsed and checked before it is written.
+- A settings file that is a link, as from a dotfiles repository, is followed: the file it points to is edited in place, keeps its mode, and stays linked.
+- Before each change, a copy of the file as it was is written beside the settings path as `settings.json.before-diffraction`, with the same mode.
+- A `permissions` that is not an object, or an `allow` that is not a list, is refused with a message. Unexpected values inside `allow` are kept.
+- Claude Code keeps both files in `CLAUDE_CONFIG_DIR` when it is set, so setup reads and writes there too, and `claude mcp add` inherits it.
+- `HOME` and `CLAUDE_CONFIG_DIR` decide whose configuration changes. Development and tests always point them at temporary folders.
+- Running Claude Code sessions must be restarted to load the server.
+
 ### Live push
 
 A spike on 2026-11-14 proved live push against Claude Code v2.1.325.

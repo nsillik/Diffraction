@@ -27,7 +27,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `snap:/path.png` | Renders the window's content in process, which works while the screen is locked. |
 /// | `views:/path.txt` | Writes the window's view tree with frames. |
 /// | `snap-inspector:/path.png` | Renders the inspector alone, in a window of its own. |
-/// | `inspector`, `comment-review` | Toggles the inspector, or starts a review comment, without the menu, which needs a key window. |
+/// | `inspector`, `comment-review`, `send` | Toggles the inspector, starts a review comment, or sends the review, without the menu, which needs a key window. |
 /// | `ax:/path.txt` | Writes the window's accessibility tree, as assistive apps would read it. |
 /// | `run:command` | Runs a shell command and waits for it, such as an edit for live refresh to pick up. |
 /// | `quit` | Quits. |
@@ -79,6 +79,7 @@ enum DevelopmentDriver {
       case "views": writeViewTree(of: window, to: argument)
       case "snap-inspector": await snapshotInspector(of: model, to: argument)
       case "comment-review": model.review?.commentOnReview()
+      case "send": await model.sendToAgentTapped()
       case "ax": writeAccessibilityTree(of: window, to: argument)
       case "run": runShell(argument)
       case "quit": NSApp.terminate(nil)
