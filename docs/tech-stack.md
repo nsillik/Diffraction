@@ -565,7 +565,6 @@ The CLI proves to the app that the user ran it, so a repo opened from the termin
 
 - **Wrapped lines**: wrapping needs a height pass over every row; decide whether v1 wraps or only scrolls horizontally.
 - **Trackpad scrolling**: the spike scrolled programmatically; verify real trackpad scrolling early.
-- **Superseded versions in shared caches**: under an agent that rewrites a file continuously, every refresh adds a version of it to the shared `ContentCache` and `HighlightCache`. A 7-minute writer grew the app from 56 to 286 MB without either reaching its bound. `ContentCache` counts only file bytes, not line indexes, against its 128 MB. Decide whether a refresh evicts the versions it supersedes.
 - **Horizontal flings on very long lines**: lines over 4,096 points draw a window around the viewport, and a fast fling redraws every long row's window about every other frame, so the long-lines sample misses the budget on 167 of 600 frames. Drawing ahead off the main thread, or narrower tiles drawn as they enter, are the candidates. Lines under 4,096 points never redraw.
 - **Very long lines and vertical scrolling**: a file whose lines do not fit the typesetting cache retypesets each row that enters, so fast scrolling misses the budget on about 400 frames. Decide how much memory to spend on it.
 - **Refresh cases not yet covered**: expanded-context state and selection across a refresh are not built. A comparison whose base moves is mapped but not tested against real history.
