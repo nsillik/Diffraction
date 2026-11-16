@@ -46,7 +46,7 @@ Comment text is untrusted, because agents write it.
 - Only `http` and `https` links with a host open on click, in the default browser. Other links are text.
 - Nesting deeper than eight blocks is flattened to text.
 - The parser converts nested nodes recursively, so untrusted nesting could overflow a stack. Two limits stop that.
-  - Text over 256 KB, a line with more than 32 quote or list markers, or more than 2,000 inline openers (`*`, `_`, `~`, `[`) outside code fences, is shown as plain text, unparsed.
+  - Text over 256 KB, a line with more than 32 quote or list markers, or more than 2,000 inline openers (`*`, `_`, `~`, `[`) anywhere in it, is shown as plain text, unparsed. Openers inside code count too, because a line that only looks like a fence must not hide nesting.
   - Parsing runs on its own thread with a 64 MB stack, never on the main thread. The deepest nesting the limits allow parses there, and 2,000 nested levels had overflowed the main thread's 8 MB.
 - A link's address has invisible direction controls, such as U+202E, written out, so it reads in the order of its characters.
 - Each message is parsed once and cached, at most 512 messages, so typing in a thread parses nothing again. Until it is parsed, a message shows as plain text.
@@ -67,7 +67,7 @@ See [user experience](ux.md#adding-a-comment) for the ways to start one.
 - A new comment opens a composer in place: below its last line, below its file's header, or above the first file for the review.
 - Starting a comment where a composer is already open scrolls to that composer instead of opening a second.
 - Saving writes the comment as a draft. The composer stays until the saved thread is there to replace it.
-- A line comment keeps the text the composer opened on, with the composer's line numbers, even if the agent edits the file before it is saved. Re-anchoring then places it in the current code.
+- A line comment keeps the text the composer opened on, with the composer's line numbers, even if the agent edits the file before it is saved. Text that had not loaded yet is loaded as the document of that moment showed it. Re-anchoring then places it in the current code.
 - Escape closes a composer and keeps its text for that target until the app quits, so starting the same comment again brings it back. Cancel discards it.
 - Escape in a reply field keeps the reply and returns the keys to the diff. Cancel discards it.
 - Drafts live in the database, so they survive a relaunch, and a window opened later shows them.

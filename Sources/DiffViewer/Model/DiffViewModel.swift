@@ -392,6 +392,15 @@ public final class DiffViewModel {
     }
   }
 
+  /// One side of a file as a given document showed it, even after the window has moved on to a newer one.
+  /// A working-tree side is rebuilt from that document's base and patch, so a later edit does not leak in.
+  public func content(of file: DiffFile, side: DiffSide, in document: DiffDocument) async -> FileContent? {
+    if let blob = file.side(side)?.blob, let loaded = textSource(blob: blob)?.content { return loaded }
+    let request = ContentRequest(comparison: document.comparison, file: file, side: side)
+    return try? await Self.loadContent(diffClient, repository, request)
+  }
+
+
   /// Loads the text a copy needs, wherever it is in the document.
   func ensureText(files: Set<Int>, side: DiffSide) async {
     for file in files.sorted() {

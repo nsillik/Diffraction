@@ -46,8 +46,8 @@ nonisolated public struct MarkdownContent: Hashable, Sendable {
   /// A line with more container markers than this at its start is not parsed, because the parser converts
   /// nested blocks recursively.
   static let maximumLeadingMarkers = 32
-  /// More inline openers than this outside code fences, `*`, `_`, `~`, and `[`, is not parsed. Nested
-  /// inlines need openers, and 2,000 nested levels overflowed an 8 MB stack.
+  /// More inline openers than this, `*`, `_`, `~`, and `[`, anywhere in the text, is not parsed. Nested
+  /// inlines need openers, so this bounds nesting near 1,000 levels; 2,000 overflowed an 8 MB stack.
   static let maximumInlineOpeners = 2_000
   /// The stack of the thread that parses. Only the pages used are committed.
   static let parserStackBytes = 64 << 20
@@ -55,31 +55,20 @@ nonisolated public struct MarkdownContent: Hashable, Sendable {
   static func isSafeToParse(_ text: String) -> Bool {
     let bytes = Array(text.utf8)
     guard bytes.count <= maximumParsedBytes else { return false }
+    // Openers count everywhere, code included. Deciding what is code means parsing, and a line that only
+    // looks like a fence would let nesting through uncounted.
     var openers = 0
+    for byte in bytes
+    where byte == UInt8(ascii: "*") || byte == UInt8(ascii: "_") || byte == UInt8(ascii: "~") || byte == UInt8(ascii: "[")
+    {
+      openers += 1
+      if openers > maximumInlineOpeners { return false }
+    }
     var index = 0
-    var inFence = false
     while index < bytes.count {
-      let lineStart = index
       if leadingMarkers(bytes, from: &index) > maximumLeadingMarkers { return false }
-      var end = index
-      while end < bytes.count, bytes[end] != UInt8(ascii: "\n") { end += 1 }
-      // A line that opens or closes a fence, after any indentation, toggles code. Code is not parsed inline.
-      var first = lineStart
-      while first < end, bytes[first] == 0x20 || bytes[first] == 0x09 { first += 1 }
-      if end - first >= 3, bytes[first] == bytes[first + 1], bytes[first + 1] == bytes[first + 2],
-        bytes[first] == UInt8(ascii: "`") || bytes[first] == UInt8(ascii: "~")
-      {
-        inFence.toggle()
-      } else if !inFence {
-        for byte in bytes[lineStart..<end]
-        where byte == UInt8(ascii: "*") || byte == UInt8(ascii: "_") || byte == UInt8(ascii: "~")
-          || byte == UInt8(ascii: "[")
-        {
-          openers += 1
-          if openers > maximumInlineOpeners { return false }
-        }
-      }
-      index = end + 1
+      while index < bytes.count, bytes[index] != UInt8(ascii: "\n") { index += 1 }
+      index += 1
     }
     return true
   }

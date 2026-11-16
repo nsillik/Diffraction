@@ -133,10 +133,19 @@ import Testing
     #expect(content.blocks != [.paragraph(AttributedString(text))])
   }
 
-  @Test func codeFencesDoNotCountTowardTheLimit() {
-    let code = "```python\n" + String(repeating: "snake_case_name = other_name_here\n", count: 400) + "```\n"
+  /// Openers count inside code too: a line that only looks like a fence must not hide nesting (the second
+  /// review of pull request 12).
+  @Test(arguments: ["```x`\n", "    ```\n", "<div>\n```\n", "```python\n"])
+  func openersCountEvenAfterWhatLooksLikeAFence(prefix: String) async {
+    let text = prefix + String(repeating: "*a _a ", count: 2_000) + String(repeating: "a_ a* ", count: 2_000)
+    #expect(!MarkdownContent.isSafeToParse(text))
+    let content = await MarkdownContent.parse(text)
+    #expect(content.blocks == [.paragraph(AttributedString(text))])
+  }
+
+  @Test func ordinaryCodeStaysUnderTheLimit() {
+    let code = "```python\n" + String(repeating: "snake_case_name = other_name_here\n", count: 300) + "```\n"
     #expect(MarkdownContent.isSafeToParse("Here:\n\n" + code))
-    #expect(!MarkdownContent.isSafeToParse(String(repeating: "snake_case_name ", count: 1_100)))
   }
 
   @Test func directionControlsInAddressesAreWrittenOut() throws {

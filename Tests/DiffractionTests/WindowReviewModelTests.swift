@@ -141,13 +141,14 @@ final class WindowReviewModelTests {
     #expect(diff.attachments.map(\.placement) == [.top])
   }
 
-  /// The agent edits the file while the reader types: the comment keeps the text and lines the reader saw.
-  @Test func aComposerKeepsTheTextItOpenedOn() async throws {
+  /// The agent edits the file while the reader types: the comment keeps the text and lines the reader saw,
+  /// whether or not that text had loaded when the composer opened.
+  @Test(arguments: [true, false])
+  func aComposerKeepsTheTextItOpenedOn(loaded: Bool) async throws {
     let (review, diff) = make()
     let observer = observing(review)
     defer { observer.cancel() }
-    // The diff has loaded the side the reader sees.
-    _ = await diff.content(file: 0, side: .new)
+    if loaded { _ = await diff.content(file: 0, side: .new) }
     diff.commentRequested?(CommentRequest(target: .lines(path: "a.swift", side: .new, lines: 2...2), fileIndex: 0))
     let composer = try #require(review.composers.first)
 

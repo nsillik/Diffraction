@@ -130,11 +130,13 @@ final class WindowReviewModel {
   }
 
   /// The text the diff shows now for a side of a file. It is almost always loaded, since the reader sees
-  /// it; otherwise it loads, which a refresh during the load could make newer.
+  /// it. Otherwise it loads as this document showed it, so a refresh during the load changes nothing.
   private static func captureContent(path: String, side: DiffSide, in diff: DiffViewModel) -> Task<FileContent?, Never> {
-    guard let file = diff.document.files.firstIndex(where: { $0.path == path }) else { return Task { nil } }
-    if let content = diff.loadedContent(file: file, side: side) { return Task { content } }
-    return Task { await diff.content(file: file, side: side) }
+    let document = diff.document
+    guard let index = document.files.firstIndex(where: { $0.path == path }) else { return Task { nil } }
+    if let content = diff.loadedContent(file: index, side: side) { return Task { content } }
+    let file = document.files[index]
+    return Task { await diff.content(of: file, side: side, in: document) }
   }
 
   /// Starts a comment on the whole review.
