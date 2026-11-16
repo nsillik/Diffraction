@@ -668,7 +668,7 @@ extension Git {
       return file
     }
     let content = FileContent(id: blob, decoding: bytes)
-    cache.insert(content)
+    cache.insert(content, workingTree: true)
     file.new?.lineCount = content.lineCount
     file.hunks =
       content.lineCount == 0
@@ -721,6 +721,7 @@ extension Git {
     if let cached = cache[blob] { return cached }
 
     let bytes: [UInt8]
+    var workingTree = false
     if request.side == .old || request.comparison.head != .workingTree || (file.patch == nil && !file.isUntracked) {
       bytes = try await objectBytes(blob, path: file.path, in: repository)
     } else if file.isUntracked {
@@ -728,6 +729,7 @@ extension Git {
         GitHash.blobID(read, like: blob) == blob
       else { throw GitError.contentChanged(path: file.path) }
       bytes = read
+      workingTree = true
     } else {
       guard let patch = file.patch else { throw GitError.rebuildMismatch(path: file.path) }
       var base: [UInt8] = []
@@ -741,9 +743,10 @@ extension Git {
       let rebuilt = try Rebuild.newSide(base: base, hunks: patch.hunks)
       guard GitHash.blobID(rebuilt, like: blob) == blob else { throw GitError.rebuildMismatch(path: file.path) }
       bytes = rebuilt
+      workingTree = true
     }
     let content = FileContent(id: blob, decoding: bytes)
-    cache.insert(content)
+    cache.insert(content, workingTree: workingTree)
     return content
   }
 

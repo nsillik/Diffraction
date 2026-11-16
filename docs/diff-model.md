@@ -102,6 +102,18 @@ The live refresher works as follows.
 - A line-map gap whose edit distance passes 1,000 is treated as replaced, which bounds its trace near 8 MB. Patience anchoring runs on an explicit stack, not recursion.
 - `RowMapping.row(forPreviousRow:side:in:current:)` carries a cursor or a selection end to the row that shows the same line.
 
+## Caches
+
+- `ContentCache` keeps file content by blob id, up to 128 MB. `HighlightCache` keeps highlights by blob id and language, up to 256 MB.
+- Both count everything an entry holds against their bound, line indexes included.
+- Both are shared by every window, and drop the least recently used entries past their bound.
+- A working-tree version, which is a rebuilt new side or an untracked file, is superseded as soon as an agent writes the file again.
+- The content loader marks working-tree versions with `ContentRetention.shared`.
+- Each window's refresher holds the blobs of the document on screen, on every `next(after:)` call, and releases them when the window closes.
+- A working-tree version that no window holds leaves both caches at once, rather than waiting for the bound.
+- Committed blobs never change, so they stay under the least-recently-used bound.
+- A version loaded during a refresh but never shown is not held, so it waits for the bound like a committed one.
+
 ## Threading
 
 - Documents, file content, and highlights are immutable `Sendable` values.
