@@ -291,7 +291,7 @@ final class WindowReviewModelTests {
     await composer.submitTapped()
     await waitUntil { review.threads.count == 1 && review.canSend }
 
-    await review.sendToAgent(headCommit: "abc")
+    await review.sendToAgent { "abc" }
     let saved = try #require(review.review)
     #expect(try await store.rounds(of: saved.id).map(\.number) == [1])
     #expect(try await store.rounds(of: saved.id).first?.headCommit == "abc")

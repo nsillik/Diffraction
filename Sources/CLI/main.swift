@@ -187,7 +187,10 @@ func runSetup(_ arguments: [String]) async -> Never {
     return String(cString: resolved)
   }
   let command = linked == executable ? link : executable
-  let setup = ClaudeSetup(home: home, command: command) { arguments in
+  // Claude Code keeps its configuration in CLAUDE_CONFIG_DIR when that is set, so setup reads and writes
+  // there too, and `claude mcp add` inherits it.
+  let locations = ClaudeSetup.Locations(home: home, configDirectory: environment["CLAUDE_CONFIG_DIR"])
+  let setup = ClaudeSetup(locations: locations, command: command) { arguments in
     let output = try await Subprocess.run(executable: claude, arguments: arguments, environment: environment)
     return (
       output.status,

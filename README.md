@@ -159,10 +159,10 @@ diffraction setup claude --dry-run  # shows the changes only
 ```
 
 It registers the `diffraction` MCP server for all your projects and allows its tools, so Claude Code does not ask each time. Restart running sessions afterwards.
-In development, run it with a temporary `HOME`, so your own Claude Code configuration is untouched:
+In development, run it with a temporary `HOME` and no `CLAUDE_CONFIG_DIR`, so your own Claude Code configuration is untouched:
 
 ```sh
-HOME="$PWD/nsillik-tmp/home" diffraction setup claude --yes
+env -u CLAUDE_CONFIG_DIR HOME="$PWD/nsillik-tmp/home" diffraction setup claude --yes
 ```
 
 ## Reviews from the command line

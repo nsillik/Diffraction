@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Synchronization
 import Testing
@@ -29,7 +30,7 @@ import Testing
   func setup(command: String = "/Apps/Diffraction.app/Contents/Helpers/diffraction") -> ClaudeSetup {
     let config = home.appendingPathComponent(".claude.json")
     let calls = calls
-    return ClaudeSetup(home: home, command: command) { arguments in
+    return ClaudeSetup(locations: .init(home: home, configDirectory: nil), command: command) { arguments in
       calls.append(arguments)
       var object = (try? JSONSerialization.jsonObject(with: Data(contentsOf: config))) as? [String: Any] ?? [:]
       var servers = object["mcpServers"] as? [String: Any] ?? [:]
@@ -110,8 +111,62 @@ import Testing
     #expect(throws: SetupError.self) { try setup().plan() }
   }
 
+  /// Settings kept in a dotfiles repository and linked: the linked file changes, keeps its mode, and stays
+  /// linked, and the backup is a real copy (the review of pull request 15).
+  @Test func aLinkedSettingsFileIsEditedWhereItLives() async throws {
+    let dotfiles = home.appendingPathComponent("dotfiles/settings.json")
+    try FileManager.default.createDirectory(at: dotfiles.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let original = "{\n  \"env\": {\"TOKEN\": \"secret\"},\n  \"x\": 0.1\n}\n"
+    try Data(original.utf8).write(to: dotfiles)
+    chmod(dotfiles.path, 0o600)
+    let link = home.appendingPathComponent(".claude/settings.json")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: dotfiles)
+
+    let setup = setup()
+    try await setup.apply(try setup.plan())
+
+    #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == dotfiles.path)
+    let mode = try FileManager.default.attributesOfItem(atPath: dotfiles.path)[.posixPermissions] as? Int
+    #expect(mode == 0o600)
+    let edited = try String(contentsOf: dotfiles, encoding: .utf8)
+    #expect(edited.contains("\"x\": 0.1\n"))
+    #expect(edited.contains("mcp__diffraction__reply"))
+    let backup = setup.backupURL.path
+    #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: backup)) == nil)
+    #expect(try String(contentsOfFile: backup, encoding: .utf8) == original)
+    #expect(try FileManager.default.attributesOfItem(atPath: backup)[.posixPermissions] as? Int == 0o600)
+    #expect(try setup.plan().isEmpty)
+  }
+
+  /// An unexpected value in the allow list is kept, with everything else.
+  @Test func oddAllowEntriesAreKept() async throws {
+    let original = #"{"permissions": {"allow": ["Bash(ls:*)", "Read(~/notes/**)", {"odd": 1}], "deny": []}}"#
+    try Data(original.utf8).write(to: home.appendingPathComponent(".claude/settings.json"))
+    let setup = setup()
+    try await setup.apply(try setup.plan())
+    let allow = try #require((try settings()["permissions"] as? [String: Any])?["allow"] as? [Any])
+    #expect(allow.prefix(2).compactMap { $0 as? String } == ["Bash(ls:*)", "Read(~/notes/**)"])
+    #expect(allow.contains { ($0 as? [String: Any])?["odd"] as? Int == 1 })
+    #expect(Set(allow.compactMap { $0 as? String }).isSuperset(of: ClaudeSetup.allowEntries))
+  }
+
+  @Test(arguments: [#"{"permissions": ["Bash(ls:*)"]}"#, #"{"permissions": {"allow": "Bash(ls:*)"}}"#])
+  func anUnexpectedShapeIsLeftAlone(text: String) throws {
+    try Data(text.utf8).write(to: home.appendingPathComponent(".claude/settings.json"))
+    #expect(throws: SetupError.self) { try setup().plan() }
+  }
+
+  /// With CLAUDE_CONFIG_DIR set, Claude Code reads both files there, so setup does too.
+  @Test func theConfigDirectoryIsHonoured() {
+    let locations = ClaudeSetup.Locations(home: home, configDirectory: "/tmp/cfg")
+    #expect(locations.config.path == "/tmp/cfg/.claude.json")
+    #expect(locations.settings.path == "/tmp/cfg/settings.json")
+    let plain = ClaudeSetup.Locations(home: home, configDirectory: "")
+    #expect(plain.settings == home.appendingPathComponent(".claude/settings.json"))
+  }
+
   @Test func aFailingClaudeIsReported() async throws {
-    let failing = ClaudeSetup(home: home, command: "/x") { _ in (1, "not logged in") }
+    let failing = ClaudeSetup(locations: .init(home: home, configDirectory: nil), command: "/x") { _ in (1, "not logged in") }
     await #expect(throws: SetupError.claudeFailed("mcp add --scope user diffraction -- /x mcp", "not logged in")) {
       try await failing.apply(try failing.plan())
     }

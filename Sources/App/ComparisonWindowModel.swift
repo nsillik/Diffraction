@@ -131,9 +131,12 @@ final class ComparisonWindowModel {
     isInspectorPresented.toggle()
   }
 
-  /// "Send to agent", from the toolbar or the Review menu.
+  /// "Send to agent", from the toolbar or the Review menu. The round records HEAD as it is now, since the
+  /// agent may have committed since the window last loaded.
   func sendToAgentTapped() async {
-    await review?.sendToAgent(headCommit: repository?.head.commit)
+    let git = git
+    let path = repositoryPath
+    await review?.sendToAgent { try? await Self.locateRepository(git, path).head.commit }
   }
 
   /// The sidebar's selection: the file the reader is in.

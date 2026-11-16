@@ -172,16 +172,22 @@ final class WindowReviewModel {
 
   // MARK: Sending
 
+  /// True while a send is in flight, so a second press cannot make an empty round.
+  private(set) var isSending = false
+
   /// Whether there is anything for an agent to do: a draft to send, or an open thread to point it at.
   var canSend: Bool {
-    review != nil && threads.contains { $0.comment.isDraft || $0.comment.status == .open }
+    !isSending && review != nil && threads.contains { $0.comment.isDraft || $0.comment.status == .open }
   }
 
   /// "Send to agent": closes a round, which takes the draft comments, and copies the prompt that points the
   /// agent at the review (see docs/agentic-features.md, "The prompt"). Live push arrives in milestone 3.
-  func sendToAgent(headCommit: String?) async {
+  func sendToAgent(headCommit: @escaping @Sendable () async -> String?) async {
     guard let review, canSend else { return }
+    isSending = true
+    defer { isSending = false }
     do {
+      let headCommit = await headCommit()
       let store = try await connection.store()
       let round = try await store.send(review.id, headCommit: headCommit)
       let open = try await store.threads(in: review.id, includingDrafts: false).count { $0.comment.status == .open }
