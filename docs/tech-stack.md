@@ -104,6 +104,19 @@ The code is in `Sources/DiffViewer`.
 - The model loads both sides of the files nearest the viewport, at most four at a time, then highlights them in one batch, nearest first.
 - The model calls `DiffClient` and `HighlightClient` from `@concurrent` functions. With approachable concurrency, a nonisolated async closure runs on its caller's actor, and the preview highlighter does all its work when called.
 - DiffViewer is a static framework. The linker drops an object file nothing references, with the Objective-C overrides in it, so `NSView` overrides live in files that are referenced.
+- A live refresh is applied only if its mapping starts from the document on screen. The cursor and the selection follow their lines through the mapping.
+- When the cursor's line is gone, the next surviving row takes its place. A selection shrinks to the lines that survive: a gone first end moves to the next surviving row and a gone last end to the previous one. A selection none of whose lines survive is cleared.
+- A refresh that moves the cursor to another file, as when a file is caught empty mid-write, remembers its file and line. If they come back within 20 refreshes and the reader has not moved the cursor, it returns there.
+- Refreshes wait while the mouse button is down, because a drag holds its anchor as a row of the document on screen.
+- The view anchors on the cursor's row if it is on screen, and otherwise the top row, keeps it at the same height, and tiles once after restoring the scroll position.
+- Row views are kept by row id. A text bitmap is keyed by a fingerprint of the line's bytes and colours, not its blob, so a line kept by a refresh redraws only if its line number changed.
+- Before swapping documents, the window loads the visible files' new text and colours for up to 250 ms each, so an edited file does not flash placeholders. At the limit the work is cancelled.
+- While a side's new text loads, or if it fails to load, the view shows the previous version's lines through the link's line map, `LineMap.source(of:)`. Under a writer that never stops, git can read a file mid-write and the new side then fails to rebuild; the file stays readable instead of showing failures.
+- A refresh keeps loads for blobs the new document still shows, and cancels the rest.
+- A reload has no mapping, so the cursor follows the same file and line, preferring the old side, whose numbers do not shift when lines are added above.
+- The window creates its refresher before its first load. A failed job is logged and the next change is waited for; three failures in a row are reported in the sidebar until a refresh succeeds.
+- A refresher that stops for good, such as after the repository moves, is reported with Try Again. The window checks every five seconds whether the repository is back, and then reloads and starts a new refresher.
+- In Release, under a writer that never stops, applying a refresh took 4 ms median (p95 16 ms) on the main thread at 5,000 rows, and 6 ms (p95 16 ms) at 80,000 rows. The spike measured 7.9 ms at 101,000 rows.
 - Accessibility exposes each visible line side as static text, each header as a view, and the cursor as the focused element. The per-side `NSAccessibilityNavigableStaticText` is still to build.
 
 Benchmark runs on 2026-11-15 measured the built view at 100,015 diff lines in 85 files, against the spike's custom view at 100,000.
@@ -552,6 +565,7 @@ The CLI proves to the app that the user ran it, so a repo opened from the termin
 
 - **Wrapped lines**: wrapping needs a height pass over every row; decide whether v1 wraps or only scrolls horizontally.
 - **Trackpad scrolling**: the spike scrolled programmatically; verify real trackpad scrolling early.
+- **Superseded versions in shared caches**: under an agent that rewrites a file continuously, every refresh adds a version of it to the shared `ContentCache` and `HighlightCache`. A 7-minute writer grew the app from 56 to 286 MB without either reaching its bound. `ContentCache` counts only file bytes, not line indexes, against its 128 MB. Decide whether a refresh evicts the versions it supersedes.
 - **Horizontal flings on very long lines**: lines over 4,096 points draw a window around the viewport, and a fast fling redraws every long row's window about every other frame, so the long-lines sample misses the budget on 167 of 600 frames. Drawing ahead off the main thread, or narrower tiles drawn as they enter, are the candidates. Lines under 4,096 points never redraw.
 - **Very long lines and vertical scrolling**: a file whose lines do not fit the typesetting cache retypesets each row that enters, so fast scrolling misses the budget on about 400 frames. Decide how much memory to spend on it.
 - **Refresh cases not yet covered**: expanded-context state and selection across a refresh are not built. A comparison whose base moves is mapped but not tested against real history.

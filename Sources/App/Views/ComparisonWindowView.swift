@@ -8,7 +8,8 @@ struct ComparisonWindowView: View {
   var body: some View {
     NavigationSplitView {
       SidebarView(
-        model: model.sidebar, content: model.content,
+        model: model.sidebar, content: model.content, liveUpdatesProblem: model.liveUpdatesProblem,
+        retryLiveUpdates: { Task { await model.liveUpdatesRetryTapped() } },
         selection: Binding(get: { model.selectedFilePath }, set: { model.sidebarFileSelected($0) })
       )
       .navigationSplitViewColumnWidth(min: 200, ideal: 260, max: 420)
@@ -62,6 +63,8 @@ struct ComparisonWindowView: View {
 struct SidebarView: View {
   let model: SidebarModel
   let content: ComparisonWindowModel.Content
+  let liveUpdatesProblem: ComparisonWindowModel.LiveUpdatesProblem?
+  let retryLiveUpdates: () -> Void
   @Binding var selection: String?
 
   var body: some View {
@@ -69,21 +72,34 @@ struct SidebarView: View {
       ForEach(model.groups) { group in
         Section(model.title(for: group)) {
           ForEach(group.files) { file in
-            FileRow(file: file)
+            FileRow(file: file, isUpdated: model.isUpdated(file.path))
           }
         }
       }
     }
     .safeAreaInset(edge: .bottom) {
-      if content == .loaded && !model.files.isEmpty {
-        Text(model.summary)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, 12)
-          .padding(.vertical, 6)
-          // Rows scroll under the footer, so it needs its own background.
-          .background(.bar)
+      if content == .loaded && (!model.files.isEmpty || liveUpdatesProblem != nil) {
+        VStack(alignment: .leading, spacing: 2) {
+          if !model.files.isEmpty {
+            Text(model.summary)
+          }
+          if let liveUpdatesProblem {
+            HStack(alignment: .firstTextBaseline) {
+              Label(liveUpdatesProblem.message, systemImage: "exclamationmark.triangle")
+              Spacer(minLength: 4)
+              Button("Try Again", action: retryLiveUpdates)
+                .buttonStyle(.link)
+                .help("Reload the diff and start live updates again")
+            }
+          }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        // Rows scroll under the footer, so it needs its own background.
+        .background(.bar)
       }
     }
   }
@@ -91,6 +107,8 @@ struct SidebarView: View {
 
 struct FileRow: View {
   let file: ChangedFile
+  /// Whether the file changed in the last few seconds, which shows as a dot.
+  var isUpdated = false
 
   var body: some View {
     HStack(spacing: 6) {
@@ -112,6 +130,14 @@ struct FileRow: View {
         }
       }
       Spacer(minLength: 0)
+      if isUpdated {
+        Circle()
+          .fill(.tint)
+          .frame(width: 6, height: 6)
+          .accessibilityLabel("Just updated")
+          .help("Changed in the last few seconds")
+          .transition(.opacity)
+      }
       if file.status == .untracked {
         Text("Untracked")
           .font(.caption2)
@@ -122,6 +148,7 @@ struct FileRow: View {
       }
     }
     .help(file.path)
+    .animation(.default, value: isUpdated)
   }
 }
 

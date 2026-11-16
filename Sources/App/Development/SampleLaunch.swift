@@ -89,6 +89,8 @@ nonisolated enum SampleLaunch: Equatable, Sendable {
       dependencies.diff = SyntheticDiff(lines: 1_000, longLines: true).client
     }
     dependencies.highlighter = .preview
+    // A sample never changes, and its folder is not a repository to watch.
+    dependencies.refresh = RefreshClient.previewValue
     // Any folder stands in for a repository, so no git runs.
     dependencies.git = GitClient(
       locateRepository: { path in

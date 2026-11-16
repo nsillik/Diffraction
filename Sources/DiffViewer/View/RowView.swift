@@ -236,7 +236,7 @@ final class RowView: NSView {
     }
     if needsDraw {
       var line: TypesetLine?
-      if case let .line(key) = cell.text.content { line = typeset(key) }
+      if case let .line(drawn) = cell.text.content { line = typeset(drawn.key) }
       let rendered = renderer.text(
         cell.text, line: line, visibleMinX: lineOffset - inset, visibleWidth: visibleWidth,
         scrollableWidth: scrollableWidth)
