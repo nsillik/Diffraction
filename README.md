@@ -3,8 +3,8 @@
 Diffraction is a native macOS git diff viewer for reviewing agent-written code.
 See [PLAN.md](PLAN.md) for the plan and [docs/](docs/) for the design.
 
-Milestone 1 is in progress.
-The window shows the diff view, and the live diff client and highlighter are arriving.
+Milestone 2 is in progress.
+The review store is in place. Commenting in the diff, the inspector, and the agent interface are arriving.
 
 ## Requirements
 
@@ -84,6 +84,18 @@ diffraction --rev main           # a revision named like a file or folder here
 
 Run `diffraction --help` for the details.
 
+## Use a throwaway review store
+
+The app keeps reviews in `~/Library/Application Support/Diffraction/diffraction.sqlite`, and the CLI and `diffraction mcp` use the same file.
+Set `DIFFRACTION_STORE` to a folder to use another store instead, such as while developing:
+
+```sh
+DIFFRACTION_STORE="$PWD/nsillik-tmp/store" \
+  build/DerivedData/Build/Products/Debug/Diffraction.app/Contents/MacOS/Diffraction -DiffractionSample sample
+```
+
+Only the app creates and migrates the database, so launch the app once with the variable before using the CLI with it.
+
 ## Run against a sample document
 
 The app can show a sample document without running git, for development and measurements.
@@ -129,7 +141,7 @@ export PATH="$HOME/.local/bin:$PATH"
 | Path | Contents |
 |---|---|
 | `Sources/Git` | Running git, finding tools, locating repositories, listing changes, and the diff model (see [diff model](docs/diff-model.md)). No UI. |
-| `Sources/ReviewStore` | The `diffraction://` URL format and CLI handoff tokens. The database arrives in milestone 2. |
+| `Sources/ReviewStore` | The review database and the review object folders (see [tech stack](docs/tech-stack.md#cross-process-changes)), the `diffraction://` URL format, and CLI handoff tokens. No UI. |
 | `Sources/Highlighting` | Syntax highlighting results and the highlighter. No UI. |
 | `Sources/DiffViewer` | UI only: the diff view and its model (see [tech stack](docs/tech-stack.md#diff-view)). |
 | `Packages/Grammars` | Tree-sitter core and grammars, vendored as C by `scripts/vendor-grammars.py` (see [its README](Packages/Grammars/README.md)). |

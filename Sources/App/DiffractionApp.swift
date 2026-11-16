@@ -17,6 +17,7 @@ struct DiffractionApp: App {
       // Launched from Finder or the Dock, the app has a minimal PATH, so tools are found through the login shell.
       $0.tools = .loginShell(overrides: { ToolOverrides.current() })
       SampleLaunch.current?.prepare(&$0)
+      $0.bootstrapDatabase()
     }
   }
 
@@ -33,6 +34,7 @@ struct DiffractionApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
   let coordinator = WindowCoordinator()
+  private let reviewStoreWatcher = ReviewStoreWatcher()
   private var receivedURL = false
 
   func applicationWillFinishLaunching(_ notification: Notification) {
@@ -57,6 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     logger.info("Finished launching; default launch: \(isDefaultLaunch)")
     @Dependency(\.context) var context
     guard context != .test else { return }
+    reviewStoreWatcher.start()
     if let output = SampleLaunch.benchmarkOutput, SampleLaunch.current != nil {
       Task { await SampleLaunch.runBenchmark(writingTo: output) }
       return

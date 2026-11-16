@@ -68,6 +68,18 @@ public struct FileContent: Equatable, Sendable {
   /// The whole text.
   public var text: String { String(decoding: bytes, as: UTF8.self) }
 
+  /// The bytes as git stores them, which hash to ``id``: the byte-order mark restored, or Latin-1 encoded
+  /// again. The review store writes these into its own object folder.
+  public var storedBytes: [UInt8] {
+    switch encoding {
+    case .utf8: return bytes
+    case .utf8WithByteOrderMark: return [0xEF, 0xBB, 0xBF] + bytes
+    case .latin1:
+      // Decoding mapped each stored byte to the scalar with the same value, so this is lossless.
+      return String(decoding: bytes, as: UTF8.self).unicodeScalars.map { UInt8(truncatingIfNeeded: $0.value) }
+    }
+  }
+
   static func lineStarts(_ bytes: [UInt8]) -> [UInt32] {
     var starts: [UInt32] = [0]
     starts.reserveCapacity(bytes.count / 32 + 2)

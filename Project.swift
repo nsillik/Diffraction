@@ -39,7 +39,7 @@ func framework(
   )
 }
 
-func tests(_ name: String, testing target: String) -> Target {
+func tests(_ name: String, testing target: String, dependencies: [TargetDependency] = []) -> Target {
   .target(
     name: "\(name)Tests",
     destinations: .macOS,
@@ -47,7 +47,7 @@ func tests(_ name: String, testing target: String) -> Target {
     bundleId: "dev.diffraction.\(name)Tests",
     deploymentTargets: macOS,
     sources: ["Tests/\(name)Tests/**"],
-    dependencies: [.target(name: target)]
+    dependencies: [.target(name: target)] + dependencies
   )
 }
 
@@ -60,7 +60,10 @@ let project = Project(
   settings: .settings(base: firstParty),
   targets: [
     framework("Git", dependencies: [.external(name: "Dependencies")]),
-    framework("ReviewStore", dependencies: [.target(name: "Git"), .external(name: "Dependencies")]),
+    framework(
+      "ReviewStore",
+      dependencies: [.target(name: "Git"), .external(name: "Dependencies"), .external(name: "SQLiteData")]
+    ),
     // Highlighting stays nonisolated, because it runs on worker threads. The CLI never links it.
     framework(
       "Highlighting",
@@ -146,7 +149,7 @@ let project = Project(
       settings: .settings(base: mainActorByDefault)
     ),
     tests("Git", testing: "Git"),
-    tests("ReviewStore", testing: "ReviewStore"),
+    tests("ReviewStore", testing: "ReviewStore", dependencies: [.external(name: "DependenciesTestSupport")]),
     tests("Highlighting", testing: "Highlighting"),
     tests("DiffViewer", testing: "DiffViewer"),
     // Hosted by the app, which skips its bare-launch open panel under tests.
