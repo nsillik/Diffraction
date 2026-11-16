@@ -205,6 +205,8 @@ The spike used synthetic input, not real key events, and did not test accessibil
 - The window's `WindowReviewModel` observes its comparison's review with a GRDB `ValueObservation` through the store, rather than `@FetchAll`, because each change must also move views in the AppKit diff view. The app does not set SQLiteData's `defaultDatabase`.
 - Threads appear to VoiceOver as groups after their row, labelled with their id and place.
 - The document view's background shows around threads, so it changes with the theme at once.
+- A thread's VoiceOver label is worked out when asked, so it follows the thread's anchor.
+- With the screen locked, the inspector's slide-in animation does not run, so the development driver renders it alone with `snap-inspector:`.
 
 ## Row identity and live refresh
 

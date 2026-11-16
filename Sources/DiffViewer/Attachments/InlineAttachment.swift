@@ -74,6 +74,8 @@ public struct CommentRequest: Hashable, Sendable {
 public final class HostedAttachmentView: NSView, InlineAttachmentView {
   public private(set) var height: CGFloat = 0
   public var onHeightChange: ((CGFloat) -> Void)?
+  /// The label VoiceOver reads, worked out when asked, so it follows the attachment as it changes.
+  public var accessibilityLabelProvider: (() -> String)?
   private let hosting: AttachmentHostingView
   private let width: AttachmentWidth
   private var pendingHeight: CGFloat?
@@ -117,6 +119,10 @@ public final class HostedAttachmentView: NSView, InlineAttachmentView {
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
   override public var isFlipped: Bool { true }
+
+  override public func accessibilityLabel() -> String? {
+    accessibilityLabelProvider?() ?? super.accessibilityLabel()
+  }
 
   public func setWidth(_ newWidth: CGFloat) {
     guard abs(newWidth - width.value) > 0.5 else { return }

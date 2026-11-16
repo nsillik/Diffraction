@@ -157,6 +157,7 @@ final class ComparisonWindowModel {
       let document = try await Self.loadDocument(diffClient, repository, comparison, following: diff?.document)
       if let diff, diff.repository == repository, diff.document.comparison.comparison == document.comparison.comparison {
         diff.replaceDocument(document)
+        review?.documentDidChange()
       } else {
         diff = DiffViewModel(document: document, repository: repository)
       }
@@ -210,6 +211,7 @@ final class ComparisonWindowModel {
           failures = 0
           if case .failing = liveUpdatesProblem { liveUpdatesProblem = nil }
           documentDidRefresh(update, from: previous)
+          review?.documentDidChange()
           logger.info(
             "Applied generation \(update.document.generation): prefetch \((prefetched - received).milliseconds) ms, apply \((ContinuousClock.now - prefetched).milliseconds) ms, \(update.document.rows.count) rows")
         } else {

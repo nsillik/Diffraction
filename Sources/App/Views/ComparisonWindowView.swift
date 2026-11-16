@@ -1,5 +1,6 @@
 import DiffViewer
 import Git
+import ReviewUI
 import SwiftUI
 
 struct ComparisonWindowView: View {
@@ -18,8 +19,16 @@ struct ComparisonWindowView: View {
       DiffDetailView(model: model)
     }
     .inspector(isPresented: $model.isInspectorPresented) {
-      InspectorPlaceholderView()
-        .inspectorColumnWidth(min: 220, ideal: 280, max: 400)
+      Group {
+        if let review = model.review {
+          ReviewInspector(
+            threads: review.threads, problem: review.problem, select: { review.jump(to: $0) },
+            commentOnReview: { review.commentOnReview() })
+        } else {
+          InspectorPlaceholderView()
+        }
+      }
+      .inspectorColumnWidth(min: 240, ideal: 300, max: 420)
     }
     .navigationTitle(model.title)
     .navigationSubtitle(model.subtitle)
@@ -226,7 +235,7 @@ struct InspectorPlaceholderView: View {
     ContentUnavailableView(
       "No Review",
       systemImage: "text.bubble",
-      description: Text("Review threads appear here in a later milestone.")
+      description: Text("Comments appear here once the diff has loaded.")
     )
   }
 }

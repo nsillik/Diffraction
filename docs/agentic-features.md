@@ -72,7 +72,6 @@ See [user experience](ux.md#adding-a-comment) for the ways to start one.
 - Escape in a reply field keeps the reply and returns the keys to the diff. Cancel discards it.
 - Drafts live in the database, so they survive a relaunch, and a window opened later shows them.
 - The first comment on a comparison starts its review, pinning the base the diff shows.
-- In milestone 2 a thread stays at the line numbers it was written on. Following lines through live refresh arrives with the inspector, in the next pull request.
 
 ### Threads
 
@@ -108,6 +107,22 @@ The rules apply in order, and the first match wins.
 - Code that is moved and also edited goes outdated. A wrong anchor is worse than an outdated comment.
 - An open composer is never removed by a refresh. If its comment goes outdated, it stays at the deletion site, marked outdated, with its focus and draft.
 - A comment follows its file through a rename.
+
+#### How milestone 2 builds it
+
+Milestone 2 applies rules 1, 2, 3, and 6, in `Reanchoring` in `Sources/ReviewStore/Anchoring`. Rules 4 and 5 arrive in milestone 3, and slot in before rule 6.
+
+- Rule 0 comes first: a version with the same blob id keeps the same lines.
+- Rule 1 needs every line to survive, exactly or ignoring whitespace. Lines that survive but now lie apart are moved if the exact block is found once elsewhere, and changed otherwise, spanning the survivors.
+- Rule 2 needs the block to have at least 20 identifier characters and to be unique in the stored version, and it must appear exactly once in the current one.
+- Rule 3 needs one surviving line with at least 3 identifier characters that is unique in the stored version. The comment then spans every surviving line of its range.
+- Identifier characters are letters, digits, and underscores, as git blame counts them.
+- The window works anchors out off the main actor, whenever its threads or its document change, and caches each by stored version, range, and current blob. It reads each stored version from the review's object folder once.
+- A line comment sits below the last line of its anchor. A thread whose anchor is not current shows Moved, Changed, or Outdated beside its status.
+- An outdated thread leaves the diff and stays in the inspector, where opening it shows the lines it was written on and the whole thread.
+- An open composer follows its lines the same way. If they go, it stays where they were, marked Outdated, with its text and focus.
+- A comment whose stored version cannot be read is outdated, because it cannot be placed surely.
+- Renames are not followed yet: a comment whose path leaves the diff is outdated.
 
 | Test | Correct | Wrong anchor | Wrongly outdated |
 |---|---|---|---|

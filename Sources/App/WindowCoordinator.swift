@@ -161,7 +161,7 @@ final class WindowCoordinator {
     window.show(cascadingFrom: windows.dropLast().last?.window)
     // A development run drives the first window (see DevelopmentDriver).
     if DevelopmentDriver.script != nil, windows.count == 1 {
-      Task { await DevelopmentDriver.run(in: window.window) }
+      Task { await DevelopmentDriver.run(in: window.window, model: model) }
     }
     logger.info("Opened window \(window.window.windowNumber) for \(path, privacy: .public); \(self.windows.count) open")
     NSApp.activate()
