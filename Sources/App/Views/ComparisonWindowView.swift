@@ -9,6 +9,7 @@ struct ComparisonWindowView: View {
     NavigationSplitView {
       SidebarView(
         model: model.sidebar, content: model.content, liveUpdatesProblem: model.liveUpdatesProblem,
+        reviewSummary: model.review?.summary,
         retryLiveUpdates: { Task { await model.liveUpdatesRetryTapped() } },
         selection: Binding(get: { model.selectedFilePath }, set: { model.sidebarFileSelected($0) })
       )
@@ -64,6 +65,8 @@ struct SidebarView: View {
   let model: SidebarModel
   let content: ComparisonWindowModel.Content
   let liveUpdatesProblem: ComparisonWindowModel.LiveUpdatesProblem?
+  /// The draft's comment count, or why comments are unavailable.
+  var reviewSummary: WindowReviewModel.Summary?
   let retryLiveUpdates: () -> Void
   @Binding var selection: String?
 
@@ -82,6 +85,11 @@ struct SidebarView: View {
         VStack(alignment: .leading, spacing: 2) {
           if !model.files.isEmpty {
             Text(model.summary)
+          }
+          switch reviewSummary {
+          case let .drafts(count)?: Text(count == 1 ? "1 draft comment" : "\(count) draft comments")
+          case let .problem(message)?: Label(message, systemImage: "exclamationmark.triangle")
+          case nil: EmptyView()
           }
           if let liveUpdatesProblem {
             HStack(alignment: .firstTextBaseline) {

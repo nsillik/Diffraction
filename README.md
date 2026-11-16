@@ -4,7 +4,7 @@ Diffraction is a native macOS git diff viewer for reviewing agent-written code.
 See [PLAN.md](PLAN.md) for the plan and [docs/](docs/) for the design.
 
 Milestone 2 is in progress.
-The review store is in place. Commenting in the diff, the inspector, and the agent interface are arriving.
+The review store and commenting in the diff are in place. The inspector and the agent interface are arriving.
 
 ## Requirements
 
@@ -116,7 +116,9 @@ A bare launch then opens one window for the sample, and highlighting uses the pr
 Two more arguments work with a sample:
 
 - `-DiffractionBenchmark <file.json>` measures the diff view in a floating window, writes the results, and quits. Use a Release build and an otherwise idle machine.
-- `-DiffractionDrive "<steps>"` sends real key and mouse events to the window and captures screenshots. The steps are listed in `Sources/App/Development/DevelopmentDriver.swift`.
+- `-DiffractionDrive "<steps>"` sends real key and mouse events to the window and captures screenshots. The steps are listed in `Sources/App/Development/DevelopmentDriver.swift`. `snap:` renders the window in process, which works while the screen is locked.
+
+Comments made on a sample go to a store in the temporary folder, unless `DIFFRACTION_STORE` names one.
 
 ## Put the CLI on PATH
 
@@ -143,7 +145,8 @@ export PATH="$HOME/.local/bin:$PATH"
 | `Sources/Git` | Running git, finding tools, locating repositories, listing changes, and the diff model (see [diff model](docs/diff-model.md)). No UI. |
 | `Sources/ReviewStore` | The review database and the review object folders (see [tech stack](docs/tech-stack.md#cross-process-changes)), the `diffraction://` URL format, and CLI handoff tokens. No UI. |
 | `Sources/Highlighting` | Syntax highlighting results and the highlighter. No UI. |
-| `Sources/DiffViewer` | UI only: the diff view and its model (see [tech stack](docs/tech-stack.md#diff-view)). |
+| `Sources/DiffViewer` | UI only: the diff view and its model (see [tech stack](docs/tech-stack.md#diff-view)), including views placed among the rows. |
+| `Sources/ReviewUI` | Comment threads, the composer, and the Markdown renderer (see [agentic features](docs/agentic-features.md#markdown)). |
 | `Packages/Grammars` | Tree-sitter core and grammars, vendored as C by `scripts/vendor-grammars.py` (see [its README](Packages/Grammars/README.md)). |
 | `Sources/App` | The SwiftUI app: windows, the trust prompt, and settings. `Development` holds the sample launch, the benchmark hook, and the event driver. |
 | `Sources/CLI` | The `diffraction` command. It links Git and ReviewStore, never DiffViewer. |

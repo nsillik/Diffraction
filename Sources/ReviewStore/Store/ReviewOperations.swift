@@ -2,6 +2,7 @@ import CryptoKit
 import Dependencies
 import Foundation
 import Git
+import GRDB
 import OSLog
 import SQLiteData
 
@@ -423,5 +424,35 @@ extension Review {
       $0.commonDirectory.eq(key.commonDirectory) && $0.worktree.eq(key.worktree)
         && $0.comparison.eq(key.comparison.storageKey) && $0.closedAt.is(nil)
     }
+  }
+}
+
+// MARK: - Observation
+
+/// A comparison's open review and its threads, drafts included, as one window shows them.
+public struct ReviewSnapshot: Hashable, Sendable {
+  public var review: Review?
+  public var threads: [ReviewThread]
+
+  public init(review: Review?, threads: [ReviewThread]) {
+    self.review = review
+    self.threads = threads
+  }
+}
+
+extension ReviewStore {
+  /// The open review for a comparison and its threads, now and after every change, in this process or,
+  /// through the change signal, in another.
+  ///
+  /// The sequence ends with an error if the schema changes under it.
+  public func observeReview(for key: ReviewKey) -> some AsyncSequence<ReviewSnapshot, any Error> {
+    ValueObservation.tracking { db in
+      try Schema.check(db)
+      let review = try Review.openReview(for: key).fetchOne(db)
+      let threads = try review.map { try Self.threads(in: $0.id, includingDrafts: true, db) } ?? []
+      return ReviewSnapshot(review: review, threads: threads)
+    }
+    .removeDuplicates()
+    .values(in: database)
   }
 }

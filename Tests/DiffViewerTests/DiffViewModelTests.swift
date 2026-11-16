@@ -26,6 +26,8 @@ import Testing
       cursorMoves += 1
     }
     func modelRequestsReveal(_ reveal: DiffViewModel.Reveal) { reveals.append(reveal) }
+    func modelDidChangeAttachments() {}
+    func modelRequestsFocus() {}
   }
 
   /// A model with clients that serve the fixture and record what is asked of them.

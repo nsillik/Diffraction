@@ -78,6 +78,10 @@ final class FileHeaderView: NSView {
   private let counts = NSTextField(labelWithString: "")
   private let topLine = CALayer()
   private let bottomLine = CALayer()
+  /// Starts a comment on the whole file.
+  private let commentButton = NSButton()
+  /// Called with the file's index when the comment button is clicked.
+  var onComment: ((Int) -> Void)?
 
   override init(frame: NSRect) {
     super.init(frame: frame)
@@ -101,6 +105,14 @@ final class FileHeaderView: NSView {
       label.setAccessibilityElement(false)
       addSubview(label)
     }
+    commentButton.isBordered = false
+    commentButton.bezelStyle = .regularSquare
+    commentButton.imagePosition = .imageOnly
+    commentButton.image = NSImage(systemSymbolName: "plus.bubble", accessibilityDescription: "Comment on this file")
+    commentButton.toolTip = "Comment on this file"
+    commentButton.target = self
+    commentButton.action = #selector(commentClicked)
+    addSubview(commentButton)
     setAccessibilityElement(true)
     setAccessibilityRole(.staticText)
   }
@@ -118,6 +130,7 @@ final class FileHeaderView: NSView {
     layer?.backgroundColor = theme.cg(palette.headerBackground)
     topLine.backgroundColor = theme.cg(palette.separator)
     bottomLine.backgroundColor = theme.cg(palette.separator)
+    commentButton.contentTintColor = palette.secondaryText.nsColor
     badge.stringValue = content.statusCode
     badge.textColor = palette.secondaryText.nsColor
     badge.layer?.backgroundColor = theme.cg(palette.separator).copy(alpha: 0.5)
@@ -148,8 +161,11 @@ final class FileHeaderView: NSView {
     let labelHeight: CGFloat = 16
     let y = floor((height - labelHeight) / 2)
     badge.frame = CGRect(x: 10, y: y, width: 20, height: labelHeight)
+    let buttonSize: CGFloat = 22
+    commentButton.frame = CGRect(
+      x: bounds.width - buttonSize - 8, y: floor((height - buttonSize) / 2), width: buttonSize, height: buttonSize)
     let countsWidth = ceil(counts.attributedStringValue.size().width) + 4
-    counts.frame = CGRect(x: bounds.width - countsWidth - 12, y: y, width: countsWidth, height: labelHeight)
+    counts.frame = CGRect(x: commentButton.frame.minX - countsWidth - 6, y: y, width: countsWidth, height: labelHeight)
     let pathX = badge.frame.maxX + 8
     let available = max(0, counts.frame.minX - pathX - 12)
     let pathWidth = min(available, ceil(path.attributedStringValue.size().width) + 4)
@@ -163,8 +179,15 @@ final class FileHeaderView: NSView {
   var takesClicks = false
 
   override func hitTest(_ point: NSPoint) -> NSView? {
-    takesClicks ? super.hitTest(point).map { _ in self } : nil
+    // The comment button always takes its clicks.
+    if let hit = super.hitTest(point), hit === commentButton || hit.isDescendant(of: commentButton) { return hit }
+    return takesClicks ? super.hitTest(point).map { _ in self } : nil
   }
 
   override func mouseDown(with event: NSEvent) {}
+
+  @objc private func commentClicked() {
+    guard let content else { return }
+    onComment?(content.fileIndex)
+  }
 }

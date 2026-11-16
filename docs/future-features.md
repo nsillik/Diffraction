@@ -24,6 +24,10 @@ This gives non-Claude agents a first-class push path.
 
 ### Richer comments
 
+Comments render Markdown in v1 (see [agentic features](agentic-features.md#markdown)). These go further.
+
+- Syntax colouring inside fenced code blocks.
+- Images in comments, loaded only from the review's own object folder.
 - Suggested replacements, like GitHub suggestions.
 - Severity, such as blocking versus nit.
 - Region comments on image diffs.

@@ -43,7 +43,7 @@ The viewer is deliberately incomplete until milestone 4.
 |---|---|
 | 0 | Done on 2026-11-15. |
 | 1 | Done on 2026-11-15. |
-| 2 | In progress: the review store is built. |
+| 2 | In progress: the review store and commenting in the diff are built. |
 | 3 to 6 | Not started. |
 
 Milestone 1 also delivered two things planned for later milestones.

@@ -33,6 +33,7 @@ public final class DiffScrollView: NSScrollView {
     NotificationCenter.default.addObserver(
       self, selector: #selector(contentBoundsChanged), name: NSView.boundsDidChangeNotification, object: contentView)
     stickyHeader.takesClicks = true
+    stickyHeader.onComment = { [weak self] file in self?.model.commentOnFile(file) }
     stickyHeader.setAccessibilityElement(false)
     addSubview(stickyHeader)
     setAccessibilityElement(false)
@@ -144,6 +145,15 @@ public final class DiffScrollView: NSScrollView {
     case let .fileHeader(file):
       guard layout.headerRows.indices.contains(file) else { return }
       scroll(toVisibleTop: layout.top(of: layout.headerRows[file]), forCommand: true)
+    case let .attachment(id):
+      guard let frame = diffView.attachmentFrame(id) else { return }
+      let area = visibleArea
+      guard
+        let target = layout.scrollTarget(
+          revealingFrom: frame.minY, to: frame.maxY, viewportTop: area.minY, viewportHeight: area.height,
+          topObscured: diffView.metrics.rows.headerHeight, margin: diffView.metrics.lineHeight * 2)
+      else { return }
+      scroll(toVisibleTop: target, forCommand: true)
     }
   }
 
@@ -177,8 +187,10 @@ public final class DiffScrollView: NSScrollView {
       stickyHeader.isHidden = true
       return
     }
-    // Above the first row, when the content is pulled down, the header follows its row.
-    let offset = top < 0 ? -top : sticky.offset
+    // Above the first row, when the content is pulled down or inline views sit above it, the header
+    // follows its row.
+    let firstTop = diffView.layout.top(of: 0)
+    let offset = top < firstTop ? firstTop - top : sticky.offset
     let height = diffView.metrics.rows.headerHeight
     let rect = CGRect(x: contentView.bounds.minX, y: top + offset, width: contentView.bounds.width, height: height)
     let frame = convert(rect, from: contentView)

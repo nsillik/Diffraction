@@ -1,0 +1,185 @@
+import AppKit
+import SwiftUI
+
+/// A multi-line field for Markdown: Return adds a line, Command-Return saves, and Escape cancels.
+///
+/// It is an `NSTextView`, not a SwiftUI `TextField`, so those keys behave exactly so. It never draws its own
+/// background: a text view that does, inside the diff's scroll view, makes the system allocate about 240 MB
+/// of transient buffers whenever content moves (docs/tech-stack.md, "Inline threads").
+struct CommentTextEditor: NSViewRepresentable {
+  let prompt: String
+  @Binding var text: String
+  let focusOnAppear: Bool
+  let submit: () -> Void
+  let cancel: () -> Void
+
+  func makeNSView(context: Context) -> CommentTextView {
+    let view = CommentTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+    view.string = text
+    view.prompt = prompt
+    view.delegate = context.coordinator
+    view.wantsFocusWhenShown = focusOnAppear
+    view.onSubmit = submit
+    view.onCancel = cancel
+    return view
+  }
+
+  func updateNSView(_ view: CommentTextView, context: Context) {
+    context.coordinator.parent = self
+    view.onSubmit = submit
+    view.onCancel = cancel
+    if view.prompt != prompt {
+      view.prompt = prompt
+      view.needsDisplay = true
+    }
+    // Only an outside change, such as clearing after a reply, replaces the text and its selection.
+    if view.string != text {
+      view.string = text
+      view.invalidateIntrinsicContentSize()
+    }
+  }
+
+  func sizeThatFits(_ proposal: ProposedViewSize, nsView view: CommentTextView, context: Context) -> CGSize? {
+    let width = proposal.width ?? 300
+    return CGSize(width: width, height: view.height(forWidth: width))
+  }
+
+  func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+  final class Coordinator: NSObject, NSTextViewDelegate {
+    var parent: CommentTextEditor
+
+    init(parent: CommentTextEditor) {
+      self.parent = parent
+    }
+
+    func textDidChange(_ notification: Notification) {
+      guard let view = notification.object as? CommentTextView else { return }
+      parent.text = view.string
+      view.invalidateIntrinsicContentSize()
+    }
+  }
+}
+
+/// The text view behind ``CommentTextEditor``.
+final class CommentTextView: NSTextView {
+  var prompt = "" {
+    didSet { setAccessibilityPlaceholderValue(prompt) }
+  }
+  var onSubmit: (() -> Void)?
+  var onCancel: (() -> Void)?
+  /// Takes the keys when it first joins a window, as a new composer does.
+  var wantsFocusWhenShown = false
+  private static let inset = NSSize(width: 6, height: 6)
+
+  override init(frame: NSRect, textContainer: NSTextContainer?) {
+    super.init(frame: frame, textContainer: textContainer)
+    configure()
+  }
+
+  override convenience init(frame: NSRect) {
+    // TextKit 1, so the height for a width can be measured directly.
+    let storage = NSTextStorage()
+    let manager = NSLayoutManager()
+    storage.addLayoutManager(manager)
+    let container = NSTextContainer(size: NSSize(width: frame.width, height: .greatestFiniteMagnitude))
+    container.widthTracksTextView = true
+    manager.addTextContainer(container)
+    self.init(frame: frame, textContainer: container)
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+  private func configure() {
+    isRichText = false
+    importsGraphics = false
+    allowsUndo = true
+    drawsBackground = false
+    font = .systemFont(ofSize: 12)
+    textColor = .textColor
+    textContainerInset = Self.inset
+    isVerticallyResizable = false
+    isHorizontallyResizable = false
+    // Comments hold code, so quotes and dashes stay as typed.
+    isAutomaticQuoteSubstitutionEnabled = false
+    isAutomaticDashSubstitutionEnabled = false
+    isAutomaticTextReplacementEnabled = false
+    isContinuousSpellCheckingEnabled = true
+    wantsLayer = true
+    layer?.cornerRadius = 4
+    layer?.borderWidth = 1
+    updateColors()
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    guard wantsFocusWhenShown, let window else { return }
+    wantsFocusWhenShown = false
+    // The hosting view finishes joining the window in this pass, so focus moves on the next turn.
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.window === window else { return }
+      window.makeFirstResponder(self)
+    }
+  }
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    updateColors()
+  }
+
+  /// The background is a layer colour, never drawn by the text view.
+  private func updateColors() {
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
+      layer?.borderColor = NSColor.separatorColor.cgColor
+    }
+  }
+
+  /// The height that shows every line at a width.
+  func height(forWidth width: CGFloat) -> CGFloat {
+    guard let container = textContainer, let manager = layoutManager else { return 24 }
+    let textWidth = max(10, width - Self.inset.width * 2)
+    if container.size.width != textWidth {
+      container.size = NSSize(width: textWidth, height: .greatestFiniteMagnitude)
+    }
+    manager.ensureLayout(for: container)
+    let used = manager.usedRect(for: container).height
+    let line = manager.defaultLineHeight(for: font ?? .systemFont(ofSize: 12))
+    return ceil(max(used, line) + Self.inset.height * 2)
+  }
+
+  override var intrinsicContentSize: NSSize {
+    NSSize(width: NSView.noIntrinsicMetric, height: height(forWidth: bounds.width))
+  }
+
+  override func keyDown(with event: NSEvent) {
+    let isReturn = event.keyCode == 36 || event.keyCode == 76
+    if isReturn, event.modifierFlags.contains(.command) {
+      onSubmit?()
+      return
+    }
+    super.keyDown(with: event)
+  }
+
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    // Command-Return saves this field, not whichever other one the window finds first.
+    let isReturn = event.keyCode == 36 || event.keyCode == 76
+    if isReturn, event.modifierFlags.contains(.command), window?.firstResponder === self {
+      onSubmit?()
+      return true
+    }
+    return super.performKeyEquivalent(with: event)
+  }
+
+  override func cancelOperation(_ sender: Any?) {
+    onCancel?()
+  }
+
+  override func draw(_ dirtyRect: NSRect) {
+    super.draw(dirtyRect)
+    guard string.isEmpty else { return }
+    let origin = NSPoint(x: textContainerInset.width + (textContainer?.lineFragmentPadding ?? 0), y: textContainerInset.height)
+    (prompt as NSString).draw(
+      at: origin, withAttributes: [.font: font ?? .systemFont(ofSize: 12), .foregroundColor: NSColor.placeholderTextColor])
+  }
+}
