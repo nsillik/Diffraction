@@ -37,6 +37,10 @@ public struct Repository: Hashable, Sendable {
   public var renameDetection: RenameDetection
   /// The user's `diff.algorithm` setting, which plumbing commands also ignore. Nil means git's default.
   public var diffAlgorithm: String?
+  /// The base a review pinned, for working-tree and staged comparisons: a commit, or the empty tree. They
+  /// then compare against it instead of HEAD, so an agent's commit changes nothing on screen (see
+  /// docs/agentic-features.md, "Review model"). Nil follows HEAD.
+  public var pinnedBase: ObjectID?
 
   public init(
     topLevel: String,
@@ -167,6 +171,8 @@ public enum GitError: Error, Equatable, Sendable, LocalizedError {
   case contentChanged(path: String)
   /// Rebuilding a new side from its base and patch did not give the blob id git printed.
   case rebuildMismatch(path: String)
+  /// A review's pinned base is no longer in the repository.
+  case pinnedBaseMissing(ObjectID)
 
   public var errorDescription: String? {
     switch self {
@@ -184,6 +190,8 @@ public enum GitError: Error, Equatable, Sendable, LocalizedError {
     case let .contentUnavailable(path): "The content of \(path) is not available locally."
     case let .contentChanged(path): "\(path) changed on disk. It updates on the next refresh."
     case let .rebuildMismatch(path): "Diffraction could not rebuild \(path) from git's patch."
+    case let .pinnedBaseMissing(id):
+      "This review's base commit \(id.short) is no longer in the repository, so its diff cannot be shown. Its comments are kept."
     }
   }
 }

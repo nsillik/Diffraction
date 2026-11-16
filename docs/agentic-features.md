@@ -118,11 +118,21 @@ Milestone 2 applies rules 1, 2, 3, and 6, in `Reanchoring` in `Sources/ReviewSto
 - Rule 3 needs one surviving line with at least 3 identifier characters that is unique in the stored version. The comment then spans every surviving line of its range.
 - Identifier characters are letters, digits, and underscores, as git blame counts them.
 - The window works anchors out off the main actor, whenever its threads or its document change, and caches each by stored version, range, and current blob. It reads each stored version from the review's object folder once.
+- Comments written against the same version of a file side share one line map, and the counts the rules need are built once per version.
+- A running pass is never cancelled. Changes that arrive meanwhile run one more pass when it finishes, so an agent that writes continuously cannot starve it. Until that pass applies, a thread can sit one refresh behind for a moment.
 - A line comment sits below the last line of its anchor. A thread whose anchor is not current shows Moved, Changed, or Outdated beside its status.
 - An outdated thread leaves the diff and stays in the inspector, where opening it shows the lines it was written on and the whole thread.
 - An open composer follows its lines the same way. If they go, it stays where they were, marked Outdated, with its text and focus.
 - A comment whose stored version cannot be read is outdated, because it cannot be placed surely.
 - Renames are not followed yet: a comment whose path leaves the diff is outdated.
+
+#### The pinned base, as milestone 2 builds it
+
+- A working-tree or staged window whose comparison has an open review compares against the review's base, not HEAD. Its subtitle says "against the review's base".
+- The window looks the base up when it loads, and pins it as soon as its first comment starts the review. It then replaces its refresher, so every later refresh uses the pin.
+- An agent's commit therefore changes nothing on screen, and its threads stay where they were.
+- The base is checked on every load. A base that is gone shows an error that says so, and the comments are kept.
+- Branch and pull request reviews, which compare commits, are not pinned yet.
 
 | Test | Correct | Wrong anchor | Wrongly outdated |
 |---|---|---|---|

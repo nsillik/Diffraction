@@ -31,6 +31,8 @@ final class WindowReviewModel {
   private(set) var problem: String?
 
   @ObservationIgnored private weak var diff: DiffViewModel?
+  /// Called when the review's pinned base is first known, or changes, so the window compares against it.
+  @ObservationIgnored var baseChanged: ((ObjectID?) -> Void)?
   @ObservationIgnored private var threadsByID: [CommentID: ThreadModel] = [:]
   /// Where each composer sits after refreshes, by composer.
   @ObservationIgnored private var composerAnchors: [UUID: LineAnchor] = [:]
@@ -38,9 +40,10 @@ final class WindowReviewModel {
   @ObservationIgnored private var storedVersions: [ObjectID: FileContent] = [:]
   /// Anchors already worked out, by what they depend on, so a refresh recomputes only what changed.
   @ObservationIgnored private var anchorCache: [AnchorKey: LineAnchor] = [:]
+  /// The re-anchoring pass running now, if any.
   @ObservationIgnored private var anchoring: Task<Void, Never>?
-  /// Increases with each re-anchoring pass, so an older pass that finishes late changes nothing.
-  @ObservationIgnored private var anchoringPass = 0
+  /// Something changed while a pass ran, so one more pass follows it.
+  @ObservationIgnored private var needsAnotherPass = false
   /// Composers whose comment is saved, waiting for its thread to arrive before they close.
   @ObservationIgnored private var savedComposers: [CommentID: UUID] = [:]
   /// The text each line comment's composer was opened on. The comment keeps that version, so its lines
@@ -81,7 +84,11 @@ final class WindowReviewModel {
   }
 
   func apply(_ snapshot: ReviewSnapshot) {
+    let previousBase = review?.base
     review = snapshot.review
+    if snapshot.review?.base != previousBase {
+      baseChanged?(snapshot.review.flatMap { ObjectID(validating: $0.base) })
+    }
     var models: [ThreadModel] = []
     var byID: [CommentID: ThreadModel] = [:]
     for thread in snapshot.threads {
@@ -138,6 +145,16 @@ final class WindowReviewModel {
     }
     updateAttachments()
     diff?.revealAttachment(Self.attachmentID(composer))
+  }
+
+  /// The base the comparison's open review pinned, if the store is open and has one. It does not wait for
+  /// the store to open; if it is still opening, the observation reports the base when it arrives.
+  func pinnedBase() async -> ObjectID? {
+    if let review { return ObjectID(validating: review.base) }
+    guard let store = await connection.openStore, let review = try? await store.draftReview(for: key) else {
+      return nil
+    }
+    return ObjectID(validating: review.base)
   }
 
   /// Shows a thread in the diff, expanded, as a click in the inspector does. An outdated thread has no place
@@ -225,65 +242,88 @@ final class WindowReviewModel {
   }
 
   /// Works out where every line comment and composer sits in the document on screen, off the main actor,
-  /// then moves their views. A newer pass replaces an older one.
+  /// then moves their views.
+  ///
+  /// A running pass is never cancelled, so an agent that writes continuously cannot starve it. Changes that
+  /// arrive meanwhile run one more pass when it finishes, as live refresh does.
   private func reanchor() {
-    anchoringPass += 1
-    let pass = anchoringPass
-    anchoring?.cancel()
+    guard anchoring == nil else {
+      needsAnotherPass = true
+      return
+    }
+    needsAnotherPass = false
     guard let diff else { return }
-    let lineThreads = threads.filter { $0.comment.scope == .line }
     let review = self.review
+    // Comments written against the same version of the same side share one line map.
+    var groups: [AnchorGroupKey: [(CommentID, ClosedRange<Int>)]] = [:]
+    for thread in threads where thread.comment.scope == .line {
+      let comment = thread.comment
+      guard let path = comment.path, let side = comment.side, let lines = comment.lines,
+        let version = comment.fileVersion.flatMap({ ObjectID(validating: $0) })
+      else { continue }
+      groups[AnchorGroupKey(version: version, path: path, side: side), default: []].append((comment.id, lines))
+    }
     let lineComposers = composers.compactMap { composer -> (UUID, String, CommentSide, ClosedRange<Int>)? in
       guard case let .lines(path, side, lines) = composer.target else { return nil }
       return (composer.id, path, side, lines)
     }
-    guard !lineThreads.isEmpty || !lineComposers.isEmpty else { return }
+    guard !groups.isEmpty || !lineComposers.isEmpty else { return }
     anchoring = Task {
       var anchors: [CommentID: LineAnchor] = [:]
       var cache: [AnchorKey: LineAnchor] = [:]
       var versions: [ObjectID: FileContent] = [:]
-      for thread in lineThreads {
-        let comment = thread.comment
-        guard let path = comment.path, let side = comment.side, let lines = comment.lines,
-          let version = comment.fileVersion.flatMap({ ObjectID(validating: $0) })
-        else { continue }
-        let current = await currentContent(path: path, side: side, in: diff)
-        let key = AnchorKey(version: version, lines: lines, current: current?.id)
-        if let known = anchorCache[key] ?? cache[key] {
-          anchors[comment.id] = known
-          cache[key] = known
-          if let kept = storedVersions[version] { versions[version] = kept }
-          continue
+      for (group, comments) in groups {
+        let current = await currentContent(path: group.path, side: group.side, in: diff)
+        var pending: [(CommentID, ClosedRange<Int>)] = []
+        for (id, lines) in comments {
+          let key = AnchorKey(version: group.version, lines: lines, current: current?.id)
+          if let known = anchorCache[key] ?? cache[key] {
+            anchors[id] = known
+            cache[key] = known
+          } else {
+            pending.append((id, lines))
+          }
         }
-        var stored = storedVersions[version] ?? versions[version]
-        if stored == nil, let review { stored = await Self.readVersion(version, of: review, connection: connection) }
-        guard !Task.isCancelled, pass == anchoringPass else { return }
+        if let kept = storedVersions[group.version] { versions[group.version] = kept }
+        guard !pending.isEmpty else { continue }
+        var stored = versions[group.version]
+        if stored == nil, let review { stored = await Self.readVersion(group.version, of: review, connection: connection) }
         guard let stored else {
-          // Without the version it was written against, the comment cannot be placed surely.
-          anchors[comment.id] = .outdated(after: 0)
+          // Without the version it was written against, a comment cannot be placed surely.
+          for (id, _) in pending { anchors[id] = .outdated(after: 0) }
           continue
         }
-        versions[version] = stored
-        let anchor = await Self.anchor(lines: lines, in: stored, to: current)
-        anchors[comment.id] = anchor
-        cache[key] = anchor
+        versions[group.version] = stored
+        let placed = await Self.anchor(pending, in: stored, to: current)
+        for (id, lines) in pending {
+          guard let anchor = placed[id] else { continue }
+          anchors[id] = anchor
+          cache[AnchorKey(version: group.version, lines: lines, current: current?.id)] = anchor
+        }
       }
       var composerResults: [UUID: LineAnchor] = [:]
       for (id, path, side, lines) in lineComposers {
         guard let original = await composerContents[id]?.value else { continue }
         let current = await currentContent(path: path, side: side, in: diff)
-        composerResults[id] = await Self.anchor(lines: lines, in: original, to: current)
+        composerResults[id] = await Self.anchor([(CommentID(0), lines)], in: original, to: current)[CommentID(0)]
       }
-      guard !Task.isCancelled, pass == anchoringPass else { return }
       storedVersions = versions
       anchorCache = cache
       for thread in threads where thread.comment.scope == .line {
-        thread.anchor = anchors[thread.id]
+        thread.anchor = anchors[thread.id] ?? thread.anchor
       }
       composerAnchors = composerResults
       for composer in composers { composer.anchorStatus = composerResults[composer.id]?.status }
       updateAttachments()
+      anchoring = nil
+      if needsAnotherPass { reanchor() }
     }
+  }
+
+  private struct AnchorGroupKey: Hashable {
+    var version: ObjectID
+    var path: String
+    var side: CommentSide
   }
 
   /// One side of a file in the document on screen, or nil if the file is not in it.
@@ -302,11 +342,15 @@ final class WindowReviewModel {
     return FileContent(id: version, decoding: bytes)
   }
 
+  /// Places comments written against one version with one line map.
   @concurrent
-  private static func anchor(lines: ClosedRange<Int>, in original: FileContent, to current: FileContent?) async
-    -> LineAnchor
-  {
-    Reanchoring.anchor(lines: lines, in: original, to: current)
+  private static func anchor(
+    _ comments: [(CommentID, ClosedRange<Int>)], in original: FileContent, to current: FileContent?
+  ) async -> [CommentID: LineAnchor] {
+    let context = Reanchoring.Context(original: original, current: current)
+    var anchors: [CommentID: LineAnchor] = [:]
+    for (id, lines) in comments { anchors[id] = context.anchor(lines: lines) }
+    return anchors
   }
 
   static func message(_ error: any Error) -> String {

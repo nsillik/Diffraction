@@ -49,71 +49,103 @@ public enum AnchorStatus: String, Hashable, Sendable, CaseIterable {
 /// in before rule 6.
 public enum Reanchoring {
   /// Where `lines` of `original` sit in `current`. A file that is gone, `current` nil, outdates the comment.
+  ///
+  /// To place several comments written against the same version, make one ``Context`` and ask it for each,
+  /// so the line map and line counts are built once.
   public static func anchor(lines: ClosedRange<Int>, in original: FileContent, to current: FileContent?) -> LineAnchor {
-    guard let current else { return .outdated(after: 0) }
-    guard lines.lowerBound >= 1, lines.upperBound <= original.lineCount else { return .outdated(after: 0) }
-    // Rule 0.
-    if original.id == current.id { return LineAnchor(status: .current, lines: lines) }
-
-    let map = LineMap(from: original, to: current)
-    let destinations = lines.map { map.destination(of: $0) }
-
-    // Rule 1. Lines that all survive but now lie apart were usually moved, and an exact copy of the block
-    // elsewhere says so more surely than repeated lines such as `}` aligned to their twins.
-    let survivors = destinations.compactMap(\.line)
-    if survivors.count == lines.count, let first = survivors.min(), let last = survivors.max() {
-      let span = first...last
-      if span.count == lines.count { return LineAnchor(status: .current, lines: span) }
-      if let moved = uniqueBlock(lines, of: original, in: current) { return LineAnchor(status: .moved, lines: moved) }
-      return LineAnchor(status: .changed, lines: span)
-    }
-
-    // Rule 2.
-    if let moved = uniqueBlock(lines, of: original, in: current) {
-      return LineAnchor(status: .moved, lines: moved)
-    }
-
-    // Rule 3. It needs one significant, unique survivor, then spans every surviving line.
-    let keeps = zip(lines, destinations).contains { line, destination in
-      destination.line != nil && isSignificant(line, in: original) && isUnique(line, in: original)
-    }
-    if keeps, let first = survivors.min(), let last = survivors.max() {
-      return LineAnchor(status: .changed, lines: first...last)
-    }
-
-    // Rule 6.
-    return .outdated(after: deletionSite(of: destinations))
+    Context(original: original, current: current).anchor(lines: lines)
   }
 
-  // MARK: Rules
+  /// One stored version against one current text. It builds the line map, and the line counts the rules
+  /// need, once, however many comments it places. It is not thread-safe; use it from one task.
+  public final class Context {
+    public let original: FileContent
+    public let current: FileContent?
+    private lazy var map: LineMap? = current.map { LineMap(from: original, to: $0) }
+    private lazy var originalCounts: [ArraySlice<UInt8>: Int] = Reanchoring.counts(of: original)
+    private lazy var originalStarts: [ArraySlice<UInt8>: [Int]] = Reanchoring.starts(of: original)
+    private lazy var currentStarts: [ArraySlice<UInt8>: [Int]] = current.map(Reanchoring.starts(of:)) ?? [:]
 
-  /// The block's place in `current`, if it is information-bearing, unique in `original`, and appears exactly
-  /// once in `current`.
-  static func uniqueBlock(_ lines: ClosedRange<Int>, of original: FileContent, in current: FileContent)
-    -> ClosedRange<Int>?
-  {
-    let block = lines.map { original.lineBytes($0, keepingCarriageReturn: false) }
-    guard identifierCharacters(block) >= 20, occurrences(of: block, in: original, limit: 2).count == 1 else {
-      return nil
+    public init(original: FileContent, current: FileContent?) {
+      self.original = original
+      self.current = current
     }
-    let found = occurrences(of: block, in: current, limit: 2)
-    guard found.count == 1, let start = found.first else { return nil }
-    return start...(start + lines.count - 1)
-  }
 
-  /// The first lines where `block` starts in `content`, up to `limit` of them.
-  static func occurrences(of block: [ArraySlice<UInt8>], in content: FileContent, limit: Int) -> [Int] {
-    guard let first = block.first, content.lineCount >= block.count else { return [] }
-    var starts: [Int] = []
-    for start in stride(from: 1, through: content.lineCount - block.count + 1, by: 1)
-    where content.lineBytes(start).elementsEqual(first) {
-      let matches = block.indices.allSatisfy { content.lineBytes(start + $0).elementsEqual(block[$0]) }
-      if matches {
-        starts.append(start)
-        if starts.count >= limit { break }
+    public func anchor(lines: ClosedRange<Int>) -> LineAnchor {
+      guard let current, let map else { return .outdated(after: 0) }
+      guard lines.lowerBound >= 1, lines.upperBound <= original.lineCount else { return .outdated(after: 0) }
+      // Rule 0.
+      if original.id == current.id { return LineAnchor(status: .current, lines: lines) }
+
+      let destinations = lines.map { map.destination(of: $0) }
+
+      // Rule 1. Lines that all survive but now lie apart were usually moved, and an exact copy of the block
+      // elsewhere says so more surely than repeated lines such as `}` aligned to their twins.
+      let survivors = destinations.compactMap(\.line)
+      if survivors.count == lines.count, let first = survivors.min(), let last = survivors.max() {
+        let span = first...last
+        if span.count == lines.count { return LineAnchor(status: .current, lines: span) }
+        if let moved = uniqueBlock(lines) { return LineAnchor(status: .moved, lines: moved) }
+        return LineAnchor(status: .changed, lines: span)
       }
+
+      // Rule 2.
+      if let moved = uniqueBlock(lines) {
+        return LineAnchor(status: .moved, lines: moved)
+      }
+
+      // Rule 3. It needs one significant, unique survivor, then spans every surviving line.
+      let keeps = zip(lines, destinations).contains { line, destination in
+        destination.line != nil && Reanchoring.isSignificant(line, in: original) && isUnique(line)
+      }
+      if keeps, let first = survivors.min(), let last = survivors.max() {
+        return LineAnchor(status: .changed, lines: first...last)
+      }
+
+      // Rule 6.
+      return .outdated(after: deletionSite(of: destinations))
     }
+
+    /// The block's place in `current`, if it is information-bearing, unique in `original`, and appears
+    /// exactly once in `current`.
+    func uniqueBlock(_ lines: ClosedRange<Int>) -> ClosedRange<Int>? {
+      guard let current else { return nil }
+      let block = lines.map { original.lineBytes($0) }
+      let inOriginal = (originalStarts[block[0]] ?? []).count { Reanchoring.blockMatches(block, at: $0, in: original) }
+      guard Reanchoring.identifierCharacters(block) >= 20, inOriginal == 1 else { return nil }
+      var found: [Int] = []
+      for start in currentStarts[block[0]] ?? [] where Reanchoring.blockMatches(block, at: start, in: current) {
+        found.append(start)
+        if found.count > 1 { return nil }
+      }
+      guard let start = found.first else { return nil }
+      return start...(start + lines.count - 1)
+    }
+
+    /// A line that repeats in the stored version can be "kept" by aligning it with its twin, so only unique
+    /// lines count toward partial survival.
+    func isUnique(_ line: Int) -> Bool {
+      originalCounts[original.lineBytes(line)] == 1
+    }
+  }
+
+  // MARK: Helpers
+
+  static func counts(of content: FileContent) -> [ArraySlice<UInt8>: Int] {
+    var counts: [ArraySlice<UInt8>: Int] = [:]
+    for line in stride(from: 1, through: content.lineCount, by: 1) { counts[content.lineBytes(line), default: 0] += 1 }
+    return counts
+  }
+
+  static func starts(of content: FileContent) -> [ArraySlice<UInt8>: [Int]] {
+    var starts: [ArraySlice<UInt8>: [Int]] = [:]
+    for line in stride(from: 1, through: content.lineCount, by: 1) { starts[content.lineBytes(line), default: []].append(line) }
     return starts
+  }
+
+  static func blockMatches(_ block: [ArraySlice<UInt8>], at start: Int, in content: FileContent) -> Bool {
+    guard start >= 1, start + block.count - 1 <= content.lineCount else { return false }
+    return block.indices.allSatisfy { content.lineBytes(start + $0).elementsEqual(block[$0]) }
   }
 
   /// A line counts toward partial survival only if it carries information: at least 3 identifier
@@ -122,16 +154,8 @@ public enum Reanchoring {
     identifierCharacters([content.lineBytes(line)]) >= 3
   }
 
-  /// A line that repeats in the stored version can be "kept" by aligning it with its twin, so only unique
-  /// lines count toward partial survival.
   static func isUnique(_ line: Int, in content: FileContent) -> Bool {
-    let bytes = content.lineBytes(line)
-    var count = 0
-    for other in stride(from: 1, through: content.lineCount, by: 1) where content.lineBytes(other).elementsEqual(bytes) {
-      count += 1
-      if count > 1 { return false }
-    }
-    return true
+    counts(of: content)[content.lineBytes(line)] == 1
   }
 
   /// Letters, digits, and underscores, as git blame counts them for moved code.

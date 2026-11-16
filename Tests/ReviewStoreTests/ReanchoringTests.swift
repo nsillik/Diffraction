@@ -113,6 +113,18 @@ import Testing
     #expect(anchor(10...12, to: Self.original.text) == LineAnchor(status: .current, lines: 10...12))
   }
 
+  /// One context places many comments with one line map, and agrees with placing each alone.
+  @Test func aSharedContextAgreesWithPlacingEachComment() {
+    let edited = content(
+      "// header\n" + Self.original.text.replacingOccurrences(of: "    subtotal() * rate\n", with: ""))
+    let context = Reanchoring.Context(original: Self.original, current: edited)
+    for start in 1...Self.original.lineCount {
+      for end in start...min(Self.original.lineCount, start + 2) {
+        #expect(context.anchor(lines: start...end) == Reanchoring.anchor(lines: start...end, in: Self.original, to: edited))
+      }
+    }
+  }
+
   @Test func guardsCountIdentifierCharactersAndUniqueness() {
     let text = content("}\n}\nlet value = 1\n")
     #expect(!Reanchoring.isSignificant(1, in: text))
