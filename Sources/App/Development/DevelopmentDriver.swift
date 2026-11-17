@@ -23,6 +23,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `scroll:dx,dy` | Scrolls by points, like a trackpad. |
 /// | `menu:Title` | Chooses the menu item with that title. |
 /// | `appearance:dark`, `appearance:light`, `appearance:dark-contrast`, `appearance:light-contrast` | Sets the app's appearance. |
+/// | `size:1500,800` | Resizes the window's content. |
 /// | `wait:0.5` | Waits that many seconds. |
 /// | `shot:/path.png` | Captures the window with `screencapture`. |
 /// | `snap:/path.png` | Renders the window's content in process, which works while the screen is locked. |
@@ -89,6 +90,9 @@ enum DevelopmentDriver {
       case "menu": chooseMenuItem(argument)
       case "appearance": setAppearance(argument)
       case "wait": try? await Task.sleep(for: .seconds(Double(argument) ?? 0.5))
+      case "size":
+        let size = numbers(argument)
+        window.setContentSize(NSSize(width: size[0], height: size[1]))
       case "shot": capture(window, to: argument)
       case "snap": snapshot(window, to: argument)
       case "snap-frame": snapshot(window, to: argument, wholeFrame: true)
@@ -160,7 +164,12 @@ enum DevelopmentDriver {
   /// Writes the footer's send line and the toolbar's session button, which `snap` cannot draw under glass.
   private static func writeSendState(of model: ComparisonWindowModel, to path: String) {
     guard let review = model.review else { return }
-    var lines = ["Session button: \(review.targetDescription)"]
+    let button = PrimaryReviewButton(review: review, canApprove: model.canApprove, action: {})
+    var lines = [
+      "Session button: \(review.targetDescription)",
+      "Prominent button: \(button.isApprove ? "Approve" : "Send to Agent"), \(button.isEnabled ? "enabled, prominent" : "disabled, plain bordered")",
+      "App active: \(NSApp.isActive), window key: \(NSApp.keyWindow != nil)",
+    ]
     switch review.lastSend {
     case let .pushed(round, session, approval)?:
       lines.append(

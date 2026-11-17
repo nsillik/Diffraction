@@ -84,6 +84,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       coordinator.openSampleWindow(path: sample.windowPath)
       return
     }
+    if let path = SampleLaunch.repositoryToOpen {
+      logger.info("Bare launch with -DiffractionOpen; opening \(path, privacy: .public)")
+      coordinator.openDevelopmentWindow(path: path)
+      return
+    }
     logger.info("Bare launch; offering to open a repository")
     coordinator.openRepositoryMenuItemSelected()
   }
@@ -259,13 +264,13 @@ struct DiffractionCommands: Commands {
       let approves = model?.review?.hasFeedback != true
       Button(approves ? "Approve" : "Send to Agent") { Task { await model?.primaryReviewActionTapped() } }
         .keyboardShortcut("s", modifiers: [.command, .option])
-        .disabled(approves ? model?.review?.canApprove != true : model?.review?.canSend != true)
+        .disabled(approves ? model?.canApprove != true : model?.review?.canSend != true)
       // A draft review comment can go with an approval as its note, though Send is the toolbar's action then.
-      if !approves, model?.review?.canApprove == true {
+      if !approves, model?.canApprove == true {
         Button("Approve With Note") { Task { await model?.approveTapped() } }
       }
       Button("Approve Without Notifying") { Task { await model?.approveTapped(notifies: false) } }
-        .disabled(model?.review?.canApprove != true)
+        .disabled(model?.canApprove != true)
       Button("Choose Agent Session…") { Task { await model?.review?.chooseSessionTapped() } }
         .disabled(model?.review?.review == nil)
     }

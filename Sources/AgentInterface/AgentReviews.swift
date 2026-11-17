@@ -46,11 +46,13 @@ public struct AgentReviews: Sendable {
       threads: threads.map { context.report($0) }, otherOpenReviews: others)
   }
 
-  /// One thread with its code, as in ``showReview(_:)``.
+  /// One thread with its code, as in ``showReview(_:)``. Reading it records that the agent picked up the
+  /// review's latest round, as reading the whole review does, since an approval's note points at one thread.
   public func showThread(_ id: CommentID) async throws(AgentError) -> ThreadReport {
     let store = try await openStore()
     let thread = try await call { try await store.thread(id, visibleTo: participant) }
     let review = try await call { try await store.review(thread.comment.reviewID) }
+    _ = try await call { try await store.markPickedUp(review.id, by: session) }
     let context = await CodeContext.load(for: review, threads: [thread], git: git, store: store)
     return context.report(thread)
   }

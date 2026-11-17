@@ -49,4 +49,19 @@ extension AgentReviewsTests {
     #expect(listed.first?.approved == true)
     #expect(Render.list(listed).contains("approved"))
   }
+
+  @Test func readingANoteThreadPicksTheApprovalUp() async throws {
+    let repository = try await git.locateRepository(at: repositoryPath)
+    let review = try await store.startReview(
+      for: ReviewKey(repository: repository, comparison: .workingTree), base: ObjectID(try #require(repository.head.commit)))
+    let note = try await store.addComment(.review, body: "Looks good, commit it.", to: review)
+    _ = try await store.approve(review.id, headCommit: nil)
+
+    let thread = try await reviews().showThread(note.id)
+
+    #expect(thread.status == "open")
+    let round = try #require(try await store.rounds(of: review.id).last)
+    #expect(round.approved)
+    #expect(round.pickedUpBy == "session-1")
+  }
 }

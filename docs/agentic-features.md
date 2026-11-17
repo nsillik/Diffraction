@@ -11,6 +11,7 @@ Claude Code is the first target, and the design must work for other agents.
 3. The agent reads the review, makes changes, replies per thread, and marks comments addressed.
 4. The diff refreshes. You see the replies and what changed since you sent the review.
 5. You resolve threads, reopen them with a follow-up, or send another round.
+6. When nothing is left to ask for, you approve the changes, which closes the round and tells the agent (see [Approving](#approving)).
 
 ## Review model
 
@@ -78,6 +79,7 @@ See [user experience](ux.md#adding-a-comment) for the ways to start one.
 - A thread shows its id, where it points, a Draft badge until it is sent, and its status as a word and a colour.
 - Resolve and Reopen are in the thread's header. A resolved thread collapses, and reopening expands it.
 - The user can reply to a thread once it is sent. Replies take effect at once.
+- The user's reply to an addressed or resolved thread reopens it, as on GitHub, so Send to Agent turns on and the next prompt counts it (issue #36).
 - The user can edit their own comment and delete a thread from the thread's menu. Deleting asks first, because it also deletes the replies.
 - A thread updates in place when an agent replies from another process. What the user is typing in it is kept.
 
@@ -169,12 +171,12 @@ GitHub's stricter rule, where any changed line outdates a comment, would have ou
 
 ### Schema
 
-The database has five tables. Milestone 2 created four, and milestone 3 added `agentSessions`.
+The database has five tables. Milestone 2 created four, and milestone 3 added `agentSessions`. Migration 6 marks approved rounds.
 
 | Table | Holds |
 |---|---|
 | `reviews` | The common directory, the worktree, the comparison's symbolic spec, the pinned base, the object format, and when the review was closed, if it was. |
-| `rounds` | Each send: its number, time, and HEAD, its snapshot tree, how it was delivered and to which session, which agent session picked it up and when, and the labels in [Consistency](#consistency). |
+| `rounds` | Each send: its number, time, and HEAD, its snapshot tree, how it was delivered and to which session, which agent session picked it up and when, the labels in [Consistency](#consistency), and whether it approved the changes. |
 | `comments` | A thread's first comment: scope, path, side, line range, quoted lines, file version, body, status, author, and the round it was sent in. |
 | `replies` | Later messages in a thread, by the user or an agent. |
 | `agentSessions` | Each Claude Code session Diffraction has heard from, with the socket and configuration folder it reported. |
@@ -189,6 +191,7 @@ The database has five tables. Milestone 2 created four, and milestone 3 added `a
 - Agents never see drafts. To an agent, a draft's id does not exist.
 - Replies and status changes take effect at once. They are not held for the next send.
 - A status is open, addressed, or resolved. An agent may only mark a thread addressed, and a resolved thread stays resolved when an agent replies to it.
+- The user's reply to a sent thread that is addressed or resolved reopens it in the same transaction, unless the reply sets a status itself.
 - A line comment's file content is written into the review's object folder before its row, so a row never names a missing object.
 - Deleting a review deletes its rows and its object folder. A closed review cannot be sent.
 
@@ -294,7 +297,9 @@ The MCP server and the CLI offer the same operations.
 These tools are a starting point, tested by a spike on 2026-11-15 (see `nsillik-tmp/spikes/mcp-library/FINDINGS.md`).
 
 - `show_review` with no id returns the newest review with open comments on the current worktree.
-- Reading a review marks it "picked up" and records the agent's session id.
+- Reading a review, or one of its threads, marks it "picked up" and records the agent's session id. An approval's note points the agent at one thread, so reading that thread counts.
+- Each thread says who wrote its latest message, as `latest_from`. When the user replied last, `show_review` and `show_thread` say so above the comment and label that reply "latest", so the agent answers it rather than the first comment.
+- An approved review says so, as `approved_round`, and tells the agent there is nothing to do when no comment is open.
 - One id names a comment and its thread.
 - Each thread carries its file, side, line range, the user's comment, the quoted lines, the surrounding diff, and whether that code has changed since.
 - `reply` and `mark_addressed` return the comments that are still open, which the agent uses to track progress.
@@ -373,12 +378,45 @@ The comment store and CLI are the same for all three targets.
 
 ### Copy as prompt, as milestone 2 builds it
 
-- **Send to Agent** is the toolbar's prominent button and the Review menu's item (⌥⌘S). It is enabled when the review has a draft or an open thread.
+- **Send to Agent** is the toolbar's prominent button and the Review menu's item (⌥⌘S). It is enabled when the review has a draft or an open thread. With neither, it becomes **Approve** (see [Approving](#approving)).
 - Sending closes a round in one transaction: it records the time and HEAD, and the draft comments join it. HEAD is read at send, since the agent may have committed since the window loaded. Milestone 3 adds the round's snapshot (see [Snapshots](#snapshots)).
 - While a send is in flight the button is disabled, so a double press cannot make an empty second round.
 - The prompt above is then copied, with the review's id and its number of open sent comments. `AgentPrompt` in the review store builds it.
 - The sidebar's footer says which round was sent and that the prompt is on the clipboard.
 - In a real run, Haiku given the copied prompt read the review over MCP, made the change, and replied, with no further prompting.
+
+### Approving
+
+The user decided on 2026-11-17 that Approve tells the agent by default, and that a user's reply reopens a thread (issues #36 and #37).
+
+- When the review has no draft and no open thread, the toolbar's Send to Agent becomes **Approve**, in the same place. ⌥⌘S does whichever the toolbar shows.
+- Approve closes a round that asks for nothing more. The round records its snapshot of the diff on screen, as a send does, so "changes since" starts from what was approved. Threads the agent addressed are resolved.
+- It tells the agent as Send does: it pushes to the review's session, or copies the message. **Review › Approve Without Notifying** only records the round.
+- A draft review comment goes with the approval as its note. The toolbar then shows Send to Agent, since the note is feedback too, and **Review › Approve With Note** approves instead. A draft on a line or file is feedback to send, so it rules Approve out, as an open thread does.
+- With no review yet, Approve starts one, pinning the base on screen, as a first comment does. It needs a diff with changes then. A started review can be approved with no changes left, such as after the agent reverts what was asked, since the user is the judge.
+- The round is marked approved in the store. An approval stands until the next round. `show_review`, `diffraction review show`, and `diffraction review list` say the review is approved.
+- The inspector's round history labels the round Approved, says "No changes requested" or "With a note", and says "Agent not told" when it was only recorded. The inspector's summary adds "approved in round N".
+
+The message Approve sends:
+
+```text
+This is the user's code review from Diffraction, their diff review app. It is not from another Claude session.
+
+The user reviewed your changes up to commit 809d37f4ad58 and the uncommitted changes in this worktree, and approved them in review r1, with no further changes requested. There is nothing to do for this review.
+```
+
+- For a branch or commit comparison it says "up to commit …" only.
+- With a note, the last sentence is replaced: "They left one note, c2. Read it with the diffraction MCP tool show_thread (comment_id "c2"), do what it says, then reply to it with addressed: true. If the tools are not available, use `diffraction thread show c2`."
+
+A real Claude Code 2.1.326 session on Haiku ran the whole loop on 2026-11-17, in a throwaway repository, with every push to its own socket.
+
+| Step | Result |
+|---|---|
+| Round 1: a comment on a changed line | Read with `show_review`, answered, and marked addressed |
+| The user replied in the addressed thread | The thread reopened, Send turned on, and round 2's prompt counted 1 open comment |
+| Round 2 | The agent answered the user's latest reply, reverted the line as asked, and marked it addressed again, 6 seconds after the push |
+| Approve, no note | The agent said the review was approved and did nothing, and called no tool |
+| Approve with a note asking for a comment line | The agent read the note with `show_thread`, added the line, and replied with addressed: true |
 
 ### Setting up Claude Code
 
@@ -499,5 +537,4 @@ A plugin monitor is a possible backup path if the inbox format changes, but it i
 - **Sandboxed CLI**: check whether a sandboxed shell command can post the cross-process change notification.
 - **Re-anchoring labels**: the real-history test set was labelled by model agents; tune further only against a fresh, human-checked set, and replay it against milestone 3's rules.
 - **Hidden anchors**: a comment anchored inside a collapsed region should force that context open; this is not built.
-- **Second round**: test the flow where the user answers a reply and the agent re-reads one thread.
 - **Large reviews**: `show_review` allows results up to 200,000 characters; a review larger still is saved to a file by Claude Code. Decide whether to split very large reviews.

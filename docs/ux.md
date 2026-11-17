@@ -161,6 +161,8 @@ The diff updates automatically when the code changes, with no refresh banner.
 | Trailing | Search, inspector toggle, the agent session, and "Send to agent". |
 
 - "Send to agent" is the single prominent, tinted action. It pushes the prompt to the review's Claude Code session, or copies it (see [agentic features](agentic-features.md#live-push)), and its shortcut is ⌥⌘S.
+- With no draft and no open thread, it becomes **Approve**, with a checkmark, in the same place (see [agentic features](agentic-features.md#approving)). **Review › Approve Without Notifying** only records the approval, and **Review › Approve With Note** approves with a draft review comment as its note.
+- A disabled Send or Approve, such as while a send is in flight, is drawn as a plain bordered button, because the toolbar does not dim a prominent button's tint (issue #35).
 - The agent session button names the session Send pushes to, "Any Session Here", or "Copy Prompt". It opens a sheet to change it, as does **Review › Choose Agent Session…**.
 - The centre group collapses into the system overflow menu when the window narrows.
 
@@ -186,12 +188,12 @@ The draft review's comment count shows in the toolbar or inspector. In milestone
 ## Inspector
 
 - The inspector lists the review's threads in sections by status: Open, Addressed, and Resolved, in the order they were written.
-- Its top says how many threads there are, how many are open, drafts, and outdated, and has a Comment on Review button.
+- Its top says how many threads there are, how many are open, drafts, and outdated, whether the latest round approved the changes, and has a Comment on Review button.
 - Each row shows the thread's id, where it points now, its Draft and anchor badges, the first line of its text, and its reply count.
 - Clicking a row scrolls the diff to the thread and expands it.
 - An outdated thread has no place in the diff, so clicking it opens it in the inspector instead, with the lines it was written on.
 - With no threads, the inspector says how to start a comment.
-- Below the threads, the inspector lists the review's rounds, newest first: when each was sent, its new comments, how it reached the agent, who picked it up, and what its snapshot could not keep.
+- Below the threads, the inspector lists the review's rounds, newest first: when each was sent, its new comments, how it reached the agent, who picked it up, and what its snapshot could not keep. An approval is labelled Approved.
 
 ## Keyboard
 

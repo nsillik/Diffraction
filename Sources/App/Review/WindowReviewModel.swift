@@ -280,11 +280,11 @@ final class WindowReviewModel {
   /// Whether Send to Agent can send now.
   var canSend: Bool { !isSending && hasFeedback }
 
-  /// Whether the user can approve now: the diff has changes, no sent thread is open, and no draft is on a
-  /// line or file. A draft review comment goes with the approval as its note. With no review yet, approving
-  /// starts one, as a first comment does.
+  /// Whether the review lets the user approve now: no sent thread is open, and no draft is on a line or file.
+  /// A draft review comment goes with the approval as its note. With no review yet, approving starts one, as
+  /// a first comment does. The window also needs a diff with changes (``ComparisonWindowModel/canApprove``).
   var canApprove: Bool {
-    guard !isSending, problem == nil, let diff, !diff.document.files.isEmpty else { return false }
+    guard !isSending, problem == nil else { return false }
     return !threads.contains { thread in
       thread.comment.isDraft ? thread.comment.scope != .review : thread.comment.status == .open
     }
@@ -303,7 +303,9 @@ final class WindowReviewModel {
     headCommit: @escaping @Sendable () async -> String?,
     unseenChanges: @escaping @Sendable () async -> UnseenChanges = { UnseenChanges() }
   ) async {
-    guard kind == .feedback ? canSend : canApprove else { return }
+    guard kind == .feedback ? canSend : canApprove && Self.hasSomethingToApprove(review: review, diff: diff) else {
+      return
+    }
     isSending = true
     defer { isSending = false }
     // Approving with no comments yet starts the review, pinning the base on screen, as a first comment does.
@@ -332,6 +334,12 @@ final class WindowReviewModel {
   private enum Target {
     case push(ClaudeSession, configDirectory: String?)
     case copy(CopyReason)
+  }
+
+  /// Whether an approval has something to close: a started review, or a diff with changes to start one on.
+  private static func hasSomethingToApprove(review: Review?, diff: DiffViewModel?) -> Bool {
+    guard let diff else { return false }
+    return review != nil || !diff.document.files.isEmpty
   }
 
   /// The review a round closes: the open one, or for an approval with none yet, a new one.

@@ -306,6 +306,15 @@ final class ComparisonWindowModel {
     await closeRound(.approval, notifies: notifies)
   }
 
+  /// Whether Approve can be chosen: the review allows it, and its diff has loaded. With no review yet, the diff
+  /// must have changes to approve. A started review can be approved with no changes left, such as after the
+  /// agent reverts what was asked, since the user is the judge. The diff is observed here, so the toolbar
+  /// follows it as it loads and refreshes.
+  var canApprove: Bool {
+    guard let review, review.canApprove, let diff else { return false }
+    return review.review != nil || !diff.document.files.isEmpty
+  }
+
   /// The toolbar's prominent action, and ⌥⌘S: Send to Agent when there is feedback, and Approve otherwise.
   func primaryReviewActionTapped() async {
     if review?.hasFeedback == true { await sendToAgentTapped() } else { await approveTapped() }

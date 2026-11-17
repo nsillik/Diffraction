@@ -131,7 +131,7 @@ struct ComparisonWindowView: View {
       // The single prominent, tinted action (see docs/ux.md, "Toolbar"): Send to Agent, or Approve when there
       // is nothing to send.
       ToolbarItem(placement: .primaryAction) {
-        PrimaryReviewButton(review: model.review) {
+        PrimaryReviewButton(review: model.review, canApprove: model.canApprove) {
           Task { await model.primaryReviewActionTapped() }
         }
       }
@@ -778,10 +778,11 @@ struct FindBar: View {
 /// a send is in flight, is drawn plain bordered and never looks ready to press.
 struct PrimaryReviewButton: View {
   let review: WindowReviewModel?
+  let canApprove: Bool
   let action: () -> Void
 
-  private var isApprove: Bool { review?.hasFeedback != true }
-  private var isEnabled: Bool { isApprove ? review?.canApprove == true : review?.canSend == true }
+  var isApprove: Bool { review?.hasFeedback != true }
+  var isEnabled: Bool { isApprove ? canApprove : review?.canSend == true }
 
   var body: some View {
     let button = Button(action: action) {
