@@ -45,12 +45,23 @@ The viewer is deliberately incomplete until milestone 4.
 | 1 | Done on 2026-11-15. |
 | 2 | Done on 2026-11-15. |
 | 3 | Done on 2026-11-16. |
-| 4 to 6 | Not started. |
+| 4 | Done on 2026-11-17. |
+| 5 and 6 | Not started. |
 
 Milestone 1 also delivered two things planned for later milestones.
 
 - The staged comparison works, from the URL scheme and from `diffraction --staged`.
 - The CLI opens a commit or range, as `diffraction [path] [revision]`.
+
+Milestone 4 left these gaps open.
+
+- The screen was locked throughout, so no control was clicked or typed into by hand. That covers the layout and whitespace toggles, the search field, ⌘F, Escape, the find bar's buttons, the type filter menu, viewed checkboxes, commit rows, ⌃⌘], ⌃⌘[, and ⌃⌘0, and Show Diff. The development driver called the same code, and in-process renders were checked in light and dark.
+- VoiceOver was not run. That covers the search announcements, the collapsed row's announcement, the Show Diff action, and the commit list.
+- A too-large file's viewed mark is keyed to its byte count, so an edit that keeps the size keeps the mark.
+- A range of more than 500 commits lists the newest 500. With git older than 2.40, a range's generated files are decided by the working tree's `.gitattributes`.
+- Re-searching after a refresh was measured on `edits:100000` (about 20 ms against 240 ms for the whole diff), but not on the 387 MB random-text case. There a search peaks at 546 MB of footprint in Debug.
+
+Milestone 4 closed milestone 3's gap on issue #24: an untracked folder that replaces a deleted tracked file is listed, and is in the round's snapshot.
 
 Milestone 3 left these gaps open.
 
@@ -58,7 +69,6 @@ Milestone 3 left these gaps open.
 - Live push ran against real Claude Code 2.1.326 sessions in normal and manual permission modes. Sessions in bypass-permissions mode, sessions with their own `CLAUDE_CONFIG_DIR`, an untested Claude Code version, and a missing `claude` were covered only by unit tests.
 - "Files changed after you last looked" was not seen end to end in the app, because a refresh lands within about 100 ms of an edit. The refresher's tracking is unit-tested.
 - Rounds of hundreds of changed files, and a long agent run with "changes since" open, were not measured. The largest round measured had 23 files, at 18 ms.
-- An untracked folder that replaces a deleted tracked file is not listed, so it is in neither the diff nor the round's snapshot (issue #24).
 - The real-history re-anchoring set was not replayed against rules 4 and 5. The synthetic sets were, with 0 wrong anchors.
 - VoiceOver and light mode were not checked in the session sheet, the round history, or the changes-since banner.
 

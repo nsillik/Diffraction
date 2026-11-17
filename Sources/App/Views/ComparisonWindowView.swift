@@ -18,7 +18,6 @@ struct ComparisonWindowView: View {
         retryLiveUpdates: { Task { await model.liveUpdatesRetryTapped() } },
         toggleViewed: { model.viewedToggled($0) },
         matchCounts: model.searchMatchCounts,
-        searchSummary: model.searchSummary,
         commits: model.commits,
         selectedCommit: model.commitDiff?.commit.id,
         selectCommit: { model.commitSelected($0) },
@@ -176,9 +175,7 @@ struct SidebarView: View {
   let retryLiveUpdates: () -> Void
   var toggleViewed: (String) -> Void = { _ in }
   /// Each file's search matches, by path, while a search is on.
-  var matchCounts: [String: Int] = [:]
-  /// The search's place in its matches, while a search is on.
-  var searchSummary: String?
+  var matchCounts: [String: FileMatchCount] = [:]
   /// A range's commits, oldest first, listed above the files for stepping through.
   var commits: [CommitSummary] = []
   var selectedCommit: ObjectID?
@@ -292,9 +289,6 @@ struct SidebarView: View {
                 Button("Clear Filter") { model.clearFilter() }
                   .buttonStyle(.link)
               }
-            }
-            if let searchSummary {
-              Label(searchSummary, systemImage: "magnifyingglass")
             }
             if model.showsViewedMarks, model.viewedCount > 0 {
               Text("\(model.viewedCount) of \(model.files.count) viewed")
@@ -423,7 +417,7 @@ struct FileRow: View {
   /// Whether the file changed in the last few seconds, which shows as a dot.
   var isUpdated = false
   /// How many search matches the file has, while a search is on.
-  var matchCount: Int?
+  var matchCount: FileMatchCount?
   var showsViewed = false
   var isViewed = false
   var toggleViewed: () -> Void = {}
@@ -449,13 +443,17 @@ struct FileRow: View {
       }
       Spacer(minLength: 0)
       if let matchCount {
-        Text(matchCount.formatted())
+        // Matches on screen fill the badge. A file whose matches are all in collapsed lines gets an outline.
+        let hiddenOnly = matchCount.shown == 0
+        Text((hiddenOnly ? matchCount.hidden : matchCount.shown).formatted())
           .font(.caption2.monospacedDigit())
           .padding(.horizontal, 5)
           .padding(.vertical, 1)
-          .background(.quaternary, in: Capsule())
-          .accessibilityLabel(matchCount == 1 ? "1 match" : "\(matchCount) matches")
-          .help(matchCount == 1 ? "1 match" : "\(matchCount) matches")
+          .background(hiddenOnly ? AnyShapeStyle(.clear) : AnyShapeStyle(.quaternary), in: Capsule())
+          .overlay { if hiddenOnly { Capsule().strokeBorder(.tertiary, lineWidth: 1) } }
+          .foregroundStyle(hiddenOnly ? .secondary : .primary)
+          .accessibilityLabel(matchCount.description)
+          .help(matchCount.description)
       }
       // Monochrome, as chrome is: the signs carry the meaning.
       // Zero counts are left out, as the file headers leave them out.
@@ -526,11 +524,35 @@ extension ChangedFile.Status {
   }
 }
 
-/// The diff, or what stands in for it while loading or after a failure.
+extension FileMatchCount: CustomStringConvertible {
+  /// "6 matches", "6 matches, 2 hidden", or "2 matches in collapsed lines".
+  var description: String {
+    func matches(_ count: Int) -> String { count == 1 ? "1 match" : "\(count.formatted()) matches" }
+    if shown == 0 { return matches(hidden) + " in collapsed lines" }
+    return hidden == 0 ? matches(shown) : "\(matches(shown)), \(hidden.formatted()) hidden"
+  }
+}
+
+/// The diff, or what stands in for it while loading or after a failure, under the find bar while a search
+/// is on.
 struct DiffDetailView: View {
   let model: ComparisonWindowModel
 
   var body: some View {
+    VStack(spacing: 0) {
+      if let summary = model.searchSummary {
+        FindBar(
+          status: summary, canStep: model.activeDiff?.canStepThroughMatches == true,
+          previous: { model.activeDiff?.previousMatch() }, next: { model.activeDiff?.nextMatch() },
+          done: { model.searchDone() })
+        Divider()
+      }
+      content
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+  }
+
+  @ViewBuilder private var content: some View {
     if let commit = model.commitDiff {
       CommitView(model: commit, showAllChanges: { model.commitSelected(nil) })
     } else if let since = model.changesSince {
@@ -700,5 +722,45 @@ struct ChangesSinceView: View {
       ProgressView("Comparing…")
         .controlSize(.small)
     }
+  }
+}
+
+/// A slim bar under the toolbar while a search is on: where the search is, previous and next, and Done
+/// (see docs/ux.md, "Search").
+struct FindBar: View {
+  let status: String
+  let canStep: Bool
+  let previous: () -> Void
+  let next: () -> Void
+  let done: () -> Void
+
+  var body: some View {
+    HStack(spacing: 8) {
+      Image(systemName: "magnifyingglass")
+        .foregroundStyle(.secondary)
+        .accessibilityHidden(true)
+      Text(status)
+        .font(.callout.monospacedDigit())
+        .lineLimit(1)
+        .truncationMode(.middle)
+      Spacer(minLength: 8)
+      ControlGroup {
+        Button("Previous Match", systemImage: "chevron.up", action: previous)
+          .help("Previous match (\u{21E7}\u{2318}G)")
+        Button("Next Match", systemImage: "chevron.down", action: next)
+          .help("Next match (\u{2318}G)")
+      }
+      .labelStyle(.iconOnly)
+      .fixedSize()
+      .disabled(!canStep)
+      Button("Done", action: done)
+        .help("End the search")
+    }
+    .controlSize(.small)
+    .padding(.horizontal, 12)
+    .padding(.vertical, 5)
+    .background(.bar)
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("Search")
   }
 }

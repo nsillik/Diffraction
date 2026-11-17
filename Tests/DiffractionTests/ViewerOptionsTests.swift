@@ -217,9 +217,11 @@ extension LiveRefreshTests {
       await clock.advance(by: DiffViewModel.searchDelay)
       await eventually("the search finishes") { !diff.isSearching }
       #expect(diff.searchMatches.count > 1)
-      #expect(model.searchMatchCounts.values.reduce(0, +) == diff.searchMatches.count)
+      await eventually("hidden lines are counted") { !diff.isCountingHidden }
+      #expect(model.searchMatchCounts.values.reduce(0) { $0 + $1.shown } == diff.searchMatches.count)
+      #expect(model.searchMatchCounts.values.reduce(0) { $0 + $1.hidden } == diff.hiddenMatches.values.reduce(0, +))
       let files = diff.matchCountsByFile.count
-      #expect(model.searchSummary == "\(diff.searchStatus) in \(files == 1 ? "1 file" : "\(files) files")")
+      #expect(model.searchSummary?.contains(" in \(files == 1 ? "1 file" : "\(files) files")") == true)
 
       model.findRequested()
       #expect(model.isSearchFieldFocused)
@@ -228,7 +230,11 @@ extension LiveRefreshTests {
       #expect(!model.isSearchFieldFocused)
       #expect(diff.currentMatch != current)
 
-      model.searchText = ""
+      // Done in the find bar ends the search.
+      model.findRequested()
+      model.searchDone()
+      #expect(model.searchText == "" && diff.searchQuery == "")
+      #expect(!model.isSearchFieldFocused)
       #expect(model.searchSummary == nil)
       #expect(model.searchMatchCounts.isEmpty)
     }
@@ -308,5 +314,11 @@ extension LiveRefreshTests {
     }
     #expect(documents.value == [[], ["package-lock.json"], ["package-lock.json"]])
     #expect(refreshers.value == [[], ["package-lock.json"]])
+  }
+
+  @Test func aFileMatchCountSaysWhatIsHidden() {
+    #expect(FileMatchCount(shown: 1).description == "1 match")
+    #expect(FileMatchCount(shown: 6, hidden: 2).description == "6 matches, 2 hidden")
+    #expect(FileMatchCount(hidden: 3).description == "3 matches in collapsed lines")
   }
 }
