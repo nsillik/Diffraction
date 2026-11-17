@@ -31,7 +31,7 @@ The plan reaches a usable review loop on a lean viewer, then widens.
 | 1 | Read a diff | Working tree (with untracked files), commit, and range comparisons. Side-by-side view, syntax highlighting, sidebar with directory grouping, keyboard cursor and navigation, live refresh. | Read agent changes as they happen. |
 | 2 | Review by hand | Comments at line, file, and review level. Inline threads and the inspector. Review store, MCP server, CLI, setup command, copy-as-prompt. | Review, then paste a prompt to the agent. |
 | 3 | Agent loop | Live push to the session that launched the review, rounds, snapshots, "changes since my review", re-anchoring. | Run the full loop with one click. |
-| 4 | Complete the viewer | Unified layout, word-level highlights, whitespace toggle, expandable context, viewed marks, all search, per-commit stepping, staged comparison, full-depth tree preference. | Use every text-diff must-have. |
+| 4 | Complete the viewer | Unified layout, word-level highlights, whitespace toggle, expandable context (#21), viewed marks, one changeset-wide search, per-commit stepping, staged comparison, full-depth tree preference, collapsed generated files. File filter by name and type (#16), diffstat (#19), sidebar current file (#20), untracked folder over a deleted file (#24). | Use every text-diff must-have. |
 | 5 | Entry points | PR opening, the full URL scheme, `git difftool`, multiple windows. | Open anything from anywhere. |
 | 6 | Image diff | All four image comparison modes. | Review snapshot images. |
 

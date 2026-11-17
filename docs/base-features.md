@@ -45,8 +45,8 @@ Image diff matters mainly for snapshot-test images.
 - All files in one continuous scroll with sticky file headers.
 - Keyboard navigation between changes and between files, with standard and vim-style keys.
 - Filter the file list by path.
-- Find within the current file's diff.
-- Search across the whole changeset.
+- One search across the whole changeset (decided in milestone 4): ⌘F and `/` search the whole diff, matches highlight in the scroll, `n`/`N` and ⌘G step through them, and the sidebar shows match counts per file. If this does not hold up in use, a find limited to one file can be added.
+- Generated files and lockfiles, such as `package-lock.json`, `Package.resolved`, and files marked `linguist-generated` in `.gitattributes`, are collapsed to one row with their counts and a "Show diff" button. They stay in the sidebar and count as changed.
 
 ### Entry points
 
@@ -74,7 +74,6 @@ The layout and interaction design is in [user experience](ux.md).
 ## Open questions
 
 - **`git difftool` and comments**: difftool hands over file pairs without repo context, so decide whether comments work there.
-- **Large diffs**: decide the behaviour for generated files and very large changesets.
+- **Very large changesets**: decide the behaviour beyond generated files.
 - **PR contents**: `gh pr diff` returns a patch without full files, so highlighting and expanded context need the PR's commits locally; decide how they are fetched.
 - **PRs without a local clone**: decide whether a PR can be opened for a repo that is not cloned locally.
-- **Find scope**: "the current file" is ambiguous in one continuous scroll, and the system find bar searches the whole document; decide whether find within a file stays separate from changeset search.
