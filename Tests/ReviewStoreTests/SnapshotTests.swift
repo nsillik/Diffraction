@@ -234,9 +234,14 @@ import Testing
     try remove("Brand/New/Deep/file.txt")
     try write("later.txt", "new\n")
     let before = try repositoryObjects()
-    let since = try await ChangesSince.load(
+    let reviewObjects = try reviewFolderObjects()
+    var since = try await ChangesSince.load(
       ChangesSinceRequest(round: round, current: try await request()), git: git, cache: ContentCache())
     #expect(try repositoryObjects() == before)
+    // The snapshot of the code now goes in a scratch folder, so comparing again never grows the review's.
+    #expect(try reviewFolderObjects() == reviewObjects)
+    let scratch = try #require(since.scratch?.directory)
+    #expect(FileManager.default.fileExists(atPath: scratch.path))
 
     let files = Dictionary(uniqueKeysWithValues: since.document.files.map { ($0.path, $0.status) })
     #expect(files == [
@@ -256,6 +261,29 @@ import Testing
     #expect(new.text == "print(2)\nprint(3)\nprint(4)\n")
     #expect(main.hunks.count == 1)
     #expect(try repositoryObjects() == before)
+    #expect(try reviewFolderObjects() == reviewObjects)
+
+    // Releasing the comparison deletes its scratch folder.
+    since.scratch = nil
+    #expect(!FileManager.default.fileExists(atPath: scratch.deletingLastPathComponent().path))
+  }
+
+  /// A collapsed untracked folder is in neither snapshot, so it is listed as not compared, not diffed.
+  @Test func aCollapsedFolderIsListedAsNotCompared() async throws {
+    try await editedRepository()
+    let sent = try await RoundSnapshot.capture(try await request(), git: git)
+    let round = Round(
+      id: RoundID(1), reviewID: ReviewID(1), number: 1, sentAt: Date(), snapshotTree: sent.tree.rawValue,
+      contentNotKept: ["build/"])
+    let since = try await ChangesSince.load(
+      ChangesSinceRequest(round: round, current: try await request()), git: git, cache: ContentCache())
+    #expect(since.notCompared == ["build/"])
+    #expect(since.document.files.isEmpty)
+  }
+
+  /// Every file in the review's object folder.
+  func reviewFolderObjects() throws -> Set<String> {
+    Set(FileManager.default.enumerator(atPath: objects.path)?.allObjects as? [String] ?? [])
   }
 
   /// A binary the round could not keep is listed, not compared, so git never reads the missing object.

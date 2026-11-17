@@ -701,7 +701,8 @@ final class WindowReviewModel {
       guard let path = comment.path, let side = comment.side, let lines = comment.lines else { return nil }
       if let anchor = thread.anchor {
         guard let current = anchor.lines else { return nil }
-        return .line(path: path, side: side.diffSide, line: current.upperBound)
+        // Rule 5 can move a comment to another file.
+        return .line(path: anchor.path ?? path, side: side.diffSide, line: current.upperBound)
       }
       return .line(path: path, side: side.diffSide, line: lines.upperBound)
     }
@@ -715,7 +716,7 @@ final class WindowReviewModel {
     case let .lines(path, side, lines):
       let anchor = composerAnchors[composer.id]
       let line = anchor?.lines?.upperBound ?? anchor?.deletionSite.map { max(1, $0) } ?? lines.upperBound
-      return .line(path: path, side: side.diffSide, line: line)
+      return .line(path: anchor?.path ?? path, side: side.diffSide, line: line)
     }
   }
 
@@ -762,6 +763,7 @@ final class WindowReviewModel {
     guard !groups.isEmpty || !lineComposers.isEmpty else { return }
     anchoring = Task {
       var anchors: [CommentID: LineAnchor] = [:]
+      var elsewhereCandidates: [(CommentID, ClosedRange<Int>, FileContent, String)] = []
       var cache: [AnchorKey: LineAnchor] = [:]
       var versions: [ObjectID: FileContent] = [:]
       for (group, comments) in groups {
@@ -787,17 +789,33 @@ final class WindowReviewModel {
         }
         versions[group.version] = stored
         let placed = await Self.anchor(pending, in: stored, to: current)
+        let renamed = renamedPath(of: group.path, side: group.side, in: diff)
         for (id, lines) in pending {
-          guard let anchor = placed[id] else { continue }
-          anchors[id] = anchor
-          cache[AnchorKey(version: group.version, lines: lines, current: current?.id)] = anchor
+          guard var result = placed[id] else { continue }
+          if let renamed, result.anchor.status != .outdated { result.anchor.path = renamed }
+          anchors[id] = result.anchor
+          if result.mightHaveMoved, group.side == .new {
+            // Rule 5 depends on the other files too, so the outcome is worked out on every pass, not cached.
+            elsewhereCandidates.append((id, lines, stored, group.path))
+          } else {
+            cache[AnchorKey(version: group.version, lines: lines, current: current?.id)] = result.anchor
+          }
+        }
+      }
+      // Rule 5: outdated new-side comments whose block may have moved to another changed file.
+      if !elsewhereCandidates.isEmpty {
+        let files = await changedNewSides(in: diff)
+        for (id, lines, stored, path) in elsewhereCandidates {
+          if let moved = await Self.movedElsewhere(lines, in: stored, files: files, path: path) { anchors[id] = moved }
         }
       }
       var composerResults: [UUID: LineAnchor] = [:]
       for (id, path, side, lines) in lineComposers {
         guard let original = await composerContents[id]?.value else { continue }
         let current = await currentContent(path: path, side: side, in: diff)
-        composerResults[id] = await Self.anchor([(CommentID(0), lines)], in: original, to: current)[CommentID(0)]
+        var result = await Self.anchor([(CommentID(0), lines)], in: original, to: current)[CommentID(0)]?.anchor
+        if let renamed = renamedPath(of: path, side: side, in: diff), result?.lines != nil { result?.path = renamed }
+        composerResults[id] = result
       }
       storedVersions = versions
       anchorCache = cache
@@ -818,10 +836,17 @@ final class WindowReviewModel {
     var side: CommentSide
   }
 
-  /// One side of a file in the document on screen, or nil if the file is not in it.
+  /// One side of a file in the document on screen, following a rename, or nil if the file is not in it.
   private func currentContent(path: String, side: CommentSide, in diff: DiffViewModel) async -> FileContent? {
-    guard let file = diff.document.files.firstIndex(where: { $0.path == path }) else { return nil }
+    guard let file = diff.document.fileIndex(following: path, side: side.diffSide) else { return nil }
     return await diff.content(file: file, side: side.diffSide)
+  }
+
+  /// The path a comment's file has now, if a rename moved it.
+  private func renamedPath(of path: String, side: CommentSide, in diff: DiffViewModel) -> String? {
+    guard let file = diff.document.fileIndex(following: path, side: side.diffSide) else { return nil }
+    let now = diff.document.files[file].path
+    return now == path ? nil : now
   }
 
   @concurrent
@@ -834,15 +859,42 @@ final class WindowReviewModel {
     return FileContent(id: version, decoding: bytes)
   }
 
-  /// Places comments written against one version with one line map.
+  /// Places comments written against one version with one line map, within their own file. An outdated one
+  /// whose block carries enough to be followed elsewhere says so, for rule 5.
   @concurrent
   private static func anchor(
     _ comments: [(CommentID, ClosedRange<Int>)], in original: FileContent, to current: FileContent?
-  ) async -> [CommentID: LineAnchor] {
+  ) async -> [CommentID: (anchor: LineAnchor, mightHaveMoved: Bool)] {
     let context = Reanchoring.Context(original: original, current: current)
-    var anchors: [CommentID: LineAnchor] = [:]
-    for (id, lines) in comments { anchors[id] = context.anchor(lines: lines) }
+    var anchors: [CommentID: (LineAnchor, Bool)] = [:]
+    for (id, lines) in comments {
+      let anchor = context.anchor(lines: lines)
+      anchors[id] = (anchor, anchor.status == .outdated && context.mightHaveMovedElsewhere(lines: lines))
+    }
     return anchors
+  }
+
+  /// Rule 5 for one comment: its block in another changed file.
+  @concurrent
+  private static func movedElsewhere(
+    _ lines: ClosedRange<Int>, in original: FileContent, files: [Reanchoring.OtherFile], path: String
+  ) async -> LineAnchor? {
+    let anchor = Reanchoring.Context(original: original, current: nil).anchor(lines: lines, elsewhere: files, path: path)
+    return anchor.status == .moved ? anchor : nil
+  }
+
+  /// The new side of every changed text file in the diff, with its base, for rule 5. Loaded only when an
+  /// outdated comment might have moved, and mostly cached by then.
+  private func changedNewSides(in diff: DiffViewModel) async -> [Reanchoring.OtherFile] {
+    var files: [Reanchoring.OtherFile] = []
+    let document = diff.document
+    for (index, file) in document.files.enumerated() {
+      guard case .text = file.content, let new = file.new, new.blob != nil, new.blob != file.old?.blob else { continue }
+      guard let current = await diff.content(file: index, side: .new) else { continue }
+      let base = file.old == nil ? nil : await diff.content(file: index, side: .old)
+      files.append(Reanchoring.OtherFile(path: new.path, current: current, base: base))
+    }
+    return files
   }
 
   nonisolated static func message(_ error: any Error) -> String {

@@ -123,6 +123,9 @@ enum DevelopmentDriver {
       lines.append("Round \(round.number): \(round.delivery); \(round.pickedUp ?? "not picked up"); \(round.commentCount) comments")
       lines += round.notes.map { "  \($0)" }
     }
+    for thread in review.threads {
+      lines.append("Thread \(thread.id): \(thread.anchorDescription), \(thread.anchor?.status.rawValue ?? "not placed")")
+    }
     if let since = model.changesSince {
       lines.append("Changes since round \(since.round.number): \(since.problem ?? (since.isLoading ? "loading" : "loaded"))")
       for file in since.diff?.document.files ?? [] { lines.append("  \(file.status.code) \(file.path)") }

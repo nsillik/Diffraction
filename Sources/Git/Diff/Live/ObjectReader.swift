@@ -2,22 +2,22 @@ import Foundation
 
 /// Reads git objects through one long-lived `git cat-file`, which writes nothing.
 ///
-/// With `objectDirectory`, git reads that folder first and the repository's own objects after it, as
-/// alternates. That is how a review's snapshots are read: their new objects live in the review's folder,
-/// and the objects they share with the base stay in the repository (see docs/agentic-features.md,
+/// With `objectDirectories`, git reads those folders first, in order, and the repository's own objects after
+/// them, as alternates. That is how a review's snapshots are read: their new objects live in the review's
+/// folder, and the objects they share with the base stay in the repository (see docs/agentic-features.md,
 /// "Snapshots"). Close it when done. It also closes when released.
 public final class ObjectReader: Sendable {
   private let catFile: CatFile
 
-  public init(git: Git, repository: Repository, objectDirectory: URL? = nil) throws(GitError) {
-    var git = git
-    if let objectDirectory {
-      let repositoryObjects = (repository.commonDirectory as NSString).appendingPathComponent("objects")
-      git.additionalEnvironment["GIT_OBJECT_DIRECTORY"] = objectDirectory.path
-      git.additionalEnvironment["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = repositoryObjects
-    }
+  public init(git: Git, repository: Repository, objectDirectories: [URL] = []) throws(GitError) {
     catFile = try CatFile(
-      git: git, directory: repository.topLevel, disablesFSMonitor: true)
+      git: git.reading(repository, from: objectDirectories.map(\.path)), directory: repository.topLevel,
+      disablesFSMonitor: true)
+  }
+
+  /// Reads one folder before the repository's objects.
+  public convenience init(git: Git, repository: Repository, objectDirectory: URL?) throws(GitError) {
+    try self.init(git: git, repository: repository, objectDirectories: objectDirectory.map { [$0] } ?? [])
   }
 
   /// Each object's content, or nil when it is missing.

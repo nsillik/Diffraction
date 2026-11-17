@@ -59,6 +59,8 @@ final class WindowReviewModelTests {
   let snapshotRequests = LockIsolated<[SnapshotRequest]>([])
   /// Set to make the next snapshots fail.
   let snapshotFailure = LockIsolated<(any Error)?>(nil)
+  /// More texts the fake diff client serves, by blob id.
+  let extraTexts = LockIsolated<[ObjectID: FileContent]>([:])
   /// Changes-since requests, answered with ``changesSinceDocument`` or ``changesSinceFailure``.
   let changesSinceRequests = LockIsolated<[ChangesSinceRequest]>([])
   let changesSinceFailure = LockIsolated<(any Error)?>(nil)
@@ -87,8 +89,10 @@ final class WindowReviewModelTests {
       $0.date.now = Date(timeIntervalSince1970: seconds)
       $0.diff = DiffClient(
         document: { _, _, _ in document },
-        content: { _, request in
-          guard let blob = request.file.side(request.side)?.blob, let text = texts[blob] else { throw CancellationError() }
+        content: { [extraTexts] _, request in
+          guard let blob = request.file.side(request.side)?.blob, let text = texts[blob] ?? extraTexts.value[blob] else {
+            throw CancellationError()
+          }
           return text
         })
       $0.highlighter = .preview
@@ -97,7 +101,7 @@ final class WindowReviewModelTests {
         changesSinceRequests.withValue { $0.append(request) }
         if let failure = changesSinceFailure.value { throw failure }
         var repository = request.current.repository
-        repository.objectDirectory = request.current.objectDirectory.path
+        repository.objectDirectories = [request.current.objectDirectory.path]
         return ChangesSince(
           document: request.current.document, repository: repository, notCompared: changesSinceNotCompared.value,
           currentTree: Self.snapshotTree)
@@ -254,6 +258,51 @@ final class WindowReviewModelTests {
     #expect(thread.anchor?.status == .current)
     #expect(thread.anchorDescription == "a.swift, line 4, new")
     #expect(diff.attachments.map(\.placement) == [.line(path: "a.swift", side: .new, line: 4)])
+  }
+
+  /// A document of added files, following the one on screen.
+  func document(adding files: [(String, FileContent)], after diff: DiffViewModel) -> DiffDocument {
+    var builder = DiffDocumentBuilder(
+      comparison: ResolvedComparison(comparison: .workingTree, base: .commit(Self.base), head: .workingTree),
+      generation: diff.document.generation + 1, firstRowID: diff.document.nextRowID)
+    for (path, text) in files {
+      extraTexts.withValue { $0[text.id] = text }
+      builder.appendTextFile(
+        status: .added, old: nil, new: FileSide(path: path, mode: .regular, blob: text.id, lineCount: text.lineCount),
+        hunks: [
+          .init(
+            oldStart: 0, oldCount: 0, newStart: 1, newCount: text.lineCount,
+            lines: Array(repeating: .added, count: text.lineCount))
+        ])
+    }
+    return builder.build()
+  }
+
+  /// Rule 5: a commented block the agent moves to another changed file is followed there, and the thread
+  /// moves to that file in the diff.
+  @Test func aThreadFollowsABlockMovedToAnotherFile() async throws {
+    let (review, diff) = make()
+    let observer = observing(review)
+    defer { observer.cancel() }
+    let block = "let subtotalAmount = 1\nlet discountedPrice = 2\nlet shippingCharge = 3\n"
+    diff.replaceDocument(document(adding: [("a.swift", Self.content(block))], after: diff))
+    _ = await diff.content(file: 0, side: .new)
+    diff.commentRequested?(CommentRequest(target: .lines(path: "a.swift", side: .new, lines: 1...3), fileIndex: 0))
+    let composer = try #require(review.composers.first)
+    composer.text = "Move these."
+    await composer.submitTapped()
+    await waitUntil { review.threads.count == 1 && review.composers.isEmpty }
+    let thread = try #require(review.threads.first)
+
+    diff.replaceDocument(
+      document(
+        adding: [("a.swift", Self.content("// moved out\n")), ("b.swift", Self.content("// prices\n" + block))],
+        after: diff))
+    review.documentDidChange()
+    await waitUntil { thread.anchor?.status == .moved }
+    #expect(thread.anchor == LineAnchor(status: .moved, lines: 2...4, path: "b.swift"))
+    #expect(thread.anchorDescription == "b.swift, lines 2\u{2013}4, new")
+    #expect(diff.attachments.map(\.placement) == [.line(path: "b.swift", side: .new, line: 4)])
   }
 
   @Test func aThreadWhoseLinesAreGoneLeavesTheDiff() async throws {

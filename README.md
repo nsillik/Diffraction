@@ -4,7 +4,7 @@ Diffraction is a native macOS git diff viewer for reviewing agent-written code.
 See [PLAN.md](PLAN.md) for the plan and [docs/](docs/) for the design.
 
 Milestone 2 is done: comment in the diff, then send the review to your agent.
-Milestone 3 is under way: Send to Agent pushes the prompt into the Claude Code session that opened the window, or copies it.
+Milestone 3 is done: Send to Agent pushes the prompt into the Claude Code session that opened the window, each send records the diff you sent, and you can see what changed since.
 
 ## Requirements
 

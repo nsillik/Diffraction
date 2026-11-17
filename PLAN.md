@@ -44,7 +44,7 @@ The viewer is deliberately incomplete until milestone 4.
 | 0 | Done on 2026-11-15. |
 | 1 | Done on 2026-11-15. |
 | 2 | Done on 2026-11-15. |
-| 3 | In progress. Live push to the session that launched the review, rounds with snapshots, and changes since the last round are done. |
+| 3 | Done on 2026-11-16. |
 | 4 to 6 | Not started. |
 
 Milestone 1 also delivered two things planned for later milestones.
@@ -52,13 +52,24 @@ Milestone 1 also delivered two things planned for later milestones.
 - The staged comparison works, from the URL scheme and from `diffraction --staged`.
 - The CLI opens a commit or range, as `diffraction [path] [revision]`.
 
+Milestone 3 left these gaps open.
+
+- The screen was locked throughout, so the toolbar's session button and changes-since toggle, ⌥⌘R, and the session sheet were not clicked by hand. The development driver called the same code, and in-process renders were checked.
+- Live push ran against real Claude Code 2.1.326 sessions in normal and manual permission modes. Sessions in bypass-permissions mode, sessions with their own `CLAUDE_CONFIG_DIR`, an untested Claude Code version, and a missing `claude` were covered only by unit tests.
+- "Files changed after you last looked" was not seen end to end in the app, because a refresh lands within about 100 ms of an edit. The refresher's tracking is unit-tested.
+- Rounds of hundreds of changed files, and a long agent run with "changes since" open, were not measured. The largest round measured had 23 files, at 18 ms.
+- An untracked folder that replaces a deleted tracked file is not listed, so it is in neither the diff nor the round's snapshot (issue #24).
+- The real-history re-anchoring set was not replayed against rules 4 and 5. The synthetic sets were, with 0 wrong anchors.
+- VoiceOver and light mode were not checked in the session sheet, the round history, or the changes-since banner.
+
 Milestone 2 left these gaps open.
 
 - The screen was locked throughout, so the hover `+`, the Review menu, the inspector in its pane, IME, undo, and VoiceOver in the comment field were not exercised by hand.
-- Renames are not followed: a comment whose path leaves the diff goes outdated.
 - Only working-tree and staged comparisons pin their base. Branch and pull request reviews are not pinned yet.
 - A review whose base is gone cannot be re-pinned or closed in the app.
-- The CLI under Claude Code's sandbox, and a second round where the agent re-reads one thread, were not run. Interactive Claude Code sessions ran in milestone 3, through live push.
+- The CLI under Claude Code's sandbox, and a second round where the agent re-reads one thread, were not run.
+
+Milestone 3 closed two of milestone 2's gaps: comments now follow renames, and interactive Claude Code sessions ran end to end through live push.
 
 Milestone 1 left these gaps open.
 

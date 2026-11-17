@@ -9,11 +9,14 @@ public struct LineAnchor: Hashable, Sendable {
   /// For an outdated comment, the last current line before where its lines were, or 0. A composer that goes
   /// outdated stays here.
   public var deletionSite: Int?
+  /// The file the lines moved to, when rule 5 found them in another changed file. Nil means the comment's own.
+  public var path: String?
 
-  public init(status: AnchorStatus, lines: ClosedRange<Int>?, deletionSite: Int? = nil) {
+  public init(status: AnchorStatus, lines: ClosedRange<Int>?, deletionSite: Int? = nil, path: String? = nil) {
     self.status = status
     self.lines = lines
     self.deletionSite = deletionSite
+    self.path = path
   }
 
   public static func outdated(after line: Int) -> LineAnchor { LineAnchor(status: .outdated, lines: nil, deletionSite: line) }
@@ -23,7 +26,7 @@ public struct LineAnchor: Hashable, Sendable {
 public enum AnchorStatus: String, Hashable, Sendable, CaseIterable {
   /// Every line is still there, ignoring whitespace, wherever it moved.
   case current
-  /// The exact block now sits elsewhere in the file.
+  /// The exact block now sits elsewhere in the file, or in another changed file.
   case moved
   /// Some of the lines were edited, or lines were inserted among them.
   case changed
@@ -43,11 +46,35 @@ public enum AnchorStatus: String, Hashable, Sendable, CaseIterable {
 /// | 1 | Every line survives, ignoring whitespace | current; moved if they now lie apart and the exact block is elsewhere; otherwise changed |
 /// | 2 | The exact block, at least 20 identifier characters and unique in the stored version, appears once elsewhere | moved |
 /// | 3 | A significant line, at least 3 identifier characters and unique in the stored version, survives | changed, over every surviving line |
+/// | 4 | Every line was replaced in place, by at most 4 × lines + 8 lines, whose significant lines are similar, a mean Dice bigram similarity of 0.5 | changed, over the best-matching lines |
+/// | 5 | The block, at least 40 identifier characters, appears once in exactly one other changed file, ignoring whitespace, and was not already in that file's base | moved, to that file |
 /// | 6 | Otherwise | outdated |
 ///
-/// Rules 4 (similar replacement lines) and 5 (a block moved to another file) arrive in milestone 3, and slot
-/// in before rule 6.
+/// Rule 5 needs the other changed files, so ``Context/anchor(lines:elsewhere:)`` takes them. A caller loads
+/// them only when ``Context/mightHaveMovedElsewhere(lines:)`` says the comment needs them.
 public enum Reanchoring {
+  /// A changed file that rule 5 searches for a block moved out of the comment's file.
+  public struct OtherFile: Sendable {
+    public var path: String
+    /// The file's text on the comment's side now.
+    public var current: FileContent
+    /// The file's base text, if it has one. A block that was already there was not moved there.
+    public var base: FileContent?
+
+    public init(path: String, current: FileContent, base: FileContent?) {
+      self.path = path
+      self.current = current
+      self.base = base
+    }
+  }
+
+  /// Rule 4: the most replacement lines, as a multiple of the comment's lines, plus a constant.
+  static let replacementLimit = (factor: 4, extra: 8)
+  /// Rule 4: the mean similarity the comment's significant lines need to their best replacement lines.
+  static let replacementSimilarity = 0.5
+  /// Rule 5: the identifier characters a block needs to be followed to another file, as `git blame -C`.
+  static let otherFileIdentifierCharacters = 40
+
   /// Where `lines` of `original` sit in `current`. A file that is gone, `current` nil, outdates the comment.
   ///
   /// To place several comments written against the same version, make one ``Context`` and ask it for each,
@@ -71,6 +98,22 @@ public enum Reanchoring {
       self.current = current
     }
 
+    /// Rules 0 to 6, with rule 5 searching `elsewhere`, the side's other changed files. The comment's own file
+    /// is left out of the search, and a file that is gone, `current` nil, can only move elsewhere.
+    public func anchor(lines: ClosedRange<Int>, elsewhere: [OtherFile], path: String? = nil) -> LineAnchor {
+      let here = anchor(lines: lines)
+      guard here.status == .outdated, mightHaveMovedElsewhere(lines: lines) else { return here }
+      return movedElsewhere(lines, files: elsewhere.filter { $0.path != path }) ?? here
+    }
+
+    /// Whether rule 5 could apply: the block carries enough information to be followed to another file.
+    public func mightHaveMovedElsewhere(lines: ClosedRange<Int>) -> Bool {
+      guard lines.lowerBound >= 1, lines.upperBound <= original.lineCount else { return false }
+      return Reanchoring.identifierCharacters(lines.map { original.lineBytes($0) })
+        >= Reanchoring.otherFileIdentifierCharacters
+    }
+
+    /// Rules 0 to 4 and 6, within the comment's own file.
     public func anchor(lines: ClosedRange<Int>) -> LineAnchor {
       guard let current, let map else { return .outdated(after: 0) }
       guard lines.lowerBound >= 1, lines.upperBound <= original.lineCount else { return .outdated(after: 0) }
@@ -102,8 +145,74 @@ public enum Reanchoring {
         return LineAnchor(status: .changed, lines: first...last)
       }
 
-      // Rule 6.
+      // Rule 4.
+      if let replaced = similarReplacement(lines, destinations: destinations, in: current) {
+        return LineAnchor(status: .changed, lines: replaced)
+      }
+
+      // Rule 6. Rule 5 needs the other files, so ``anchor(lines:elsewhere:path:)`` applies it after this.
       return .outdated(after: deletionSite(of: destinations))
+    }
+
+    /// Rule 4: lines replaced in place by similar ones, such as each line edited. The comment follows the
+    /// replacement lines its own lines resemble most.
+    func similarReplacement(
+      _ lines: ClosedRange<Int>, destinations: [LineMap.Destination], in current: FileContent
+    ) -> ClosedRange<Int>? {
+      var low = Int.max
+      var high = Int.min
+      for destination in destinations {
+        if case let .replaced(_, gap) = destination {
+          low = min(low, gap.lowerBound)
+          high = max(high, gap.upperBound)
+        }
+      }
+      guard low <= high, low >= 1, high <= current.lineCount,
+        high - low + 1 <= Reanchoring.replacementLimit.factor * lines.count + Reanchoring.replacementLimit.extra
+      else { return nil }
+      let candidates = (low...high).map { ($0, Reanchoring.squeezed(current.lineBytes($0))) }
+      var total = 0.0
+      var counted = 0
+      var matchedLow = Int.max
+      var matchedHigh = Int.min
+      for line in lines where Reanchoring.isSignificant(line, in: original) {
+        let quoted = Reanchoring.squeezed(original.lineBytes(line))
+        var best = 0.0
+        var at = low
+        for (number, text) in candidates {
+          let similarity = Reanchoring.dice(quoted, text)
+          if similarity > best {
+            best = similarity
+            at = number
+          }
+        }
+        total += best
+        counted += 1
+        if best >= Reanchoring.replacementSimilarity {
+          matchedLow = min(matchedLow, at)
+          matchedHigh = max(matchedHigh, at)
+        }
+      }
+      guard counted > 0, total / Double(counted) >= Reanchoring.replacementSimilarity, matchedLow <= matchedHigh else {
+        return nil
+      }
+      return matchedLow...matchedHigh
+    }
+
+    /// Rule 5: the block, ignoring whitespace, found once in exactly one other changed file, and not already in
+    /// that file's base. Any doubt, such as two files or a copy that was already there, finds nothing.
+    func movedElsewhere(_ lines: ClosedRange<Int>, files: [OtherFile]) -> LineAnchor? {
+      let block = lines.map { Reanchoring.squeezed(original.lineBytes($0)) }
+      var found: (path: String, start: Int)?
+      for file in files {
+        let starts = Reanchoring.occurrences(of: block, in: file.current, limit: 2)
+        guard !starts.isEmpty else { continue }
+        if let base = file.base, !Reanchoring.occurrences(of: block, in: base, limit: 1).isEmpty { return nil }
+        guard starts.count == 1, found == nil else { return nil }
+        found = (file.path, starts[0])
+      }
+      guard let found else { return nil }
+      return LineAnchor(status: .moved, lines: found.start...(found.start + lines.count - 1), path: found.path)
     }
 
     /// The block's place in `current`, if it is information-bearing, unique in `original`, and appears
@@ -130,6 +239,42 @@ public enum Reanchoring {
   }
 
   // MARK: Helpers
+
+  /// A line without spaces, tabs, or carriage returns, for comparisons that ignore whitespace.
+  static func squeezed(_ line: ArraySlice<UInt8>) -> [UInt8] {
+    line.filter { $0 != 0x20 && $0 != 0x09 && $0 != 0x0D }
+  }
+
+  /// The Dice coefficient over byte bigrams: twice the shared bigrams over the total.
+  static func dice(_ a: [UInt8], _ b: [UInt8]) -> Double {
+    if a.isEmpty && b.isEmpty { return 1 }
+    if a.count < 2 || b.count < 2 { return a == b ? 1 : 0 }
+    var bigrams: [UInt16: Int] = [:]
+    for index in 0..<(a.count - 1) { bigrams[UInt16(a[index]) << 8 | UInt16(a[index + 1]), default: 0] += 1 }
+    var shared = 0
+    for index in 0..<(b.count - 1) {
+      let bigram = UInt16(b[index]) << 8 | UInt16(b[index + 1])
+      if let count = bigrams[bigram], count > 0 {
+        bigrams[bigram] = count - 1
+        shared += 1
+      }
+    }
+    return 2 * Double(shared) / Double(a.count - 1 + b.count - 1)
+  }
+
+  /// Where a block of squeezed lines starts in a file, ignoring whitespace, up to `limit` places.
+  static func occurrences(of block: [[UInt8]], in content: FileContent, limit: Int) -> [Int] {
+    guard !block.isEmpty, block.count <= content.lineCount else { return [] }
+    let lines = (1...max(1, content.lineCount)).map { squeezed(content.lineBytes($0)) }
+    var starts: [Int] = []
+    for start in 0...(lines.count - block.count) where lines[start] == block[0] {
+      if block.indices.allSatisfy({ lines[start + $0] == block[$0] }) {
+        starts.append(start + 1)
+        if starts.count >= limit { break }
+      }
+    }
+    return starts
+  }
 
   static func counts(of content: FileContent) -> [ArraySlice<UInt8>: Int] {
     var counts: [ArraySlice<UInt8>: Int] = [:]
@@ -175,6 +320,24 @@ public enum Reanchoring {
     case let .replaced(guess, gap)?: max(0, min(guess, gap.lowerBound) - 1)
     case let .exact(line)?, let .whitespace(line)?: line
     case nil: 0
+    }
+  }
+}
+
+extension DiffDocument {
+  /// The file a comment on `path` and `side` refers to now: the file at that path, or else the file git paired
+  /// with it as a rename. On the new side, a file renamed from `path`; on the old side, the file whose base
+  /// path is `path`. A comment follows its file through a rename (see docs/agentic-features.md, "Re-anchoring").
+  public func fileIndex(following path: String, side: DiffSide) -> Int? {
+    if let index = files.firstIndex(where: { $0.path == path }) { return index }
+    switch side {
+    case .new:
+      return files.firstIndex { file in
+        if case .renamed = file.status { return file.sourcePath == path }
+        return false
+      }
+    case .old:
+      return files.firstIndex { $0.old?.path == path }
     }
   }
 }

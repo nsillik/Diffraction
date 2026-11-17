@@ -28,12 +28,17 @@ public enum Render {
     out += quote(thread.comment) + "\n"
     if let now = thread.codeNow {
       switch now.status {
-      case "moved": out += "\nThe commented code has moved. It is now at lines \(now.lines?.text ?? "?").\n"
-      case "changed": out += "\nThe commented code has changed since the comment. It is now at lines \(now.lines?.text ?? "?").\n"
+      case "moved":
+        let place = now.path.map { "in \($0) at" } ?? "at"
+        out += "\nThe commented code has moved. It is now \(place) lines \(now.lines?.text ?? "?").\n"
+      case "changed":
+        let place = now.path.map { "in \($0) at" } ?? "at"
+        out += "\nThe commented code has changed since the comment. It is now \(place) lines \(now.lines?.text ?? "?").\n"
       case "outdated": out += "\nThe commented code is no longer in the file. The quoted lines are what the user saw.\n"
       case "file_gone": out += "\nThe file is no longer in the diff. The quoted lines are what the user saw.\n"
       case "unknown": out += "\nThe current code could not be read. The quoted lines are what the user saw.\n"
       default:
+        if let path = now.path { out += "\nThe file is now \(path).\n" }
         // Unchanged code that edits above have pushed down or up.
         if let now = now.lines, let then = thread.lines, now != then {
           out += "\nThe commented code is unchanged and is now at \(now.start == now.end ? "line" : "lines") \(now.text).\n"

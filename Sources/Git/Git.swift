@@ -110,14 +110,21 @@ public struct Git: Sendable {
     try await reading(repository).output(arguments, in: repository.topLevel, disablesFSMonitor: true)
   }
 
-  /// This git, set to read a repository's ``Repository/objectDirectory`` first, with the repository's own
-  /// objects as alternates, if it names one.
+  /// This git, set to read a repository's ``Repository/objectDirectories`` first, with the repository's own
+  /// objects as the last alternate, if it names any.
   func reading(_ repository: Repository) -> Git {
-    guard let folder = repository.objectDirectory else { return self }
+    reading(repository, from: repository.objectDirectories)
+  }
+
+  /// This git, reading `folders` in order and then the repository's own objects. The first folder is where
+  /// git would write, so the repository's objects are only ever read.
+  func reading(_ repository: Repository, from folders: [String]) -> Git {
+    guard let first = folders.first else { return self }
     var git = self
-    git.additionalEnvironment["GIT_OBJECT_DIRECTORY"] = folder
+    git.additionalEnvironment["GIT_OBJECT_DIRECTORY"] = first
     git.additionalEnvironment["GIT_ALTERNATE_OBJECT_DIRECTORIES"] =
-      (repository.commonDirectory as NSString).appendingPathComponent("objects")
+      (folders.dropFirst() + [(repository.commonDirectory as NSString).appendingPathComponent("objects")])
+      .joined(separator: ":")
     return git
   }
 }

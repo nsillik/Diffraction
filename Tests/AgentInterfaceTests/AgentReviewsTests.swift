@@ -116,6 +116,38 @@ final class AgentReviewsTests {
     #expect(try await store.review(review.id).agentSession == "session-1")
   }
 
+  /// A comment follows its file through a rename, as the app does.
+  @Test func aThreadFollowsItsFileThroughARename() async throws {
+    let (_, line, _, _) = try await sentReview()
+    _ = try await git.output(["mv", "Cart.swift", "Basket.swift"], in: repositoryPath)
+
+    let thread = try await reviews().showThread(line.id)
+    #expect(thread.codeNow == CodeNow(status: "unchanged", lines: LineSpan(6...6), path: "Basket.swift"))
+    #expect(Render.thread(thread).contains("The file is now Basket.swift."))
+  }
+
+  /// Rule 5: a block the agent moved to another file is followed there.
+  @Test func aThreadFollowsABlockMovedToAnotherFile() async throws {
+    let repository = try await git.locateRepository(at: repositoryPath)
+    let head = try #require(repository.head.commit)
+    let review = try await store.startReview(
+      for: ReviewKey(repository: repository, comparison: .workingTree), base: ObjectID(head))
+    let bytes = Array(Self.original.utf8)
+    let comment = try await store.addComment(
+      .lines(path: "Cart.swift", side: .new, lines: 6...9, content: FileContent(id: GitHash.blobID(bytes), decoding: bytes)),
+      body: "Move these to their own file.", to: review)
+    _ = try await store.send(review.id, headCommit: head)
+
+    // The agent moves lines 6 to 9 into a new file.
+    let lines = Self.original.split(separator: "\n").map(String.init)
+    try write("Cart.swift", (Array(lines[0..<5]) + Array(lines[9...])).joined(separator: "\n") + "\n")
+    try write("Values.swift", "// Values\n" + lines[5...8].joined(separator: "\n") + "\n")
+
+    let thread = try await reviews().showThread(comment.id)
+    #expect(thread.codeNow == CodeNow(status: "moved", lines: LineSpan(2...5), path: "Values.swift"))
+    #expect(Render.thread(thread).contains("It is now in Values.swift at lines 2"))
+  }
+
   @Test func aThreadFollowsTheAgentsEdits() async throws {
     let (_, line, _, _) = try await sentReview()
     // The agent inserts two lines at the top.
