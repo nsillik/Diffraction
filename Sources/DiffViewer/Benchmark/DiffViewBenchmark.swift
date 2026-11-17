@@ -107,6 +107,17 @@ public enum DiffViewBenchmark {
     }
     results["expandAllMs"] = stats(expansions)
     results["expandedRows"] = revealedRows
+
+    // Switching layouts, as the toolbar does: the new document, the layout, and the frame that draws it.
+    var switches: [Double] = []
+    for _ in 0..<10 {
+      _ = await clock.next()
+      let began = now()
+      model.setLayout(model.isUnified ? .sideBySide : .unified)
+      frame(window)
+      switches.append(now() - began)
+    }
+    results["switchLayoutMs"] = stats(switches)
     memory["endMB"] = round(footprintMB())
     // Where the memory is: bitmaps held by tiled rows, and lines held by the typesetting cache.
     memory["rowBitmapsMB"] = round(Double(view.tiledRowViews.reduce(0) { $0 + $1.bitmapBytes }) / 1_048_576)

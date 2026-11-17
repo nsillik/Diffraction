@@ -51,6 +51,14 @@ Text, colours, and hidden counts are derived, not stored.
 - A reload, which has no line maps, carries them by path and line number (`carryingRevealedLines(from:)`).
 - The window treats a reveal as a new document of its own generation. A refresh built before the reveal is refused, and the window reloads (see [tech stack](tech-stack.md#expandable-context)).
 
+## Layouts
+
+- A document is laid out side by side or unified (`layout`). Builders make side-by-side documents.
+- The two differ only in change rows. Unified, each run of change rows becomes its removed lines, one per row, then its added lines, one per row. Every other row is the same in both.
+- `laidOut(_:)` converts either way in one pass, and returns a map from each previous row to the rows that show its old and new lines. A change row whose lines are the same in both layouts keeps its id; every other change row gets a fresh one.
+- A refresh lays the next document out like the previous one before matching rows, so refresh mapping, row ids, and revealed lines work the same in both. A reload does the same, after carrying revealed lines.
+- `pairedLines(file:)` gives the removed and added lines that side-by-side rows pair, in either layout, for word-level highlights.
+
 ## Ignoring whitespace
 
 - `Repository.ignoresWhitespace` makes a document leave out whitespace changes, as `git diff -w` does, and the document records it in `ignoresWhitespace`.

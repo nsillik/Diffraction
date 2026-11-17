@@ -44,6 +44,24 @@ A window has three panes.
 - Within a removed line and the added line beside it, the words that changed have a stronger tint and an underline in the colour of the gutter's `+` or `−`. A pair with little in common gets none, because the whole line changed.
 - **View › Hide Whitespace Changes**, and its toolbar toggle, leave out whitespace changes, as `git diff -w` does. Lines that differ only in whitespace then show as unchanged, and a file whose only changes are whitespace stays listed with no changed lines. The window reloads and keeps the reader's file and line.
 
+## Layouts
+
+The diff is side by side, or unified in one column.
+
+- The toolbar's layout switch and **View › Unified Layout** (⌥⌘U) change it. New windows open in the layout chosen last.
+- Unified, each change shows its removed lines above its added lines. The gutter has an old and a new line-number column, then the `+` or `−`.
+- Word-level highlights, comments, expanding context, hiding whitespace, and live refresh work the same in both.
+- Switching keeps the cursor's line where it was on screen, and keeps the selection, the comments, and the lines shown.
+
+In the unified layout:
+
+- `j` and `k` stop on every line. On a changed line, the cursor takes that line's side; on an unchanged line, it keeps its side.
+- `h` and `l` go to the nearest line of the other side, as side by side, so from a removed line they reach the added lines.
+- Next Change goes to a change's first line, removed or added.
+- A line range, or a mouse selection, stays on the side it started on. It covers that side's lines and the unchanged lines between them; lines of the other side inside it are neither highlighted nor copied.
+- A click on a line number starts a comment on that line. On an unchanged line, the old number column comments on the old side and the new one on the new side.
+- Comment threads span the column.
+
 ## Expanding context
 
 Unchanged lines between changes are collapsed into one row, such as "47 unchanged lines (12–58)". Fewer than four unchanged lines are never collapsed.

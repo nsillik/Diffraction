@@ -197,6 +197,16 @@ Benchmark runs on 2026-11-16 measured both features at 100,020 diff lines in 125
 - Showing every hidden line of a collapsed row took 10 to 12 ms median (p95 13 to 14 ms) on the main thread, for the new document, the layout, and the frame that draws it.
 - Word comparison runs off the main thread and was not timed on its own.
 
+### Unified layout
+
+- Unified is a layout of the document (see [diff model](diff-model.md#layouts)), not of the view, so navigation, selection, comments, refresh mapping, and revealed lines keep working on rows that show at most one line per side.
+- `ColumnLayout` in unified mode gives both sides the whole width, and a gutter of two number columns and the mark. Each row draws only the side it has text for, the new side for context, and never draws filler.
+- `DiffNavigation` takes a `unified` flag: every line row is a stop, and a cursor on a row without a line on its side moves to the side the row has.
+- A selection keeps its side, as the selection model already does. Unified, a context row shows both sides' line, so a selection on either side highlights it.
+- Hit-testing gives a change row its own side, and a context row the side of the number column under the point, or the new side over its text.
+- Switching builds the other layout on the main actor and replaces the document as a reload does, with the layout map in place of a line locator.
+- The layout is remembered under `DiffLayout` in user defaults. Only views write it, so app tests, which run in the app, never change it.
+
 The colours are four fixed palettes: light, dark, and an increased-contrast variant of each.
 
 - Text, syntax colours, and the added and removed line backgrounds come from the highlighter's theme, `HighlightTheme.standard`, which checks every syntax colour against those backgrounds.
@@ -670,7 +680,6 @@ The CLI proves to the app that the user ran it, so a repo opened from the termin
 - **Very long lines and vertical scrolling**: a file whose lines do not fit the typesetting cache retypesets each row that enters, so fast scrolling misses the budget on about 400 frames. Decide how much memory to spend on it.
 - **Refresh cases not yet covered**: a comparison whose base moves is mapped but not tested against real history.
 - **Files that leave the diff**: decide what is shown for a file that has comments but is reverted to its base.
-- **Unified selection**: the spike's selection model is per side; unified layout mixes old and new lines in one column and needs its own rule.
 - **Reply-arrival glitch**: a SwiftUI thread draws up to 6 ms late when a reply arrives; try removing text selection from messages first.
 - **Thread recycling**: threads stay in the view hierarchy off screen; decide what happens with hundreds of threads.
 - **Thread input**: test real key events, IME, undo, and VoiceOver in SwiftUI threads.

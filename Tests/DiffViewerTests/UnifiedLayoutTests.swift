@@ -114,6 +114,13 @@ import Testing
     #expect(model.selection?.rows == 2...5)
   }
 
+  @Test func copyingARangeSkipsTheOtherSidesLines() async {
+    let (model, _) = makeModel(Fixture.document.laidOut(.unified).document)
+    // Rows 2 to 6 on the new side: rows 3 and 4 are removed lines, which the range does not cover.
+    model.select(.lines(side: .new, from: 2, to: 6))
+    #expect(await model.selectedText() == "new 5\nnew 6\nnew 7\n")
+  }
+
   @Test func aReloadKeepsTheLayout() {
     let (model, _) = makeModel()
     model.setLayout(.unified)

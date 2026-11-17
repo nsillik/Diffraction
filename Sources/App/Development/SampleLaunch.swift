@@ -67,7 +67,14 @@ nonisolated enum SampleLaunch: Equatable, Sendable {
     @Dependency(\.git) var git
     do {
       let repository = try await git.locateRepository("/Benchmark")
-      let document = try await diff.document(repository, .workingTree, nil)
+      var document = try await diff.document(repository, .workingTree, nil)
+      // `-DiffractionLayout unified` measures the unified layout.
+      let arguments = ProcessInfo.processInfo.arguments
+      if let index = arguments.firstIndex(of: "-DiffractionLayout"), arguments.indices.contains(index + 1),
+        arguments[index + 1] == "unified"
+      {
+        document = document.laidOut(.unified).document
+      }
       let results = await DiffViewBenchmark.run(document: document, repository: repository)
       let data = try JSONSerialization.data(withJSONObject: results, options: [.prettyPrinted, .sortedKeys])
       try data.write(to: URL(fileURLWithPath: path))
