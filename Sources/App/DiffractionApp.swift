@@ -3,6 +3,7 @@ import Dependencies
 import DiffViewer
 import Git
 import OSLog
+import ReviewStore
 import SwiftUI
 
 private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: "launch")
@@ -61,6 +62,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     logger.info("Finished launching; default launch: \(isDefaultLaunch)")
     @Dependency(\.context) var context
     guard context != .test else { return }
+    // Scratch folders of copies that quit without cleaning up, such as after a crash (issue #27).
+    Task.detached(priority: .utility) { ScratchObjects.removeAbandonedFolders() }
     textSize.start()
     reviewStoreWatcher.start()
     if let output = SampleLaunch.benchmarkOutput, SampleLaunch.current != nil {
@@ -101,6 +104,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         await coordinator.urlOpened(url)
       }
     }
+  }
+
+  func applicationWillTerminate(_ notification: Notification) {
+    // A scratch folder is deleted with its object, which does not happen at quit.
+    ScratchObjects.removeThisProcessFolder()
   }
 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
