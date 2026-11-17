@@ -85,14 +85,17 @@ final class SidebarModel {
   var filterTypes: Set<String> = [] {
     didSet { arrange() }
   }
-  /// The files that pass the filter, in order, then grouped by folder, and as a full-depth tree. They are
-  /// worked out when the files or the filter change, not on every redraw: at 5,000 files each took 12 to
-  /// 15 ms in a Debug build, and the sidebar redraws for every live-update mark.
+  /// Whether the sidebar shows a full-depth tree, from the user's setting. Only that arrangement is built.
+  var showsFullTree = false {
+    didSet { if showsFullTree != oldValue { arrange() } }
+  }
+  /// The files that pass the filter, in order, then grouped by folder, or as a full-depth tree, whichever
+  /// the sidebar shows. They are worked out when the files, the filter, or the arrangement change, not on
+  /// every redraw: at 5,000 files each took 12 to 15 ms in a Debug build, and the sidebar redraws for every
+  /// live-update mark.
   private(set) var visibleFiles: [SidebarFile] = []
   private(set) var groups: [Group] = []
   private(set) var tree: [Node] = []
-  /// Every folder's id in the tree, for expanding them all.
-  private(set) var folderIDs: Set<String> = []
   /// Whether this sidebar keeps viewed marks. The changes since a round show none.
   var showsViewedMarks = false
   /// The version each viewed file was marked at, by path.
@@ -146,9 +149,13 @@ final class SidebarModel {
         (filterTypes.isEmpty || filterTypes.contains(file.type))
           && (text.isEmpty || file.path.localizedCaseInsensitiveContains(text))
       } : files
-    groups = Self.groups(of: visibleFiles)
-    tree = Self.tree(of: visibleFiles)
-    folderIDs = Self.folderIDs(in: tree)
+    if showsFullTree {
+      tree = Self.tree(of: visibleFiles)
+      groups = []
+    } else {
+      groups = Self.groups(of: visibleFiles)
+      tree = []
+    }
   }
 
   /// Each type among the files, with how many files have it, most common first.
@@ -233,17 +240,7 @@ final class SidebarModel {
     return root.node().children ?? []
   }
 
-  private static func folderIDs(in tree: [Node]) -> Set<String> {
-    var ids = Set<String>()
-    func visit(_ nodes: [Node]) {
-      for node in nodes where node.file == nil {
-        ids.insert(node.id)
-        visit(node.children ?? [])
-      }
-    }
-    visit(tree)
-    return ids
-  }
+
 
   // MARK: Footer
 

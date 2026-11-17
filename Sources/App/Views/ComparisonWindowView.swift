@@ -166,12 +166,16 @@ struct SidebarView: View {
   @Binding var selection: String?
   /// Whether folders show as a full-depth tree rather than one group per folder (see Settings).
   @AppStorage(SidebarView.fullTreeKey) private var showsFullTree = false
-  @State private var expandedFolders: Set<String>?
+  /// Folders the reader collapsed. Every other folder is expanded, so a folder that appears later, such as
+  /// one an agent just created, starts expanded and shows its new files.
+  @State private var collapsedFolders: Set<String> = []
 
   static let fullTreeKey = "SidebarFullTree"
 
   var body: some View {
     list
+      .onAppear { model.showsFullTree = showsFullTree }
+      .onChange(of: showsFullTree) { model.showsFullTree = showsFullTree }
       .searchable(text: $model.filterText, placement: .sidebar, prompt: "Filter by Name")
       .safeAreaInset(edge: .top) {
         if model.files.count > 1 { typeFilter }
@@ -183,7 +187,7 @@ struct SidebarView: View {
     if showsFullTree {
       List(selection: $selection) {
         ForEach(model.tree) { node in
-          TreeRow(node: node, expanded: expandedBinding, row: row)
+          TreeRow(node: node, collapsed: $collapsedFolders, row: row)
         }
       }
     } else {
@@ -195,11 +199,6 @@ struct SidebarView: View {
         }
       }
     }
-  }
-
-  /// Folders start expanded, and stay as the reader leaves them.
-  private var expandedBinding: Binding<Set<String>> {
-    Binding(get: { expandedFolders ?? model.folderIDs }, set: { expandedFolders = $0 })
   }
 
   private func row(_ file: SidebarFile) -> some View {
@@ -297,7 +296,7 @@ struct SidebarView: View {
 /// A folder of the full-depth tree, or a file in it.
 struct TreeRow<Row: View>: View {
   let node: SidebarModel.Node
-  @Binding var expanded: Set<String>
+  @Binding var collapsed: Set<String>
   let row: (SidebarFile) -> Row
 
   var body: some View {
@@ -306,13 +305,13 @@ struct TreeRow<Row: View>: View {
     } else {
       DisclosureGroup(
         isExpanded: Binding(
-          get: { expanded.contains(node.id) },
+          get: { !collapsed.contains(node.id) },
           set: { isExpanded in
-            if isExpanded { expanded.insert(node.id) } else { expanded.remove(node.id) }
+            if isExpanded { collapsed.remove(node.id) } else { collapsed.insert(node.id) }
           })
       ) {
         ForEach(node.children ?? []) { child in
-          TreeRow(node: child, expanded: $expanded, row: row)
+          TreeRow(node: child, collapsed: $collapsed, row: row)
         }
       } label: {
         Label(node.name, systemImage: "folder")

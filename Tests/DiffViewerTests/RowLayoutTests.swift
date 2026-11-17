@@ -82,4 +82,16 @@ import Testing
     #expect(layout.scrollTarget(revealingAtTop: 9) == 108)
     #expect(layout.scrollTarget(revealingAtTop: 1) == 0)
   }
+
+  @Test func theReadingRowIsAThirdDownOrTheLastRowAtTheBottom() {
+    let layout = RowLayout(document: Fixture.document, metrics: Fixture.metrics)
+    // A third of the way down a 60-point viewport at the top.
+    #expect(layout.readingRow(viewportTop: 0, height: 60, fraction: 1.0 / 3) == layout.row(at: 20))
+    // Scrolled to the bottom, the last row, wherever the reading line is.
+    let bottom = layout.height - 60
+    #expect(layout.readingRow(viewportTop: bottom, height: 60, fraction: 1.0 / 3) == layout.rowCount - 1)
+    #expect(layout.row(at: bottom + 20) != layout.rowCount - 1)
+    // A document that fits in the viewport is not "scrolled to the bottom".
+    #expect(layout.readingRow(viewportTop: 0, height: layout.height + 100, fraction: 1.0 / 3) == layout.row(at: (layout.height + 100) / 3))
+  }
 }
