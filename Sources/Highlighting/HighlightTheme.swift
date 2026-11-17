@@ -71,6 +71,8 @@ public struct HighlightTheme: Sendable {
     /// too. They are as light (or as dark) as contrast allows, and more saturated than the line's tint.
     public var insertedWordBackground: SRGBColor
     public var deletedWordBackground: SRGBColor
+    /// Behind the current search match. Every colour is checked against it too.
+    public var matchBackground: SRGBColor
     public var styles: [HighlightStyle: SRGBColor]
 
     /// The colour for a style. Styles without their own colour use the text colour.
@@ -84,7 +86,7 @@ public struct HighlightTheme: Sendable {
     }
 
     public var backgrounds: [SRGBColor] {
-      [background, insertedBackground, deletedBackground, insertedWordBackground, deletedWordBackground]
+      [background, insertedBackground, deletedBackground, insertedWordBackground, deletedWordBackground, matchBackground]
     }
   }
 
@@ -112,6 +114,7 @@ extension HighlightTheme {
         text: SRGBColor(0x1D1D1F), background: SRGBColor(0xFFFFFF),
         insertedBackground: SRGBColor(0xE6FFEC), deletedBackground: SRGBColor(0xFFEBE9),
         insertedWordBackground: SRGBColor(0xBDFAC6), deletedWordBackground: SRGBColor(0xFFD9D5),
+        matchBackground: SRGBColor(0xFFEE8A),
         styles: styles(
           comment: 0x576571, keyword: 0x9B2393, string: 0xC41A16, stringEscape: 0x1C00CF, stringSpecial: 0xA0450B,
           number: 0x1C00CF, constant: 0x326C73, function: 0x326C73, functionBuiltin: 0x6C36A9, type: 0x0B4F79,
@@ -121,6 +124,7 @@ extension HighlightTheme {
         text: SRGBColor(0xDFDFE0), background: SRGBColor(0x1E1E1E),
         insertedBackground: SRGBColor(0x203224), deletedBackground: SRGBColor(0x342322),
         insertedWordBackground: SRGBColor(0x0E3F19), deletedWordBackground: SRGBColor(0x5E1219),
+        matchBackground: SRGBColor(0x3D3300),
         styles: styles(
           comment: 0x95A1AC, keyword: 0xFF7AB2, string: 0xFF8170, stringEscape: 0xD9C97C, stringSpecial: 0xFFA14F,
           number: 0xD9C97C, constant: 0x67B7A4, function: 0x67B7A4, functionBuiltin: 0xB88BED, type: 0x5DD8FF,
@@ -130,6 +134,7 @@ extension HighlightTheme {
         text: SRGBColor(0x000000), background: SRGBColor(0xFFFFFF),
         insertedBackground: SRGBColor(0xE6FFEC), deletedBackground: SRGBColor(0xFFEBE9),
         insertedWordBackground: SRGBColor(0xC4FBCC), deletedWordBackground: SRGBColor(0xFFDFDC),
+        matchBackground: SRGBColor(0xFFF3A8),
         styles: styles(
           comment: 0x3E4C58, keyword: 0x801F78, string: 0x931815, stringEscape: 0x1C00CF, stringSpecial: 0x7D340A,
           number: 0x1C00CF, constant: 0x245057, function: 0x245057, functionBuiltin: 0x622F98, type: 0x0B4E78,
@@ -139,6 +144,7 @@ extension HighlightTheme {
         text: SRGBColor(0xFFFFFF), background: SRGBColor(0x1E1E1E),
         insertedBackground: SRGBColor(0x203224), deletedBackground: SRGBColor(0x342322),
         insertedWordBackground: SRGBColor(0x0C3A16), deletedWordBackground: SRGBColor(0x58101A),
+        matchBackground: SRGBColor(0x332A00),
         styles: styles(
           comment: 0xB7C2CD, keyword: 0xFFA6CB, string: 0xFFAAA9, stringEscape: 0xD9C97C, stringSpecial: 0xFFAE6E,
           number: 0xD9C97C, constant: 0x91CCBA, function: 0x91CCBA, functionBuiltin: 0xCEB6ED, type: 0x5DD8FF,

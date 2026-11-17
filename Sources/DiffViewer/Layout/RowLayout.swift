@@ -114,6 +114,15 @@ nonisolated struct RowLayout: Sendable, Equatable {
     return low
   }
 
+  /// The row at the reading line, a fraction of the way down a viewport, which decides the current file when
+  /// the cursor is off screen. Scrolled to the bottom of a document taller than the viewport, it is the last
+  /// row, so a short last file becomes current, as scroll-spy tables of contents do.
+  func readingRow(viewportTop top: CGFloat, height viewportHeight: CGFloat, fraction: CGFloat) -> Int? {
+    guard !isEmpty else { return nil }
+    if height > viewportHeight, top + viewportHeight >= height - 0.5 { return rowCount - 1 }
+    return row(at: top + viewportHeight * fraction)
+  }
+
   /// The rows that overlap a vertical span, including a row that only touches its top edge.
   func rows(overlapping minY: CGFloat, _ maxY: CGFloat) -> Range<Int> {
     guard let first = row(at: minY), let last = row(at: max(minY, maxY)) else { return 0..<0 }

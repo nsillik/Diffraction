@@ -117,6 +117,20 @@ struct DiffractionCommands: Commands {
         Task { await coordinator.installCommandLineToolMenuItemSelected() }
       }
     }
+    // One search across the whole diff (see docs/ux.md, "Search").
+    CommandGroup(after: .textEditing) {
+      let model = coordinator.keyWindowModel
+      let diff = model?.activeDiff
+      Button("Search Diff\u{2026}") { model?.findRequested() }
+        .keyboardShortcut("f")
+        .disabled(diff == nil)
+      Button("Find Next") { diff?.nextMatch() }
+        .keyboardShortcut("g")
+        .disabled(diff?.canStepThroughMatches != true)
+      Button("Find Previous") { diff?.previousMatch() }
+        .keyboardShortcut("g", modifiers: [.command, .shift])
+        .disabled(diff?.canStepThroughMatches != true)
+    }
     CommandGroup(replacing: .newItem) {
       Button("Open Repository…") {
         coordinator.openRepositoryMenuItemSelected()

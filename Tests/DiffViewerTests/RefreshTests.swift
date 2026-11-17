@@ -68,6 +68,7 @@ import Testing
     func modelRequestsReveal(_ reveal: DiffViewModel.Reveal) {}
     func modelDidChangeAttachments() {}
     func modelRequestsFocus() {}
+    func modelDidChangeSearch() {}
   }
 
   func makeModel(document: DiffDocument = Fixture.document, requests: LockIsolated<[String]> = LockIsolated([]))

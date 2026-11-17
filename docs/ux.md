@@ -32,7 +32,7 @@ A window has three panes.
 
 - The top section lists "All changes" followed by each commit in the range.
 - Files are grouped by directory with compacted paths by default.
-- **Settings › General › Show folders as a full tree** switches to a full-depth directory tree, whose folders start expanded.
+- **Settings › General › Show folders as a full tree** switches to a full-depth directory tree. Folders start expanded, including ones that appear later, such as a folder an agent creates; only folders the reader collapses stay collapsed.
 - Each file shows its status, its lines added and removed, such as `+12 −3`, and a "viewed" button.
 - Counts are monochrome, as chrome is; the signs carry the meaning. They count what the diff shows, so hiding whitespace changes changes them, as it changes the file headers' counts.
 - A file shown without its text has no counts. Its row says why instead: Binary, Too large, Folder for a collapsed untracked folder, Submodule, Conflict, or Not local.
@@ -79,6 +79,22 @@ In the unified layout:
 - A line range, or a mouse selection, stays on the side it started on. It covers that side's lines and the unchanged lines between them; lines of the other side inside it are neither highlighted nor copied.
 - A click on a line number starts a comment on that line. On an unchanged line, the old number column comments on the old side and the new one on the new side.
 - Comment threads span the column.
+
+## Search
+
+One search covers the whole diff, every file at once.
+
+- The search field is at the trailing end of the toolbar. **Edit › Search Diff…** (⌘F), or `/` in the diff, puts the keys in it.
+- Typing searches, ignoring case, after a short pause. Every match is outlined in the scroll, and the first match at or after the cursor, or the top of the screen, becomes current: filled as well as outlined, with the cursor on its line, scrolled into view.
+- Return goes to the next match and gives the keys back to the diff. There, `n` and `N` step forward and back, as do **Edit › Find Next** (⌘G) and **Find Previous** (⇧⌘G) anywhere. Stepping wraps around.
+- The sidebar shows each file's match count, and its footer says where you are, such as "3 of 120 in 8 files". The toolbar has no room for that without pushing Send to Agent into its overflow menu.
+- Clearing the field, or Escape in it, ends the search.
+- The search covers every line the diff shows: removed and added lines, and unchanged lines once. An unchanged line's match is marked on both sides.
+- Lines hidden in collapsed rows are not matches, but each collapsed row says how many it hides, such as "141 unchanged lines · 3 matches", and the status counts them: "3 of 120, 3 hidden", or "No matches in shown lines, 3 hidden". Return on the row shows them.
+- VoiceOver announces the status when the current match changes.
+- A search stops at 50,000 matches, and the count then says "50,000+".
+- The search follows the diff: after a live refresh, a reveal, or a layout switch, its matches move with their lines at once, and the search runs again. A match in a file whose text changed waits for the new search. The current match stays current if it is still there.
+- It searches whichever diff is shown, the review's or the changes since a round.
 
 ## Expanding context
 
@@ -163,8 +179,8 @@ The draft review's comment count shows in the toolbar or inspector. In milestone
 | `j` / `k` | Move the current line down or up. |
 | `v` | Start a line range from the current line, for multi-line comments. |
 | `c` | Comment on the current line or range. |
-| `/` | Start a search. |
-| `n` / `N` | Jump to the next or previous search result. |
+| `/` | Start a search: put the keys in the search field. |
+| `n` / `N` | Jump to the next or previous search match. |
 
 Shift-arrow extends a range in standard mode.
 
@@ -194,7 +210,7 @@ Shift-arrow extends a range in standard mode.
 
 - A change is a run of changed rows, or a notice, which stands for a whole file.
 - Previous Change and Previous File go to the start of the current change or file first.
-- The sidebar shows the current file: the cursor's file while the cursor is on screen, and otherwise the file under a reading line a third of the way down the viewport, so a file whose last lines are at the top no longer counts as the one being read (issue #20). The sticky header still labels the rows under it.
+- The sidebar shows the current file: the cursor's file while the cursor is on screen, and otherwise the file under a reading line a third of the way down the viewport, so a file whose last lines are at the top no longer counts as the one being read (issue #20). Scrolled to the bottom, it is the last file, however short. The sticky header still labels the rows under it.
 - A file chosen in the sidebar stays selected until the reader scrolls, even when it is too near the end to reach the top.
 - **Comment on File** uses the current file when there is no cursor.
 

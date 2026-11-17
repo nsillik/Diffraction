@@ -197,4 +197,40 @@ extension LiveRefreshTests {
       #expect(model.diff?.isUnified == true)
     }
   }
+
+  /// The search field's text searches the active diff, and the sidebar shows each file's matches.
+  @Test func theSearchFieldSearchesTheDiffAndTheSidebarCountsMatches() async {
+    let clock = TestClock()
+    let repository = repository
+    await withDependencies {
+      $0.git = GitClient(locateRepository: { _ in repository }, changedFiles: { _, _ in [] })
+      $0.diff = .sample
+      $0.highlighter = .preview
+      $0.refresh = RefreshClient { _, _ in ScriptedRefresher([]) }
+      $0.continuousClock = clock
+    } operation: {
+      let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
+      await model.load()
+      let diff = model.diff!
+      model.searchText = "let"
+      #expect(diff.searchQuery == "let")
+      await clock.advance(by: DiffViewModel.searchDelay)
+      await eventually("the search finishes") { !diff.isSearching }
+      #expect(diff.searchMatches.count > 1)
+      #expect(model.searchMatchCounts.values.reduce(0, +) == diff.searchMatches.count)
+      let files = diff.matchCountsByFile.count
+      #expect(model.searchSummary == "\(diff.searchStatus) in \(files == 1 ? "1 file" : "\(files) files")")
+
+      model.findRequested()
+      #expect(model.isSearchFieldFocused)
+      let current = diff.currentMatch
+      model.searchSubmitted()
+      #expect(!model.isSearchFieldFocused)
+      #expect(diff.currentMatch != current)
+
+      model.searchText = ""
+      #expect(model.searchSummary == nil)
+      #expect(model.searchMatchCounts.isEmpty)
+    }
+  }
 }

@@ -543,13 +543,16 @@ actor ScriptedRefresher: DocumentRefresher {
 
   @Test func theTreeNestsEveryFolderInFileOrder() {
     let model = filesWithCounts()
+    // Only the arrangement on screen is built.
+    #expect(model.tree.isEmpty && !model.groups.isEmpty)
+    model.showsFullTree = true
+    #expect(model.groups.isEmpty)
     let tree = model.tree
     #expect(tree.map(\.name) == ["Makefile", "Sources", "docs", "logo.png"])
     let sources = tree[1]
     #expect(sources.id == "Sources/" && sources.file == nil)
     #expect(sources.children?.map(\.name) == ["App", "Git"])
     #expect(sources.children?[0].children?.map(\.id) == ["Sources/App/View.swift"])
-    #expect(model.folderIDs == ["Sources/", "Sources/App/", "Sources/Git/", "docs/"])
   }
 
   @Test func aViewedMarkShowsOnlyAtTheVersionItWasMadeAt() {
