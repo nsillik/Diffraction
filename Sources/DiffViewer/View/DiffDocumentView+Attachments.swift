@@ -146,7 +146,7 @@ extension DiffDocumentView {
   /// Shows the `+` in the gutter of the line under the pointer, on the side under it. Nothing depends on
   /// it: a click on the line number and `c` do the same.
   func updateGutterButton() {
-    guard let window, window.isKeyWindow else {
+    guard let window, window.isKeyWindow, model.allowsComments else {
       gutterButton.isHidden = true
       return
     }

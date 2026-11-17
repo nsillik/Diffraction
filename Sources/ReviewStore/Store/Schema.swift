@@ -76,12 +76,15 @@ import SQLiteData
   public var agentBusy: Bool?
   /// Paths on screen whose content the snapshot does not hold, such as a binary file that changed between
   /// display and Send, or a collapsed untracked directory.
-  @Column(as: [String].JSONRepresentation.self)
+  @Column(as: PathList.self)
   public var contentNotKept: [String] = []
   /// Paths that changed after the diff on screen was computed, and before the round was sent. Their later
   /// state appears under "changes since".
-  @Column(as: [String].JSONRepresentation.self)
+  @Column(as: PathList.self)
   public var changedAfterViewing: [String] = []
+  /// Whether other files may also have changed after the diff was computed, because the file watcher asked
+  /// for a rescan, as after events were dropped, so it could not list them.
+  public var changedAfterViewingUnknown: Bool = false
   /// Why the snapshot could not be written, if it could not. The round is sent anyway.
   public var snapshotProblem: String?
 
@@ -89,7 +92,7 @@ import SQLiteData
     id: RoundID, reviewID: ReviewID, number: Int, sentAt: Date, headCommit: String? = nil,
     snapshotTree: String? = nil, pickedUpAt: Date? = nil, pickedUpBy: String? = nil, delivery: Delivery? = nil,
     deliveredTo: String? = nil, agentBusy: Bool? = nil, contentNotKept: [String] = [],
-    changedAfterViewing: [String] = [], snapshotProblem: String? = nil
+    changedAfterViewing: [String] = [], changedAfterViewingUnknown: Bool = false, snapshotProblem: String? = nil
   ) {
     self.id = id
     self.reviewID = reviewID
@@ -104,6 +107,7 @@ import SQLiteData
     self.agentBusy = agentBusy
     self.contentNotKept = contentNotKept
     self.changedAfterViewing = changedAfterViewing
+    self.changedAfterViewingUnknown = changedAfterViewingUnknown
     self.snapshotProblem = snapshotProblem
   }
 }

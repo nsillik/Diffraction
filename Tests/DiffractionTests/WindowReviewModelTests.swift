@@ -59,10 +59,27 @@ final class WindowReviewModelTests {
   let snapshotRequests = LockIsolated<[SnapshotRequest]>([])
   /// Set to make the next snapshots fail.
   let snapshotFailure = LockIsolated<(any Error)?>(nil)
+  /// Changes-since requests, answered with ``changesSinceDocument`` or ``changesSinceFailure``.
+  let changesSinceRequests = LockIsolated<[ChangesSinceRequest]>([])
+  let changesSinceFailure = LockIsolated<(any Error)?>(nil)
+  let changesSinceNotCompared = LockIsolated<[String]>([])
   nonisolated static let snapshotTree = ObjectID(String(repeating: "c", count: 40))
 
   /// A review model and its diff, with the store and a fixed clock.
   func make(at seconds: TimeInterval = 1_800_000_000) -> (WindowReviewModel, DiffViewModel) {
+    let document = Self.document
+    return withTestDependencies(at: seconds) {
+      let diff = DiffViewModel(document: document, repository: repository)
+      let review = WindowReviewModel(key: ReviewKey(repository: repository, comparison: .workingTree))
+      review.pushRoot = nil
+      review.allowsUntestedVersions = { false }
+      review.attach(to: diff)
+      return (review, diff)
+    }
+  }
+
+  /// Runs `operation` with the store, the fixed clock, and fake clients, as ``make(at:)`` does.
+  func withTestDependencies<R>(at seconds: TimeInterval = 1_800_000_000, _ operation: () -> R) -> R {
     let document = Self.document
     let texts = [Self.newText.id: Self.newText, Self.editedText.id: Self.editedText, Self.withoutTax.id: Self.withoutTax]
     return withDependencies {
@@ -76,6 +93,15 @@ final class WindowReviewModelTests {
         })
       $0.highlighter = .preview
       $0.agentSessions = sessions.client
+      $0.changesSince = ChangesSinceClient { [changesSinceRequests, changesSinceFailure, changesSinceNotCompared] request in
+        changesSinceRequests.withValue { $0.append(request) }
+        if let failure = changesSinceFailure.value { throw failure }
+        var repository = request.current.repository
+        repository.objectDirectory = request.current.objectDirectory.path
+        return ChangesSince(
+          document: request.current.document, repository: repository, notCompared: changesSinceNotCompared.value,
+          currentTree: Self.snapshotTree)
+      }
       $0.continuousClock = clock
       $0.snapshots = SnapshotClient { [snapshotRequests, snapshotFailure] request in
         if let failure = snapshotFailure.value { throw failure }
@@ -83,12 +109,7 @@ final class WindowReviewModelTests {
         return SnapshotResult(tree: Self.snapshotTree, contentNotKept: [])
       }
     } operation: {
-      let diff = DiffViewModel(document: document, repository: repository)
-      let review = WindowReviewModel(key: ReviewKey(repository: repository, comparison: .workingTree))
-      review.pushRoot = nil
-      review.allowsUntestedVersions = { false }
-      review.attach(to: diff)
-      return (review, diff)
+      operation()
     }
   }
 

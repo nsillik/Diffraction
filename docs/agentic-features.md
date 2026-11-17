@@ -180,6 +180,27 @@ The database has five tables. Milestone 2 created four, and milestone 3 added `a
 - "Changes since my review" is the diff from the previous round's snapshot to the current code.
 - An edit made after the user's last refresh, but before send, appears under "changes since".
 
+### How milestone 3 builds it
+
+The code is `ChangesSince` in `Sources/ReviewStore/Snapshots`, and `ChangesSinceModel` in the app.
+
+- **Review › Show Changes Since Last Round** (⌥⌘R), or the toolbar's clock toggle, shows the changes since the latest round in place of the review's diff. The same command, or Show Whole Review in the banner, goes back.
+- The diff on screen is snapshotted the way a send snapshots it, into the review's folder. Git then diffs the round's tree against that tree with `diff-tree`, so the changes are git's own diff, and they load, highlight, and navigate like any other.
+- Git reads the review's folder as `GIT_OBJECT_DIRECTORY`, with the repository's objects as alternates (`Repository.objectDirectory`). Nothing is written into the repository.
+- Each comparison writes the current versions of changed files into the review's folder, as a send would. Objects are content-addressed, so only new versions are written, and they go when the review is deleted.
+- A path either round could not keep, such as a binary that changed between display and Send, is not compared. The round's entry is set to the current one, so git never reads the missing object, and the banner lists the path.
+- The comparison follows the review's diff: it runs again after each refresh and after each send, always against the latest round. One runs at a time, and changes that arrive meanwhile run one more.
+- The banner names the round and when it was sent, and adds the round's labels: the agent was working, files changed after the user last looked, and paths not compared.
+- The sidebar lists the changed files. Comments belong to the review's diff, so this diff offers none, and picking a thread in the inspector goes back to the review.
+- A round without a snapshot, sent before milestone 3 or whose snapshot failed, says there is nothing to compare.
+
+| Check | Result |
+|---|---|
+| A round, then an edit to a changed file, an edit to an unchanged one, an added file removed, and a new file | Exactly those four files, with the round's version and today's loading through the review's folder |
+| A binary not kept at Send | Listed as not compared, and no git error |
+| `.git/objects` before and after, in tests; the whole `.git` before and after, in the real app | Unchanged |
+| Real app: send, the agent edits two files, open changes since, then the agent edits a third | Two files, then three, with no reload by hand |
+
 ### Snapshots
 
 A spike on 2026-11-15 proved the storage design and settled these rules (see `nsillik-tmp/spikes/snapshots/FINDINGS.md`).
@@ -227,6 +248,8 @@ Disk snapshots remain the fallback where no on-screen diff exists, such as a sen
 - The agent's busy status is used only for these labels, never to block or delay a send.
 - The busy status is the target session's `status` in the listing Send already makes. A copied round has none.
 - The live refresher keeps the working-tree paths of changes that no document on screen covers yet: those waiting for a job, and those a running job covers. The round stores them. Git's own files, such as the index, do not count.
+- A rescan from the watcher, as after dropped events or a backlog over 5,000 paths, names no paths. The round then records that files may have changed unseen, and says so.
+- A binary new side is written into the review's folder as soon as it is read at Send, so a send holds one at a time.
 - The inspector lists the rounds, newest first, with their new comments, how each was delivered, who picked it up and when, and these labels. The footer adds the busy label to the send's confirmation.
 
 ### When the repo changes underneath

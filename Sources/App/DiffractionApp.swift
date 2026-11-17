@@ -138,7 +138,7 @@ struct DiffractionCommands: Commands {
     }
     SidebarCommands()
     CommandMenu("Navigate") {
-      let diff = coordinator.keyWindowModel?.diff
+      let diff = coordinator.keyWindowModel?.activeDiff
       Button("Next Change") { diff?.nextChange() }
         .keyboardShortcut(.downArrow, modifiers: [.command, .option])
         .disabled(diff?.canGoToNextChange != true)
@@ -156,17 +156,25 @@ struct DiffractionCommands: Commands {
     CommandMenu("Review") {
       let model = coordinator.keyWindowModel
       let diff = model?.diff
+      // Comments belong to the review's diff, not to the changes since a round.
+      let commenting = model?.review != nil && model?.changesSince == nil
       // `c` does the same in the diff (see docs/ux.md, "Keyboard").
       Button("Comment on Line") { diff?.commentAtCursor() }
         .keyboardShortcut("c", modifiers: [.command, .option])
-        .disabled(diff?.commentRequestAtCursor == nil || model?.review == nil)
+        .disabled(diff?.commentRequestAtCursor == nil || !commenting)
       Button("Comment on File") {
         if let file = diff?.fileAtCursor { diff?.commentOnFile(file) }
       }
       .keyboardShortcut("c", modifiers: [.command, .option, .shift])
-      .disabled(diff?.fileAtCursor == nil || model?.review == nil)
+      .disabled(diff?.fileAtCursor == nil || !commenting)
       Button("Comment on Review") { model?.review?.commentOnReview() }
-        .disabled(model?.review == nil || diff == nil)
+        .disabled(!commenting || diff == nil)
+      Divider()
+      Button(model?.changesSince == nil ? "Show Changes Since Last Round" : "Show Whole Review") {
+        model?.changesSinceToggled()
+      }
+      .keyboardShortcut("r", modifiers: [.command, .option])
+      .disabled(model?.canShowChangesSince != true)
       Divider()
       Button("Send to Agent") { Task { await model?.sendToAgentTapped() } }
         .keyboardShortcut("s", modifiers: [.command, .option])

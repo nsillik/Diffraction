@@ -98,11 +98,25 @@ public protocol DocumentRefresher: Sendable {
   /// Working-tree paths that changed after the document on screen was computed: changes waiting for a job,
   /// and those a running job covers whose document is not on screen yet. A round records them, as edits the
   /// user had not seen when they sent it (see docs/agentic-features.md, "Consistency").
-  func unseenChanges() async -> [String]
+  func unseenChanges() async -> UnseenChanges
 }
 
 extension DocumentRefresher {
-  public func unseenChanges() async -> [String] { [] }
+  public func unseenChanges() async -> UnseenChanges { UnseenChanges() }
+}
+
+/// Changes the document on screen does not show yet.
+public struct UnseenChanges: Hashable, Sendable {
+  /// Working-tree paths, sorted.
+  public var paths: [String]
+  /// Whether other paths may have changed too: the watcher asked for a rescan, as after dropped events or a
+  /// backlog too large to filter, which names no paths.
+  public var mayIncludeOthers: Bool
+
+  public init(paths: [String] = [], mayIncludeOthers: Bool = false) {
+    self.paths = paths
+    self.mayIncludeOthers = mayIncludeOthers
+  }
 }
 
 /// Starts a refresher for a window. The live value is ``LiveDocumentRefresher`` over FSEvents.

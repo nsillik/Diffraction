@@ -30,6 +30,8 @@ final class ComparisonWindowModel {
   var isInspectorPresented = false
   /// What is wrong with live updates, if anything.
   private(set) var liveUpdatesProblem: LiveUpdatesProblem?
+  /// "Changes since my review", while it is shown in place of the review's diff.
+  private(set) var changesSince: ChangesSinceModel?
 
   enum LiveUpdatesProblem: Equatable {
     /// The refresher stopped for good, such as after the repository moved. The window retries on its own,
@@ -77,6 +79,9 @@ final class ComparisonWindowModel {
   }
 
   var subtitle: String {
+    if let changesSince {
+      return "Changes since round \(changesSince.round.number)"
+    }
     switch comparison {
     case .workingTree:
       guard let repository else { return "Working Tree" }
@@ -131,6 +136,44 @@ final class ComparisonWindowModel {
     isInspectorPresented.toggle()
   }
 
+  // MARK: Changes since my review
+
+  /// Whether a round has been sent, so there is something to compare with.
+  var canShowChangesSince: Bool { review?.rounds.isEmpty == false && diff != nil }
+
+  /// The diff the window shows now: the changes since the latest round, or the review's diff.
+  var activeDiff: DiffViewModel? { changesSince.map(\.diff) ?? diff }
+
+  /// The sidebar the window shows now.
+  var activeSidebar: SidebarModel { changesSince?.sidebar ?? sidebar }
+
+  /// Shows the changes since the latest round in place of the review's diff, or goes back to the review.
+  func changesSinceToggled() {
+    if changesSince != nil {
+      changesSince = nil
+    } else {
+      showChangesSince()
+    }
+  }
+
+  func showChangesSince() {
+    guard changesSince == nil, let review, let round = review.rounds.last else { return }
+    let model = ChangesSinceModel(round: round, repositoryName: title)
+    changesSince = model
+    model.reload(review: review)
+  }
+
+  /// Goes back to the review's diff, as when the reader picks a thread to read.
+  func showWholeReview() {
+    changesSince = nil
+  }
+
+  /// Compares again after the review's diff or its rounds change.
+  private func changesSinceMayHaveChanged() {
+    guard let changesSince, let review else { return }
+    changesSince.reload(review: review)
+  }
+
   /// The Claude Code session that ran `diffraction` for this window, from a redeemed handoff token. The
   /// review is tied to it, so Send reaches that session (see docs/agentic-features.md, "Choosing the session").
   func sessionLaunched(_ session: SessionEnvironment) {
@@ -152,18 +195,24 @@ final class ComparisonWindowModel {
     let refresher = refresher
     await review?.sendToAgent(
       headCommit: { try? await Self.locateRepository(git, path).head.commit },
-      unseenChanges: { await refresher?.unseenChanges() ?? [] })
+      unseenChanges: { await refresher?.unseenChanges() ?? UnseenChanges() })
+    // A new round is what changes are now compared with.
+    changesSinceMayHaveChanged()
   }
 
   /// The sidebar's selection: the file the reader is in.
   var selectedFilePath: String? {
-    guard let diff, let index = diff.currentFileIndex, diff.document.files.indices.contains(index) else { return nil }
+    guard let diff = activeDiff, let index = diff.currentFileIndex, diff.document.files.indices.contains(index) else {
+      return nil
+    }
     return diff.document.files[index].path
   }
 
   /// Choosing a file in the sidebar scrolls the diff to it.
   func sidebarFileSelected(_ path: String?) {
-    guard let path, let diff, let index = diff.document.files.firstIndex(where: { $0.path == path }) else { return }
+    guard let path, let diff = activeDiff, let index = diff.document.files.firstIndex(where: { $0.path == path }) else {
+      return
+    }
     diff.fileSelected(index)
   }
 
@@ -207,6 +256,7 @@ final class ComparisonWindowModel {
       {
         diff.replaceDocument(document)
         review?.documentDidChange()
+        changesSinceMayHaveChanged()
       } else {
         diff = DiffViewModel(document: document, repository: repository)
       }
@@ -256,6 +306,7 @@ final class ComparisonWindowModel {
           if case .failing = liveUpdatesProblem { liveUpdatesProblem = nil }
           documentDidRefresh(update, from: previous)
           review?.documentDidChange()
+          changesSinceMayHaveChanged()
           logger.info(
             "Applied generation \(update.document.generation): prefetch \((prefetched - received).milliseconds) ms, apply \((ContinuousClock.now - prefetched).milliseconds) ms, \(update.document.rows.count) rows")
         } else {

@@ -82,6 +82,10 @@ final class FileHeaderView: NSView {
   private let commentButton = NSButton()
   /// Called with the file's index when the comment button is clicked.
   var onComment: ((Int) -> Void)?
+  /// Whether the header offers its comment button.
+  var showsCommentButton = true {
+    didSet { commentButton.isHidden = !showsCommentButton }
+  }
 
   override init(frame: NSRect) {
     super.init(frame: frame)

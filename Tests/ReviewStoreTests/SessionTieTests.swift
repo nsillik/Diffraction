@@ -112,6 +112,25 @@ struct SessionTieTests {
     #expect(rounds.map(\.deliveredTo) == ["s1", nil])
   }
 
+  /// Path lists are stored as compact JSON in every build, and read back.
+  @Test func aRoundStoresItsPathsCompactly() async throws {
+    let review = try await store.startReview(for: .sample, base: sampleBase)
+    let round = try await store.send(
+      review.id, headCommit: nil,
+      record: ReviewStore.RoundRecord(
+        snapshot: SnapshotResult(tree: ObjectID(String(repeating: "e", count: 40)), contentNotKept: []),
+        changedAfterViewing: ["a.swift", "b/c d.txt"], changedAfterViewingUnknown: true))
+    let stored = try await store.database.read { db in
+      try String.fetchAll(
+        db, sql: "SELECT contentNotKept FROM rounds WHERE id = ? UNION ALL SELECT changedAfterViewing FROM rounds WHERE id = ?",
+        arguments: [round.id.rawValue, round.id.rawValue])
+    }
+    #expect(stored == ["[]", #"["a.swift","b\/c d.txt"]"#])
+    let read = try #require(try await store.rounds(of: review.id).first)
+    #expect(read.changedAfterViewing == ["a.swift", "b/c d.txt"])
+    #expect(read.changedAfterViewingUnknown)
+  }
+
   @Test func theWindowSeesRoundsAndTheTiedSession() async throws {
     let review = try await store.startReview(for: .sample, base: sampleBase, launchedBy: launcher)
     _ = try await store.addComment(.review, body: "First", to: review)

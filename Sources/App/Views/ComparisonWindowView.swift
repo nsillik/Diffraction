@@ -9,7 +9,7 @@ struct ComparisonWindowView: View {
   var body: some View {
     NavigationSplitView {
       SidebarView(
-        model: model.sidebar, content: model.content, liveUpdatesProblem: model.liveUpdatesProblem,
+        model: model.activeSidebar, content: model.content, liveUpdatesProblem: model.liveUpdatesProblem,
         reviewSummary: model.review?.summary,
         lastSend: model.review?.lastSend,
         deliveryState: model.review?.deliveryState,
@@ -26,7 +26,11 @@ struct ComparisonWindowView: View {
         if let review = model.review {
           ReviewInspector(
             threads: review.threads, rounds: review.roundSummaries, problem: review.problem,
-            select: { review.jump(to: $0) },
+            select: { thread in
+              // Threads sit in the review's diff, so reading one leaves the changes since the round.
+              model.showWholeReview()
+              review.jump(to: thread)
+            },
             commentOnReview: { review.commentOnReview() })
         } else {
           InspectorPlaceholderView()
@@ -38,20 +42,30 @@ struct ComparisonWindowView: View {
     .navigationSubtitle(model.subtitle)
     .toolbar {
       ToolbarItemGroup(placement: .principal) {
+        Toggle(
+          isOn: Binding(get: { model.changesSince != nil }, set: { _ in model.changesSinceToggled() })
+        ) {
+          Label("Changes Since Last Round", systemImage: "clock.arrow.circlepath")
+        }
+        .toggleStyle(.button)
+        .disabled(!model.canShowChangesSince)
+        .help(
+          model.changesSince == nil
+            ? "Show only what changed since you last sent the review" : "Show the whole review again")
         Button {
-          model.diff?.previousChange()
+          model.activeDiff?.previousChange()
         } label: {
           Label("Previous Change", systemImage: "chevron.up")
         }
         .help("Go to the previous change")
-        .disabled(model.diff?.canGoToPreviousChange != true)
+        .disabled(model.activeDiff?.canGoToPreviousChange != true)
         Button {
-          model.diff?.nextChange()
+          model.activeDiff?.nextChange()
         } label: {
           Label("Next Change", systemImage: "chevron.down")
         }
         .help("Go to the next change")
-        .disabled(model.diff?.canGoToNextChange != true)
+        .disabled(model.activeDiff?.canGoToNextChange != true)
       }
       ToolbarItem(placement: .primaryAction) {
         Button {
@@ -279,6 +293,14 @@ struct DiffDetailView: View {
   let model: ComparisonWindowModel
 
   var body: some View {
+    if let since = model.changesSince {
+      ChangesSinceView(model: since, showWholeReview: { model.showWholeReview() })
+    } else {
+      reviewDiff
+    }
+  }
+
+  @ViewBuilder private var reviewDiff: some View {
     switch model.content {
     case .loading:
       ProgressView("Loading Diff…")
@@ -319,5 +341,74 @@ struct InspectorPlaceholderView: View {
       systemImage: "text.bubble",
       description: Text("Comments appear here once the diff has loaded.")
     )
+  }
+}
+
+/// "Changes since my review": what changed after the latest round was sent, with a banner that says which
+/// round and what to keep in mind (see docs/agentic-features.md, "Changes since my review").
+struct ChangesSinceView: View {
+  let model: ChangesSinceModel
+  let showWholeReview: () -> Void
+
+  var body: some View {
+    VStack(spacing: 0) {
+      banner
+      Divider()
+      content
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+  }
+
+  private var banner: some View {
+    HStack(alignment: .top, spacing: 12) {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(title)
+          .font(.headline)
+        ForEach(model.notes, id: \.self) { note in
+          Text(note)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      Spacer(minLength: 8)
+      if model.isLoading && model.diff != nil {
+        ProgressView()
+          .controlSize(.small)
+          .accessibilityLabel("Comparing again")
+      }
+      Button("Show Whole Review", action: showWholeReview)
+        .help("Go back to the review's whole diff")
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 10)
+    .background(.background)
+    .accessibilityElement(children: .contain)
+  }
+
+  private var title: String {
+    let time = model.round.sentAt.formatted(.dateTime.hour().minute())
+    return "Changes since round \(model.round.number), sent at \(time)"
+  }
+
+  @ViewBuilder private var content: some View {
+    if let problem = model.problem {
+      ContentUnavailableView {
+        Label("Cannot Compare", systemImage: "exclamationmark.triangle")
+      } description: {
+        Text(problem)
+      }
+    } else if let diff = model.diff {
+      if diff.document.files.isEmpty {
+        ContentUnavailableView(
+          "No Changes Since Round \(model.round.number)", systemImage: "checkmark.circle",
+          description: Text("The code is as it was when you sent the review."))
+      } else {
+        DiffView(model: diff)
+      }
+    } else {
+      ProgressView("Comparing…")
+        .controlSize(.small)
+    }
   }
 }

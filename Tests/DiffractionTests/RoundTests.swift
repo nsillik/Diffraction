@@ -16,7 +16,7 @@ extension WindowReviewModelTests {
     let (review, observer) = try await reviewWithADraft()
     defer { observer.cancel() }
 
-    await review.sendToAgent(headCommit: { "abc" }, unseenChanges: { ["later.swift"] })
+    await review.sendToAgent(headCommit: { "abc" }, unseenChanges: { UnseenChanges(paths: ["later.swift"]) })
     let saved = try #require(review.review)
     let round = try #require(try await store.rounds(of: saved.id).first)
     #expect(round.snapshotTree == Self.snapshotTree.rawValue)
@@ -89,6 +89,71 @@ extension WindowReviewModelTests {
     #expect(summaries[1].pickedUp?.hasPrefix("Picked up by fix auth at ") == true)
     #expect(summaries[1].commentCount == 1)
     #expect(summaries[0].commentCount == 0)
+  }
+
+  /// After a rescan, the round cannot list every unseen file, and says so.
+  @Test func aRescanSaysFilesMayHaveChanged() {
+    var round = Round(
+      id: RoundID(1), reviewID: ReviewID(1), number: 1, sentAt: Date(), snapshotTree: "t",
+      changedAfterViewingUnknown: true)
+    #expect(WindowReviewModel.notes(for: round) == ["Files may have changed after you last looked, before you sent."])
+    round.changedAfterViewing = ["a", "b"]
+    #expect(WindowReviewModel.notes(for: round) == ["2 or more files changed after you last looked, before you sent."])
+  }
+
+  /// "Changes since my review" compares the latest round with the diff on screen, snapshotted as a send does,
+  /// in a diff that offers no comments.
+  @Test func changesSinceCompareTheLatestRoundWithTheDiffNow() async throws {
+    sessions.live.setValue([])
+    let (review, observer) = try await reviewWithADraft()
+    defer { observer.cancel() }
+    await review.sendToAgent(headCommit: { nil }, unseenChanges: { UnseenChanges(paths: ["a.swift"]) })
+    await waitUntil { review.rounds.count == 1 }
+    changesSinceNotCompared.setValue(["image.png"])
+
+    let since = ChangesSinceModel(round: review.rounds[0], repositoryName: "project")
+    // The window makes the changes' diff in its own dependencies, as this does.
+    withTestDependencies { since.reload(review: review) }
+    await waitUntil { since.diff != nil && !since.isLoading }
+
+    let request = try #require(changesSinceRequests.value.first)
+    #expect(request.round == review.rounds[0])
+    #expect(request.current.document.files.map(\.path) == ["a.swift"])
+    #expect(request.current.texts["a.swift"] == Self.newText)
+    #expect(request.previous == nil)
+    let saved = try #require(review.review)
+    #expect(request.current.objectDirectory == store.objects.directory(for: saved))
+
+    #expect(since.diff?.allowsComments == false)
+    #expect(since.diff?.repository.objectDirectory == store.objects.directory(for: saved).path)
+    #expect(since.sidebar.files.map(\.path) == ["a.swift"])
+    #expect(since.problem == nil)
+    #expect(since.notes == [
+      "1 file changed after you last looked, before you sent. Their edits appear here.",
+      "Not compared, because their content was not kept: image.png.",
+    ])
+
+    // Comparing again follows the document shown, so its row ids continue.
+    withTestDependencies { since.reload(review: review) }
+    let requests = changesSinceRequests
+    // Read the observable state first, so a change to it wakes the wait.
+    await waitUntil { !since.isLoading && requests.value.count == 2 }
+    #expect(changesSinceRequests.value[1].previous?.generation == since.diff?.document.generation)
+  }
+
+  @Test func changesSinceSayWhyTheyCannotBeShown() async throws {
+    sessions.live.setValue([])
+    let (review, observer) = try await reviewWithADraft()
+    defer { observer.cancel() }
+    await review.sendToAgent(headCommit: { nil })
+    await waitUntil { review.rounds.count == 1 }
+    changesSinceFailure.setValue(ChangesSinceError.noSnapshot(round: 1))
+
+    let since = ChangesSinceModel(round: review.rounds[0], repositoryName: "project")
+    withTestDependencies { since.reload(review: review) }
+    await waitUntil { since.problem != nil && !since.isLoading }
+    #expect(since.problem == "Round 1 did not record the diff you sent, so there is nothing to compare.")
+    #expect(since.diff == nil)
   }
 
   /// Rounds sent before milestone 3 have no snapshot, and say so.

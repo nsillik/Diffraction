@@ -78,13 +78,23 @@ public enum RoundSnapshot {
         case .emptyTree: nil
         case let .commit(id), let .mergeBase(id, _, _): try await git.treeID(of: id, in: request.repository)
         }
+      let objects = ObjectStore(root: request.objectDirectory)
+      // Each binary is written as soon as it is read, so a send holds one at a time, not all of them.
+      var storedUnshown = 0
       let changes = await changes(for: request) { file, blob in
-        await readUnshown(file, blob: blob, request: request, reader: reader)
+        guard let bytes = await readUnshown(file, blob: blob, request: request, reader: reader) else { return false }
+        let existed = objects.contains(blob, in: request.objectDirectory)
+        guard (try? objects.writeBlob(bytes, format: request.format, into: request.objectDirectory)) == blob else {
+          return false
+        }
+        if !existed { storedUnshown += 1 }
+        return true
       }
-      let writer = SnapshotWriter(
-        objects: ObjectStore(root: request.objectDirectory), directory: request.objectDirectory, format: request.format
-      ) { ids in try await reader.contents(of: ids) }
-      let result = try await writer.write(base: base, changes: changes)
+      let writer = SnapshotWriter(objects: objects, directory: request.objectDirectory, format: request.format) { ids in
+        try await reader.contents(of: ids)
+      }
+      var result = try await writer.write(base: base, changes: changes)
+      result.objectsWritten += storedUnshown
       await reader.close()
       return result
     } catch {
@@ -95,10 +105,10 @@ public enum RoundSnapshot {
 
   /// The snapshot's changes to the base, one or two per file in the document.
   ///
-  /// `read` fetches the bytes of a side the diff does not show as text, such as a binary file, or returns nil
-  /// if they no longer match `blob`.
+  /// `store` keeps a side the diff does not show as text, such as a binary file, in the review's folder, and
+  /// returns false if its bytes no longer match `blob`.
   public static func changes(
-    for request: SnapshotRequest, read: (DiffFile, ObjectID) async -> [UInt8]?
+    for request: SnapshotRequest, store: (DiffFile, ObjectID) async -> Bool
   ) async -> [SnapshotChange] {
     var changes: [SnapshotChange] = []
     for file in request.document.files {
@@ -122,7 +132,7 @@ public enum RoundSnapshot {
       } else if case .text = file.content {
         content = request.texts[new.path].map { .bytes($0.storedBytes) } ?? .notKept
       } else {
-        content = await read(file, blob).map { .bytes($0) } ?? .notKept
+        content = await store(file, blob) ? .existing : .notKept
       }
       changes.append(.file(path: new.path, mode: new.mode, id: blob, content: content))
     }

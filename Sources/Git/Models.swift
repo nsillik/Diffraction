@@ -41,6 +41,10 @@ public struct Repository: Hashable, Sendable {
   /// then compare against it instead of HEAD, so an agent's commit changes nothing on screen (see
   /// docs/agentic-features.md, "Review model"). Nil follows HEAD.
   public var pinnedBase: ObjectID?
+  /// A review's object folder, which git reads before the repository's own objects, for comparing a review's
+  /// snapshots (see docs/agentic-features.md, "Snapshots"). Any object git wrote would land there, never in the
+  /// repository. Nil reads only the repository.
+  public var objectDirectory: String?
 
   public init(
     topLevel: String,

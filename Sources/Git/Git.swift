@@ -107,7 +107,18 @@ public struct Git: Sendable {
   /// Listing changes and loading documents never use the daemon, because each query creates and deletes a
   /// cookie file under `.git` (see docs/tech-stack.md, "Running git").
   public func output(_ arguments: [String], in repository: Repository) async throws(GitError) -> Data {
-    try await output(arguments, in: repository.topLevel, disablesFSMonitor: true)
+    try await reading(repository).output(arguments, in: repository.topLevel, disablesFSMonitor: true)
+  }
+
+  /// This git, set to read a repository's ``Repository/objectDirectory`` first, with the repository's own
+  /// objects as alternates, if it names one.
+  func reading(_ repository: Repository) -> Git {
+    guard let folder = repository.objectDirectory else { return self }
+    var git = self
+    git.additionalEnvironment["GIT_OBJECT_DIRECTORY"] = folder
+    git.additionalEnvironment["GIT_ALTERNATE_OBJECT_DIRECTORIES"] =
+      (repository.commonDirectory as NSString).appendingPathComponent("objects")
+    return git
   }
 }
 
