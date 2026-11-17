@@ -66,7 +66,7 @@ Each row holds both sides, so side-by-side alignment holds by construction.
 
 - TextKit 2 was rejected because two side-by-side text views estimate unseen heights differently and drift out of alignment.
 - The custom view must implement what a text view gives for free: selection behaviours, find, and accessibility.
-- Find uses the system find bar through a custom `NSTextFinderClient`.
+- Find was to use the system find bar through a custom `NSTextFinderClient`. Milestone 4 searches the whole changeset instead, with its own engine (see [Search](#search)), because text not yet loaded has to be searched too, and the find bar works one text client at a time.
 - Accessibility is the hardest part, and VoiceOver testing starts in the first diff milestone.
 - The spike estimated 9 to 10 weeks to bring the custom view to v1 quality.
 
@@ -222,6 +222,18 @@ Benchmark runs on 2026-11-16 measured both layouts on the `edits` sample at 100,
 
 - Each unified row draws one side, so it draws less per row than side by side, though there are 19% more rows.
 - Switching layouts redraws every row on screen, because each row's geometry changes, and lays out every row again. It took just over one 60 Hz frame at this size, once per switch.
+
+### Search
+
+The code is `DiffSearch` and `DiffViewModel+Search.swift`.
+
+- A search reads every text side a line row shows: the sides already loaded, and the rest through `DiffClient`, four at a time, off the main actor. It does not add them to the model's loaded text.
+- It scans each line row in order with `NSString` case-insensitive search, so ranges are UTF-16 offsets, as the view draws them: a change row on each of its sides, and a context row once, on its new side.
+- Matches are a sorted array of row, side, and range. The view finds a row's matches by binary search, and they join the row's text marks, so a row redraws only when its marks change.
+- Typing waits 120 ms on the injected clock before searching. A new query cancels the search running.
+- Every document change that keeps the query searches again at once. The current match is kept by file path, side, line, and position, since its row moves.
+- Matches are outlined in an amber colour with 3:1 contrast against every line background, and the current match is also filled. The fills are in the highlighter's theme, so every syntax colour is checked against them.
+- Searching 100,020 diff lines (`edits:100000`) took 43 to 59 ms, and a query stopping at the 50,000-match cap 49 to 62 ms, in Release at a load average of 24. Fast scrolling with every match marked missed 9 to 19 frames of 600, against 7 to 10 with no search in the same runs, p95 7.5 to 8.1 ms.
 
 The colours are four fixed palettes: light, dark, and an increased-contrast variant of each.
 
@@ -437,7 +449,7 @@ It ran on 2026-11-15 on an Apple M4 Max under macOS 27, with load averages of 12
 - It has one palette each for light, dark, and both with Increase Contrast.
 - A palette maps a few base colours onto every `HighlightStyle`. Styles without a colour use the text colour.
 - Every colour reaches 4.5:1 contrast, or 7:1 with Increase Contrast, the WCAG AA and AAA targets. Each colour has a little margin above its target.
-- Contrast is checked against the text background, the added and removed line backgrounds, and the added and removed word backgrounds the palette names. A test checks every pair.
+- Contrast is checked against the text background, the added and removed line backgrounds, the added and removed word backgrounds, and the current search match's background the palette names. A test checks every pair.
 - The diff view must keep its line tints at least as light as those backgrounds in light mode, or as dark in dark mode, or rerun the check.
 - Xcode's dark comment colour reached only 3.96:1 against `#1E1E1E`, so the dark comment is lighter.
 - Headings and strong text are also bold, and emphasis is italic, so colour never carries meaning alone.
