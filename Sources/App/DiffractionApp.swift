@@ -86,7 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     if let path = SampleLaunch.repositoryToOpen {
       logger.info("Bare launch with -DiffractionOpen; opening \(path, privacy: .public)")
-      coordinator.openDevelopmentWindow(path: path)
+      coordinator.openDevelopmentWindow(path: path, comparison: SampleLaunch.comparisonToOpen)
       return
     }
     logger.info("Bare launch; offering to open a repository")

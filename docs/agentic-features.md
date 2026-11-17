@@ -214,7 +214,9 @@ The code is `ChangesSince` in `Sources/ReviewStore/Snapshots`, and `ChangesSince
 - A path either round could not keep, such as a binary that changed between display and Send, is not compared. The round's entry is set to the current one, so git never reads the missing object, and the banner lists the path. A collapsed untracked folder is in neither tree, and the banner lists it too.
 - The comparison follows the review's diff: it runs again after each refresh and after each send, always against the latest round. One runs at a time, and changes that arrive meanwhile run one more.
 - The banner names the round and when it was sent, and adds the round's labels: the agent was working, files changed after the user last looked, and paths not compared.
-- The sidebar lists the changed files. Comments belong to the review's diff, so this diff offers none, and picking a thread in the inspector goes back to the review.
+- The sidebar lists the changed files. Picking a thread in the inspector goes back to the review.
+- Comments go on the new side, which is the review's new side, so a comment written here is a comment on the review's diff and shows in both. A line removed since the round cannot take one, and says why (see [user experience](ux.md#comments-in-other-diffs)).
+- The window's review model attaches this diff as a second one: it gets every thread and composer the review's diff gets, except line threads on the old side, and its comment requests open composers here, keeping the text they were started on from this diff.
 - A round without a snapshot, sent before milestone 3 or whose snapshot failed, says there is nothing to compare.
 
 | Check | Result |

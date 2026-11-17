@@ -121,6 +121,10 @@ final class CommentTextView: NSTextView {
     isAutomaticDashSubstitutionEnabled = false
     isAutomaticTextReplacementEnabled = false
     isContinuousSpellCheckingEnabled = true
+    // No Writing Tools. The system floats a button beside the field, and a thread moves by its container's
+    // origin as rows above it grow, so the field's own frame never changes and the button was left behind
+    // where the field had been. `.limited` still shows it.
+    writingToolsBehavior = .none
     wantsLayer = true
     layer?.cornerRadius = 4
     layer?.borderWidth = 1

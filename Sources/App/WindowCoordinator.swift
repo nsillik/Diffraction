@@ -94,8 +94,8 @@ final class WindowCoordinator {
 
   /// Opens a repository named with `-DiffractionOpen` in development. The person who launched the app chose it,
   /// so it opens without the trust prompt, and is not added to the trusted list, which belongs to the user.
-  func openDevelopmentWindow(path: String) {
-    openWindow(path: canonicalPath(path), comparison: .workingTree)
+  func openDevelopmentWindow(path: String, comparison: Comparison = .workingTree) {
+    openWindow(path: canonicalPath(path), comparison: comparison)
   }
 
   /// Opens a window for the sample document, which needs no repository or trust (see ``SampleLaunch``).

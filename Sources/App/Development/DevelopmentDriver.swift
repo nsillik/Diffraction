@@ -25,6 +25,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `appearance:dark`, `appearance:light`, `appearance:dark-contrast`, `appearance:light-contrast` | Sets the app's appearance. |
 /// | `size:1500,800` | Resizes the window's content. |
 /// | `wait:0.5` | Waits that many seconds. |
+/// | `shot-popover:/path.png` | Captures the popover that shows, such as why a line cannot take a comment. |
 /// | `shot:/path.png` | Captures the window with `screencapture`. |
 /// | `snap:/path.png` | Renders the window's content in process, which works while the screen is locked. |
 /// | `snap-frame:/path.png` | Renders the whole window, toolbar included, in process. |
@@ -94,6 +95,13 @@ enum DevelopmentDriver {
         let size = numbers(argument)
         window.setContentSize(NSSize(width: size[0], height: size[1]))
       case "shot": capture(window, to: argument)
+      case "shot-popover":
+        // A popover is a window of its own, so neither `shot` nor `snap` includes it.
+        if let popover = NSApp.windows.first(where: { $0.isVisible && $0.className.contains("Popover") }) {
+          capture(popover, to: argument)
+        } else {
+          logger.error("shot-popover: no popover")
+        }
       case "snap": snapshot(window, to: argument)
       case "snap-frame": snapshot(window, to: argument, wholeFrame: true)
       case "snap-sheet":
@@ -161,6 +169,15 @@ enum DevelopmentDriver {
     await thread.replyTapped()
   }
 
+  /// Where the pointer is over the driven window, in the same coordinates as `click:`.
+  private static func mouseInWindow() -> String {
+    guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil && !$0.className.contains("Popover") }),
+      let content = window.contentView
+    else { return "no window" }
+    let point = window.mouseLocationOutsideOfEventStream
+    return "\(Int(point.x)),\(Int(content.bounds.height - point.y))"
+  }
+
   /// Writes the footer's send line and the toolbar's session button, which `snap` cannot draw under glass.
   private static func writeSendState(of model: ComparisonWindowModel, to path: String) {
     guard let review = model.review else { return }
@@ -169,7 +186,11 @@ enum DevelopmentDriver {
       "Session button: \(review.targetDescription)",
       "Prominent button: \(button.isApprove ? "Approve" : "Send to Agent"), \(button.isEnabled ? "enabled, prominent" : "disabled, plain bordered")",
       "App active: \(NSApp.isActive), window key: \(NSApp.keyWindow != nil)",
+      "Mouse in window, from the top left: \(mouseInWindow())",
     ]
+    for other in NSApp.windows where other.isVisible {
+      lines.append("Window: \(other.className) \(Int(other.frame.minX)),\(Int(other.frame.minY)) \(Int(other.frame.width))x\(Int(other.frame.height)) level \(other.level.rawValue)")
+    }
     switch review.lastSend {
     case let .pushed(round, session, approval)?:
       lines.append(
@@ -486,7 +507,7 @@ enum DevelopmentDriver {
   private static func writeViewTree(of window: NSWindow, to path: String) {
     var lines: [String] = []
     func walk(_ view: NSView, depth: Int) {
-      guard depth < 14 else { return }
+      guard depth < 40 else { return }
       let frame = view.convert(view.bounds, to: nil)
       lines.append(String(repeating: "  ", count: depth) + "\(type(of: view)) \(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))\(view.isHidden ? " hidden" : "")")
       for subview in view.subviews { walk(subview, depth: depth + 1) }

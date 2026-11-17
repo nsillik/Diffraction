@@ -276,6 +276,12 @@ Benchmark runs on 2026-11-17 measured three sizes on `edits:100000` (100,020 dif
 - Two more runs of 12 and 32 points, at load averages of 35 to 76, missed 14 to 95 and 17 to 280 frames of fast scrolling, with three-frame jumps of 42 to 91 ms at both sizes. Load dominated them, and they need a rerun on a quiet machine.
 - The long-lines sample misses more on horizontal flings at 32 points, 301 frames of 600 against 165 at 12, because more of its lines are wider than the 4,096 points a bitmap holds whole. That is the open question on [horizontal flings](#open-questions).
 
+### Comment policy
+
+- A `DiffViewModel` has a `CommentPolicy`: everything, the new side only with a reason for removed lines, or nothing with a reason. `c`, a click on a line number, and the gutter's `+` resolve through it, so they agree.
+- On the new side only, a request on the old side of unchanged lines becomes one on their new side. A range that includes a removed line is refused as a whole.
+- A refused request tells the view, which shows the reason in a transient popover at the line and posts it to VoiceOver. The gutter's button on such a line is a dimmed `nosign` whose tooltip is the reason.
+
 ## Inline threads
 
 A follow-up spike on 2026-11-14 tested comment threads inside the custom view.
