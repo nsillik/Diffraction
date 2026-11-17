@@ -2,8 +2,10 @@ import AppKit
 import CoreText
 import Git
 
-/// Fonts and fixed sizes for the diff, and the horizontal layout of the two sides.
+/// Fonts and sizes for the diff, and the horizontal layout of the two sides. Everything scales with the
+/// font's size: row heights, the gutter, the change marks, and the file headers.
 struct DiffMetrics {
+  let diffFont: DiffFont
   let font: CTFont
   let boldFont: CTFont
   let gutterFont: CTFont
@@ -13,24 +15,36 @@ struct DiffMetrics {
   let advance: CGFloat
   let gutterAdvance: CGFloat
   let rows: RowMetrics
+  /// The file header's path size; its other labels are a point smaller.
+  let headerFontSize: CGFloat
   /// Space between the gutter and the text, and after the end of the text.
   let textInset: CGFloat = 8
-  let markWidth: CGFloat = 16
+  /// The column of the `+` and `−` marks, wide enough for a bold mark at any size.
+  let markWidth: CGFloat
   let numberPadding: CGFloat = 8
   let separatorWidth: CGFloat = 1
 
-  init(fontSize: CGFloat = 12) {
-    let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular) as CTFont
+  init(font diffFont: DiffFont = .standard) {
+    self.diffFont = diffFont
+    let size = diffFont.size
+    let faces = diffFont.faces(size: size)
+    let font = faces.regular
     self.font = font
-    boldFont = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .semibold) as CTFont
-    gutterFont = NSFont.monospacedDigitSystemFont(ofSize: fontSize - 1, weight: .regular) as CTFont
+    boldFont = faces.bold
+    gutterFont = diffFont.faces(size: size - 1).regular
     ascent = CTFontGetAscent(font)
     descent = CTFontGetDescent(font)
     advance = Self.advance(of: "0", in: font)
     gutterAdvance = Self.advance(of: "0", in: gutterFont)
+    markWidth = max(16, ceil(advance * 1.6))
     let lineHeight = ceil(ascent + descent + CTFontGetLeading(font)) + 5
+    headerFontSize = size
+    // 34 points at the standard size, as before the font could change, and room for the path's line above it.
+    let pathFont = NSFont.systemFont(ofSize: size, weight: .semibold)
+    let headerHeight = max(34, ceil(pathFont.ascender - pathFont.descender + pathFont.leading) + 18)
     rows = RowMetrics(
-      lineHeight: lineHeight, headerHeight: 34, collapsedHeight: lineHeight + 8, noticeHeight: lineHeight * 2 + 8)
+      lineHeight: lineHeight, headerHeight: headerHeight, collapsedHeight: lineHeight + 8,
+      noticeHeight: lineHeight * 2 + 8)
   }
 
   var lineHeight: CGFloat { rows.lineHeight }

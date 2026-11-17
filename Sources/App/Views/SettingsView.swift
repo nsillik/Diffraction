@@ -1,3 +1,4 @@
+import DiffViewer
 import Git
 import ReviewStore
 import SwiftUI
@@ -120,6 +121,8 @@ struct CommandLineSettingsView: View {
             .font(.caption.monospaced())
             .textSelection(.enabled)
         }
+      } header: {
+        Text("Diff")
       } footer: {
         VStack(alignment: .leading, spacing: 8) {
           if let message = model.installMessage {
@@ -152,9 +155,48 @@ struct CommandLineSettingsView: View {
 /// How the window shows the diff.
 struct GeneralSettingsView: View {
   @AppStorage(SidebarView.fullTreeKey) private var showsFullTree = false
+  @AppStorage(DiffFont.familyKey) private var fontFamily = ""
+  @AppStorage(DiffFont.sizeKey) private var fontSize = Double(DiffFont.defaultSize)
+  @State private var families: [String] = []
+
+  private var font: DiffFont { DiffFont(family: fontFamily, size: CGFloat(fontSize)) }
 
   var body: some View {
     Form {
+      Section {
+        Picker("Font", selection: $fontFamily) {
+          Text("System Monospaced").tag("")
+          if !fontFamily.isEmpty, !families.contains(fontFamily) {
+            Text(families.isEmpty ? fontFamily : "\(fontFamily) (not installed)").tag(fontFamily)
+          }
+          if !families.isEmpty { Divider() }
+          ForEach(families, id: \.self) { family in
+            Text(family).tag(family)
+          }
+        }
+        Picker(
+          "Size",
+          selection: Binding(get: { Double(font.size) }, set: { fontSize = $0 })
+        ) {
+          ForEach(DiffFont.sizes, id: \.self) { size in
+            Text("\(Int(size)) pt").tag(Double(size))
+          }
+        }
+        LabeledContent("Preview") {
+          Text(verbatim: "if total >= 0 { return \"0O 1lI\" }")
+            .font(Font(font.nsFont))
+            .lineLimit(1)
+            .textSelection(.enabled)
+        }
+      } header: {
+        Text("Diff")
+      } footer: {
+        Text(
+          "Only fixed-pitch fonts are listed. Comment threads follow the size, and the sidebar and toolbar follow the system's. View › Bigger (⌘+), Smaller (⌘−), and Actual Size (⌘0) change the size too."
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      }
       Section {
         Toggle("Show folders as a full tree", isOn: $showsFullTree)
       } footer: {
@@ -166,6 +208,7 @@ struct GeneralSettingsView: View {
       }
     }
     .formStyle(.grouped)
+    .task { families = await DiffFont.fixedPitchFamilies() }
   }
 }
 

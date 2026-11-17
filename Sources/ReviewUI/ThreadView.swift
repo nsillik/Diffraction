@@ -38,7 +38,7 @@ public struct ThreadView: View {
         .padding(10)
         if let error = model.errorMessage {
           Text(error)
-            .font(.callout)
+            .commentFont(size: 12)
             .foregroundStyle(.red)
             .padding(.horizontal, 10)
             .padding(.bottom, 8)
@@ -61,15 +61,15 @@ public struct ThreadView: View {
         model.toggleCollapsed()
       } label: {
         Image(systemName: model.isCollapsed ? "chevron.right" : "chevron.down")
-          .frame(width: 12)
+          .commentSymbol(width: 12)
       }
       .buttonStyle(.borderless)
       .accessibilityLabel(model.isCollapsed ? "Expand thread" : "Collapse thread")
       Text(model.comment.id.description)
-        .font(.system(size: 11, design: .monospaced))
+        .commentFont(size: 11, design: .monospaced)
         .foregroundStyle(.secondary)
       Text(model.anchorDescription)
-        .font(.system(size: 11))
+        .commentFont(size: 11)
         .foregroundStyle(.secondary)
         .lineLimit(1)
         .truncationMode(.head)
@@ -83,7 +83,7 @@ public struct ThreadView: View {
       Spacer(minLength: 8)
       if model.isCollapsed {
         Text(model.thread.replies.isEmpty ? "" : "\(model.thread.replies.count + 1) messages")
-          .font(.system(size: 11))
+          .commentFont(size: 11)
           .foregroundStyle(.secondary)
       }
       statusButton
@@ -109,7 +109,7 @@ public struct ThreadView: View {
         }
       }
     }
-    .controlSize(.small)
+    .commentControlSize()
     .padding(.horizontal, 10)
     .padding(.vertical, 6)
   }
@@ -136,7 +136,7 @@ public struct ThreadView: View {
         Button("Save") { Task { await model.saveEditTapped() } }
           .disabled(model.isWorking || model.editDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }
-      .controlSize(.small)
+      .commentControlSize()
     }
   }
 
@@ -153,7 +153,7 @@ public struct ThreadView: View {
           Button("Reply") { Task { await model.replyTapped() } }
             .disabled(model.isWorking || model.replyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-        .controlSize(.small)
+        .commentControlSize()
       }
     }
     .padding(10)
@@ -172,7 +172,7 @@ public struct ComposerView: View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 6) {
         Text(model.title)
-          .font(.system(size: 11))
+          .commentFont(size: 11)
           .foregroundStyle(.secondary)
           .lineLimit(1)
           .truncationMode(.head)
@@ -186,18 +186,18 @@ public struct ComposerView: View {
         model.escapePressed()
       }
       if let error = model.errorMessage {
-        Text(error).font(.callout).foregroundStyle(.red)
+        Text(error).commentFont(size: 12).foregroundStyle(.red)
       }
       HStack {
         Text("\u{2318}\u{21A9} to comment, Esc to close and keep the text")
-          .font(.system(size: 11))
+          .commentFont(size: 11)
           .foregroundStyle(.secondary)
         Spacer()
         Button("Cancel") { model.cancelTapped() }
         Button("Comment") { Task { await model.submitTapped() } }
           .disabled(!model.canSubmit)
       }
-      .controlSize(.small)
+      .commentControlSize()
     }
     .padding(10)
     .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .controlBackgroundColor)))
@@ -220,19 +220,19 @@ struct MessageView<Content: View>: View {
       HStack(spacing: 6) {
         Image(systemName: author == .agent ? "sparkles" : "person.fill")
           .foregroundStyle(author == .agent ? Color.purple : Color.accentColor)
-          .frame(width: 14)
+          .commentSymbol(width: 14)
           .accessibilityHidden(true)
         Text(author == .agent ? "Agent" : "You")
-          .font(.system(size: 11, weight: .semibold))
+          .commentFont(size: 11, weight: .semibold)
         Text(date, format: .relative(presentation: .named))
-          .font(.system(size: 10))
+          .commentFont(size: 10)
           .foregroundStyle(.secondary)
         if edited {
-          Text("edited").font(.system(size: 10)).foregroundStyle(.secondary)
+          Text("edited").commentFont(size: 10).foregroundStyle(.secondary)
         }
       }
       content()
-        .font(.system(size: 12))
+        .commentFont(size: 12)
         .textSelection(.enabled)
     }
     .accessibilityElement(children: .combine)
@@ -268,7 +268,7 @@ struct Badge: View {
 
   var body: some View {
     Text(text)
-      .font(.system(size: 10, weight: .semibold))
+      .commentFont(size: 10, weight: .semibold)
       .padding(.horizontal, 6)
       .padding(.vertical, 2)
       .foregroundStyle(color)
