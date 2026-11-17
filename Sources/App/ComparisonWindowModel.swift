@@ -81,6 +81,12 @@ final class ComparisonWindowModel {
   private(set) var layout: DiffDocument.Layout
   /// Generated files and lockfiles the reader chose to see in this window, by path.
   private(set) var shownGeneratedPaths: Set<String> = []
+  /// Paths with line comments. Their generated files load in full too, so a repository's `.gitattributes`
+  /// can never hide a comment or make it outdated.
+  private(set) var lineCommentPaths: Set<String> = []
+
+  /// Every generated file to load in full: the ones the reader showed, and the ones with line comments.
+  private var effectiveShownGeneratedPaths: Set<String> { shownGeneratedPaths.union(lineCommentPaths) }
 
   /// Where the last layout chosen is remembered, so new windows open with it. Only views write it, so tests
   /// that drive the model never change the app's preference.
@@ -318,6 +324,10 @@ final class ComparisonWindowModel {
           guard let self else { return }
           Task { await self.pin(base) }
         }
+        review.lineCommentPathsChanged = { [weak self] paths in
+          guard let self else { return }
+          Task { await self.lineCommentPathsChanged(paths) }
+        }
         self.review = review
         reviewCreatedContinuation.yield()
         loadViewedMarks(key)
@@ -331,7 +341,7 @@ final class ComparisonWindowModel {
         }
       }
       repository.ignoresWhitespace = ignoresWhitespace
-      repository.shownGeneratedPaths = shownGeneratedPaths
+      repository.shownGeneratedPaths = effectiveShownGeneratedPaths
       self.repository = repository
       if refresher == nil {
         refresher = refreshClient.refresher(repository, comparison)
@@ -611,14 +621,31 @@ final class ComparisonWindowModel {
   }
 
   /// Shows a collapsed generated file's diff, from its Show Diff button. The refresher is replaced so its
-  /// jobs show it too, and the window reloads, keeping the reader's place.
+  /// jobs show it too, and the window reloads, keeping the reader's place, as does a commit's diff on screen.
   func generatedFileShown(_ path: String) async {
     guard !shownGeneratedPaths.contains(path) else { return }
     shownGeneratedPaths.insert(path)
+    await applyShownGeneratedPaths()
+  }
+
+  /// The review's line comments changed. A generated file that now has one, and is collapsed, is shown.
+  func lineCommentPathsChanged(_ paths: Set<String>) async {
+    let wasShown = effectiveShownGeneratedPaths
+    lineCommentPaths = paths
+    guard !effectiveShownGeneratedPaths.subtracting(wasShown).isEmpty else { return }
+    let collapsed = Set(
+      (diff?.document.files ?? []).filter { if case .generated = $0.content { true } else { false } }.map(\.path))
+    // Before the first load, the load itself shows them.
+    guard diff == nil || !collapsed.isDisjoint(with: paths) else { return }
+    await applyShownGeneratedPaths()
+  }
+
+  private func applyShownGeneratedPaths() async {
     guard var repository else { return }
-    repository.shownGeneratedPaths = shownGeneratedPaths
+    repository.shownGeneratedPaths = effectiveShownGeneratedPaths
     self.repository = repository
     await replaceRefresherAndReload(refreshClient.refresher(repository, comparison))
+    if let commitDiff { await commitDiff.reload(repository: repository) }
   }
 
   /// Shows or hides whitespace changes. The refresher is replaced so that its jobs agree, and the window

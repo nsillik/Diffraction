@@ -484,7 +484,9 @@ final class DiffDocumentView: NSView {
       return "Submodule changed from \(old) to \(new)."
     case .unavailable: return "Content not available locally, and not fetched."
     case let .generated(added, removed):
-      return "Generated file, collapsed: +\(added.formatted()) \u{2212}\(removed.formatted())"
+      // Zero counts are left out, as the header leaves them out.
+      let counts = [added > 0 ? "+\(added.formatted())" : nil, removed > 0 ? "\u{2212}\(removed.formatted())" : nil]
+      return "Generated file, collapsed: " + (counts.compactMap { $0 }.joined(separator: " ").nonEmpty ?? "no changed lines")
     case .unmerged: return "Unresolved merge conflict. Resolve it to see the staged change."
     case .text: return ""
     }
@@ -874,3 +876,7 @@ extension DiffDocumentView: NSMenuItemValidation {
   }
 }
 
+
+extension String {
+  fileprivate var nonEmpty: String? { isEmpty ? nil : self }
+}

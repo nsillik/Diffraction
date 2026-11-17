@@ -29,7 +29,10 @@ extension Git {
 
   /// The paths among these that are generated: marked `linguist-generated`, or named like a lockfile and
   /// not marked `-linguist-generated`. As few `check-attr` calls as the byte bound allows, which write nothing.
-  func generatedPaths(_ paths: [String], in repository: Repository) async -> Set<String> {
+  ///
+  /// With `source`, such as a range's head commit, the attributes are read from that commit, as git 2.40
+  /// and later allow; an older git reads the working tree's.
+  func generatedPaths(_ paths: [String], in repository: Repository, source: ObjectID? = nil) async -> Set<String> {
     var generated = Set<String>()
     var decided = Set<String>()
     var chunks: [[String]] = [[]]
@@ -44,9 +47,11 @@ extension Git {
       bytes += size
     }
     for chunk in chunks where !chunk.isEmpty {
-      guard let output = try? await run(["check-attr", "-z", "linguist-generated", "--"] + chunk, in: repository),
-        output.status == 0
-      else { continue }
+      let arguments = ["check-attr", "-z", "linguist-generated", "--"] + chunk
+      var output = try? await run(
+        source.map { ["check-attr", "--source=\($0.rawValue)"] + arguments.dropFirst() } ?? arguments, in: repository)
+      if source != nil, output?.status != 0 { output = try? await run(arguments, in: repository) }
+      guard let output, output.status == 0 else { continue }
       // Triples of path, attribute, value.
       let fields = Git.nullSeparated(output.standardOutput)
       for index in stride(from: 0, to: fields.count - 2, by: 3) {

@@ -95,6 +95,22 @@ import Testing
     #expect(document.file("Package.resolved")?.hunks.count == 1)
   }
 
+  /// A range ending at a commit reads that commit's `.gitattributes`, not the working tree's.
+  @Test func aRangeUsesItsHeadCommitsAttributes() async throws {
+    let repo = try await TestRepository()
+    try repo.write("data/table.txt", "a\n")
+    try await repo.commitAll("Start")
+    try await repo.run("checkout", "-q", "-b", "feature")
+    try repo.write("data/table.txt", "b\n")
+    try repo.write(".gitattributes", "data/** linguist-generated\n")
+    try await repo.commitAll("Regenerate")
+    try await repo.run("checkout", "-q", "-")
+    // The working tree, on the first branch, has no `.gitattributes`.
+    let repository = try await repo.locate()
+    let document = try await repo.git.loadDocument(.revision("HEAD..feature"), in: repository)
+    #expect(document.file("data/table.txt")?.content == .generated(added: 1, removed: 1))
+  }
+
   // MARK: Issue #24
 
   @Test func anUntrackedFolderThatReplacesADeletedFileIsListed() async throws {

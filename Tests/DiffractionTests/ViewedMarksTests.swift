@@ -76,3 +76,79 @@ import Testing
     }
   }
 }
+
+/// A line comment on a generated file keeps its lines: the window loads that file in full, so a repository's
+/// `.gitattributes` cannot collapse a comment out of the diff.
+@MainActor
+@Suite struct GeneratedCommentTests {
+  let folder: URL
+  let store: ReviewStore
+  let repository = Repository(
+    topLevel: "/work/project", gitDirectory: "/work/project/.git", commonDirectory: "/work/project/.git",
+    head: .branch("main", commit: "abc"), disablesFSMonitor: true)
+  nonisolated static let lockBytes = Array("{\n  \"a\": 1\n}\n".utf8)
+  nonisolated static let lock = FileContent(id: GitHash.blobID(lockBytes), utf8: lockBytes)
+
+  init() throws {
+    folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("GeneratedCommentTests-\(UUID().uuidString)")
+    store = try ReviewStore.open(at: StoreLocation(directory: folder), role: .app)
+  }
+
+  /// package-lock.json, collapsed unless the repository value asks for it in full.
+  nonisolated static func document(_ repository: Repository, following: DiffDocument?) -> DiffDocument {
+    var builder = DiffDocumentBuilder(
+      comparison: ResolvedComparison(
+        comparison: .workingTree, base: .commit(ObjectID(String(repeating: "a", count: 40))), head: .workingTree),
+      generation: following.map { $0.generation + 1 } ?? 0, firstRowID: following?.nextRowID ?? RowID(0))
+    let new = FileSide(path: "package-lock.json", mode: .regular, blob: lock.id, lineCount: 3)
+    if repository.shownGeneratedPaths.contains("package-lock.json") {
+      builder.appendTextFile(
+        status: .added, old: nil, new: new,
+        hunks: [.init(oldStart: 0, oldCount: 0, newStart: 1, newCount: 3, lines: [.added, .added, .added])])
+    } else {
+      builder.appendFile(status: .added, old: nil, new: new, content: .generated(added: 3, removed: 0))
+    }
+    return builder.build()
+  }
+
+  @Test func aGeneratedFileWithALineCommentLoadsInFull() async throws {
+    let key = ReviewKey(repository: repository, comparison: .workingTree)
+    try await withDependencies { $0.date.now = Date(timeIntervalSince1970: 1_800_000_000) } operation: {
+      let review = try await store.startReview(for: key, base: ObjectID(String(repeating: "a", count: 40)))
+      _ = try await store.addComment(
+        .lines(path: "package-lock.json", side: .new, lines: 2...2, content: Self.lock), body: "Why this pin?", to: review)
+    }
+    let repository = repository
+    let store = store
+    let loads = LockIsolated<[Bool]>([])
+    await withDependencies {
+      $0.git = GitClient(locateRepository: { _ in repository }, changedFiles: { _, _ in [] })
+      $0.diff = DiffClient(
+        document: { repository, _, following in
+          loads.withValue { $0.append(repository.shownGeneratedPaths.contains("package-lock.json")) }
+          return Self.document(repository, following: following)
+        },
+        content: { _, _ in Self.lock })
+      $0.highlighter = .preview
+      $0.refresh = RefreshClient { _, _ in ScriptedRefresher([]) }
+      $0.continuousClock = TestClock()
+      $0.reviewStore = ReviewStoreConnection(store: store)
+      $0.date.now = Date(timeIntervalSince1970: 1_800_000_000)
+    } operation: {
+      let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
+      let task = Task { await model.task() }
+      let deadline = ContinuousClock.now + .seconds(60)
+      while model.diff?.document.files.first?.hunks.isEmpty != false, ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(5))
+      }
+      #expect(model.lineCommentPaths == ["package-lock.json"])
+      #expect(model.diff?.document.files.first?.hunks.count == 1)
+      // Not added to the reader's own choices: the comment is what keeps it shown.
+      #expect(model.shownGeneratedPaths.isEmpty)
+      task.cancel()
+      await task.value
+    }
+    #expect(loads.value.first == false)
+    #expect(loads.value.last == true)
+  }
+}

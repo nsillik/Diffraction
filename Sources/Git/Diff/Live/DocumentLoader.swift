@@ -408,7 +408,9 @@ extension Git {
     // Generated files and lockfiles collapse to their counts, unless the reader asked to see them.
     let candidates = entries.filter { $0.hunks != nil && !repository.shownGeneratedPaths.contains($0.path) }.map(\.path)
     if !candidates.isEmpty {
-      let generated = await generatedPaths(candidates, in: repository)
+      // A commit's own attributes decide for a comparison that ends at a commit.
+      let source: ObjectID? = if case let .commit(head) = resolved.head { head } else { nil }
+      let generated = await generatedPaths(candidates, in: repository, source: source)
       for index in entries.indices where generated.contains(entries[index].path) {
         guard let hunks = entries[index].hunks else { continue }
         let lines = hunks.flatMap(\.lines)

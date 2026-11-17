@@ -37,7 +37,7 @@ A window has three panes.
 - Files are grouped by directory with compacted paths by default.
 - **Settings › General › Show folders as a full tree** switches to a full-depth directory tree. Folders start expanded, including ones that appear later, such as a folder an agent creates; only folders the reader collapses stay collapsed.
 - Each file shows its status, its lines added and removed, such as `+12 −3`, and a "viewed" button.
-- Counts are monochrome, as chrome is; the signs carry the meaning. They count what the diff shows, so hiding whitespace changes changes them, as it changes the file headers' counts.
+- Counts are monochrome, as chrome is; the signs carry the meaning. A zero count is left out, as in the headers. They count what the diff shows, so hiding whitespace changes changes them, as it changes the file headers' counts.
 - A file shown without its text has no counts. Its row says why instead: Binary, Too large, Folder for a collapsed untracked folder, Submodule, Conflict, or Not local.
 - The footer totals the comparison: its files, untracked files, and lines added and removed by files shown as text, such as "12 changed files, 1 untracked, +340 −120".
 
@@ -103,7 +103,9 @@ One search covers the whole diff, every file at once.
 
 - Lockfiles, such as `package-lock.json`, `yarn.lock`, `Package.resolved`, `Cargo.lock`, and `go.sum`, and files `.gitattributes` marks `linguist-generated`, are collapsed: the file's header, then one row with its counts and a Show Diff button.
 - `-linguist-generated` in `.gitattributes` shows a lockfile in full.
-- They stay in the sidebar with their counts and a Generated label, count in the totals, and can be marked viewed.
+- They stay in the sidebar with their counts and a Generated label, count in the totals, and can be marked viewed. Showing the diff keeps the viewed mark.
+- A generated file with a line comment is always shown in full, so a comment never loses its lines to a collapse. The same holds for what an agent reads through `show_review`.
+- For a comparison that ends at a commit, the commit's own `.gitattributes` decides.
 - A click on the row, its button, or Return shows the diff, and it stays shown in that window across live refresh. VoiceOver offers Show Diff as an action.
 
 ## Expanding context

@@ -45,6 +45,19 @@ final class CommitDiffModel {
     }
   }
 
+  /// Loads the commit again with another repository value, such as after Show Diff on a generated file,
+  /// keeping the reader's place.
+  func reload(repository: Repository) async {
+    guard let diff else { return }
+    do {
+      let document = try await Self.loadDocument(diffClient, repository, commit.id)
+      diff.replaceDocument(document, repository: repository)
+      sidebar.update(from: document)
+    } catch {
+      logger.error("Could not reload commit \(self.commit.id.short, privacy: .public): \(error.localizedDescription, privacy: .public)")
+    }
+  }
+
   @concurrent
   nonisolated private static func loadDocument(_ client: DiffClient, _ repository: Repository, _ commit: ObjectID)
     async throws -> DiffDocument

@@ -166,6 +166,8 @@ struct CodeContext: Sendable {
     {
       // The review's pinned base, as the app shows it, so the agent's own commits change nothing here.
       if comparison == .workingTree || comparison == .staged { repository.pinnedBase = ObjectID(validating: review.base) }
+      // Files with line comments load in full, even generated ones, so a comment there keeps its lines.
+      repository.shownGeneratedPaths = Set(threads.compactMap { $0.comment.scope == .line ? $0.comment.path : nil })
       guard let document = try? await git.loadDocument(comparison, in: repository) else {
         await context.loadTexts(for: threads)
         return context

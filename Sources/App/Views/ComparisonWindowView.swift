@@ -458,8 +458,9 @@ struct FileRow: View {
           .help(matchCount == 1 ? "1 match" : "\(matchCount) matches")
       }
       // Monochrome, as chrome is: the signs carry the meaning.
-      if let counts = file.counts {
-        Text("+\(counts.added) \u{2212}\(counts.removed)")
+      // Zero counts are left out, as the file headers leave them out.
+      if let counts = file.counts, counts.added > 0 || counts.removed > 0 {
+        Text([counts.added > 0 ? "+\(counts.added)" : nil, counts.removed > 0 ? "\u{2212}\(counts.removed)" : nil].compactMap { $0 }.joined(separator: " "))
           .font(.caption.monospacedDigit())
           .foregroundStyle(.secondary)
           .accessibilityLabel("\(counts.added) added, \(counts.removed) removed")

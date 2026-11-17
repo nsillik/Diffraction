@@ -269,6 +269,10 @@ extension LiveRefreshTests {
       model.nextCommit()
       #expect(model.commitDiff?.commit == second)
       #expect(!model.canGoToNextCommit)
+      // Show Diff from a commit's diff reloads that commit too.
+      await model.generatedFileShown("package-lock.json")
+      #expect(loaded.value.last == .revision(second.id.rawValue))
+      #expect(model.repository?.shownGeneratedPaths == ["package-lock.json"])
       model.previousCommit()
       model.previousCommit()
       #expect(model.commitDiff == nil)
