@@ -124,8 +124,28 @@ public struct Git: Sendable {
     git.additionalEnvironment["GIT_OBJECT_DIRECTORY"] = first
     git.additionalEnvironment["GIT_ALTERNATE_OBJECT_DIRECTORIES"] =
       (folders.dropFirst() + [(repository.commonDirectory as NSString).appendingPathComponent("objects")])
+      .map(Self.alternateEntry)
       .joined(separator: ":")
     return git
+  }
+
+  /// One entry of `GIT_ALTERNATE_OBJECT_DIRECTORIES`, which separates entries with colons. A path with a
+  /// colon, or one that starts with a double quote, is written as git reads a quoted entry: in double quotes,
+  /// with backslashes, quotes, and control characters C-escaped (issue #27).
+  static func alternateEntry(_ path: String) -> String {
+    guard path.contains(":") || path.hasPrefix("\"") || path.contains(where: { $0.isNewline }) else { return path }
+    var quoted = "\""
+    for scalar in path.unicodeScalars {
+      switch scalar {
+      case "\\": quoted += "\\\\"
+      case "\"": quoted += "\\\""
+      case "\n": quoted += "\\n"
+      case "\t": quoted += "\\t"
+      case "\r": quoted += "\\r"
+      default: quoted.unicodeScalars.append(scalar)
+      }
+    }
+    return quoted + "\""
   }
 }
 

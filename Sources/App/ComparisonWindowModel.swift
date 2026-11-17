@@ -48,8 +48,11 @@ final class ComparisonWindowModel {
   var searchText = "" {
     didSet { activeDiff?.search(searchText) }
   }
-  /// Whether the search field has the keys. ⌘F and `/` set it.
+  /// Whether the search field has the keys, or has been asked to take them.
   var isSearchFieldFocused = false
+  /// How many times ⌘F or `/` asked for the search field. Each request counts, even when the field is already
+  /// thought to have the keys, so a field that lost them takes them again.
+  private(set) var searchFocusRequests = 0
 
   /// Each file's matches by path, shown and hidden in collapsed lines, for the sidebar's rows, while a
   /// search is on.
@@ -82,6 +85,7 @@ final class ComparisonWindowModel {
   /// Puts the keys in the search field, as ⌘F and `/` do.
   func findRequested() {
     isSearchFieldFocused = true
+    searchFocusRequests += 1
   }
 
   /// Return in the search field: the next match, with the keys back in the diff so `n` and `N` step.

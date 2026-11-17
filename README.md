@@ -6,6 +6,7 @@ See [PLAN.md](PLAN.md) for the plan and [docs/](docs/) for the design.
 Milestone 2 is done: comment in the diff, then send the review to your agent.
 Milestone 3 is done: Send to Agent pushes the prompt into the Claude Code session that opened the window, each send records the diff you sent, and you can see what changed since.
 Milestone 4 is done: unified layout, word highlights, hiding whitespace, expandable context, one search across the diff, and a sidebar with counts, filters, viewed marks, a full tree, and commit stepping. Generated files and lockfiles are collapsed.
+After milestone 4, a bug-fix round added the diff's font and size, Approve, comments in the changes since a round, and fixes from daily use.
 
 ## Requirements
 

@@ -132,7 +132,7 @@ Milestone 2 applies rules 1, 2, 3, and 6, in `Reanchoring` in `Sources/ReviewSto
 
 - Rule 4 needs every line of the range to have been removed in place, with the replacement at most 4 × lines + 8 lines long. Each significant line of the range takes its best Dice bigram similarity, ignoring whitespace, to a replacement line. The mean must be at least 0.5, and the comment spans the replacement lines that matched at 0.5 or more.
 - Rule 5 needs a block of at least 40 identifier characters, as `git blame -C` does. It must appear exactly once, ignoring whitespace, in exactly one other changed file on the comment's side, and not in that file's base. A second file, a second copy, or a copy already in the base finds nothing.
-- Rule 5 searches the other changed files' new sides, so the window loads them only when an outdated new-side comment carries enough to be followed, and never caches that outcome. Old-side comments sit on the pinned base, which cannot move.
+- Rule 5 searches the other changed files' new sides, so the window loads them only when an outdated new-side comment carries enough to be followed, and never caches that outcome. Each file's lines are squeezed of whitespace once per pass, however many comments are tried (issue #27). Old-side comments sit on the pinned base, which cannot move.
 - A comment that moved to another file sits and is described in that file, as Moved. The agent's `show_review` names the file too.
 - A comment follows its file through a rename: on the new side by git's rename pairing against the base, and on the old side by the base path. A file renamed between refreshes that was not in the base is followed by rule 5, if its block is long enough.
 - The app and `diffraction mcp` share `DiffDocument.fileIndex(following:side:)` and the same rules, so an agent sees the comment where the user does.
@@ -211,6 +211,7 @@ The code is `ChangesSince` in `Sources/ReviewStore/Snapshots`, and `ChangesSince
 - Git reads the review's object folders first, with the repository's objects as the last alternate. Nothing is written into the repository.
 - Each comparison writes the snapshot of the code now into a scratch object folder in the temporary folder, not the review's. Git reads the scratch folder, then the review's folder, then the repository's objects (`Repository.objectDirectories`).
 - A comparison's scratch folder is deleted once a newer comparison has replaced it and one more has followed, so loads still reading it can finish, and when the view closes. The review's folder never grows while the view is open.
+- Scratch folders are kept under a folder for the app's process. Quitting removes it, and a launch removes the folders of processes that are gone, as after a crash (issue #27).
 - A path either round could not keep, such as a binary that changed between display and Send, is not compared. The round's entry is set to the current one, so git never reads the missing object, and the banner lists the path. A collapsed untracked folder is in neither tree, and the banner lists it too.
 - The comparison follows the review's diff: it runs again after each refresh and after each send, always against the latest round. One runs at a time, and changes that arrive meanwhile run one more.
 - The banner names the round and when it was sent, and adds the round's labels: the agent was working, files changed after the user last looked, and paths not compared.
@@ -394,9 +395,9 @@ The user decided on 2026-11-17 that Approve tells the agent by default, and that
 - When the review has no draft and no open thread, the toolbar's Send to Agent becomes **Approve**, in the same place. ⌥⌘S does whichever the toolbar shows.
 - Approve closes a round that asks for nothing more. The round records its snapshot of the diff on screen, as a send does, so "changes since" starts from what was approved. Threads the agent addressed are resolved.
 - It tells the agent as Send does: it pushes to the review's session, or copies the message. **Review › Approve Without Notifying** only records the round.
-- A draft review comment goes with the approval as its note. The toolbar then shows Send to Agent, since the note is feedback too, and **Review › Approve With Note** approves instead. A draft on a line or file is feedback to send, so it rules Approve out, as an open thread does.
+- Draft review comments go with the approval as its notes. One note is named with `show_thread`; several are named together, with `show_review`. The toolbar then shows Send to Agent, since the note is feedback too, and **Review › Approve With Note** approves instead. A draft on a line or file is feedback to send, so it rules Approve out, as an open thread does.
 - With no review yet, Approve starts one, pinning the base on screen, as a first comment does. It needs a diff with changes then. A started review can be approved with no changes left, such as after the agent reverts what was asked, since the user is the judge.
-- The round is marked approved in the store. An approval stands until the next round. `show_review`, `diffraction review show`, and `diffraction review list` say the review is approved.
+- The round is marked approved in the store. An approval stands until the next round, or until the user reopens a thread by replying: one from before it, or a note the agent had answered. Its own notes are open by design, and do not end it while unanswered. `show_review` reports `approved_round` only while it stands. `show_review`, `diffraction review show`, and `diffraction review list` say the review is approved.
 - The inspector's round history labels the round Approved, says "No changes requested" or "With a note", and says "Agent not told" when it was only recorded. The inspector's summary adds "approved in round N".
 
 The message Approve sends:
@@ -409,6 +410,7 @@ The user reviewed your changes up to commit 809d37f4ad58 and the uncommitted cha
 
 - For a branch or commit comparison it says "up to commit …" only.
 - With a note, the last sentence is replaced: "They left one note, c2. Read it with the diffraction MCP tool show_thread (comment_id "c2"), do what it says, then reply to it with addressed: true. If the tools are not available, use `diffraction thread show c2`."
+- With several notes: "They left notes, c2 and c3. Read them with the diffraction MCP tool show_review (review_id "r1"), do what they say, then reply to each with addressed: true. If the tools are not available, use `diffraction review show r1`."
 
 A real Claude Code 2.1.326 session on Haiku ran the whole loop on 2026-11-17, in a throwaway repository, with every push to its own socket.
 

@@ -54,17 +54,24 @@ public enum AnchorStatus: String, Hashable, Sendable, CaseIterable {
 /// them only when ``Context/mightHaveMovedElsewhere(lines:)`` says the comment needs them.
 public enum Reanchoring {
   /// A changed file that rule 5 searches for a block moved out of the comment's file.
+  ///
+  /// Its lines are squeezed of whitespace once, when it is made, so a pass that tries rule 5 for several
+  /// comments squeezes each file once, not once per comment (issue #27). Make one per pass and share it.
   public struct OtherFile: Sendable {
-    public var path: String
+    public let path: String
     /// The file's text on the comment's side now.
-    public var current: FileContent
+    public let current: FileContent
     /// The file's base text, if it has one. A block that was already there was not moved there.
-    public var base: FileContent?
+    public let base: FileContent?
+    let squeezedCurrent: [[UInt8]]
+    let squeezedBase: [[UInt8]]?
 
     public init(path: String, current: FileContent, base: FileContent?) {
       self.path = path
       self.current = current
       self.base = base
+      squeezedCurrent = Reanchoring.squeezedLines(of: current)
+      squeezedBase = base.map(Reanchoring.squeezedLines(of:))
     }
   }
 
@@ -205,9 +212,9 @@ public enum Reanchoring {
       let block = lines.map { Reanchoring.squeezed(original.lineBytes($0)) }
       var found: (path: String, start: Int)?
       for file in files {
-        let starts = Reanchoring.occurrences(of: block, in: file.current, limit: 2)
+        let starts = Reanchoring.occurrences(of: block, in: file.squeezedCurrent, limit: 2)
         guard !starts.isEmpty else { continue }
-        if let base = file.base, !Reanchoring.occurrences(of: block, in: base, limit: 1).isEmpty { return nil }
+        if let base = file.squeezedBase, !Reanchoring.occurrences(of: block, in: base, limit: 1).isEmpty { return nil }
         guard starts.count == 1, found == nil else { return nil }
         found = (file.path, starts[0])
       }
@@ -262,10 +269,14 @@ public enum Reanchoring {
     return 2 * Double(shared) / Double(a.count - 1 + b.count - 1)
   }
 
-  /// Where a block of squeezed lines starts in a file, ignoring whitespace, up to `limit` places.
-  static func occurrences(of block: [[UInt8]], in content: FileContent, limit: Int) -> [Int] {
-    guard !block.isEmpty, block.count <= content.lineCount else { return [] }
-    let lines = (1...max(1, content.lineCount)).map { squeezed(content.lineBytes($0)) }
+  /// A file's lines with whitespace squeezed out, for comparing blocks ignoring whitespace.
+  static func squeezedLines(of content: FileContent) -> [[UInt8]] {
+    content.lineCount == 0 ? [] : (1...content.lineCount).map { squeezed(content.lineBytes($0)) }
+  }
+
+  /// Where a block of squeezed lines starts in a file's squeezed lines, up to `limit` places.
+  static func occurrences(of block: [[UInt8]], in lines: [[UInt8]], limit: Int) -> [Int] {
+    guard !block.isEmpty, block.count <= lines.count else { return [] }
     var starts: [Int] = []
     for start in 0...(lines.count - block.count) where lines[start] == block[0] {
       if block.indices.allSatisfy({ lines[start + $0] == block[$0] }) {

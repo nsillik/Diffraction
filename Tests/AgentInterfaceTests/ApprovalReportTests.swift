@@ -64,4 +64,48 @@ extension AgentReviewsTests {
     #expect(round.approved)
     #expect(round.pickedUpBy == "session-1")
   }
+
+  /// A reply after an approval reopens a thread, so the approval no longer stands.
+  @Test func anApprovalEndsWhenTheUserReopensAThread() async throws {
+    let (review, line, whole, draft) = try await sentReview()
+    let agent = reviews()
+    _ = try await agent.markAddressed([line.id, whole.id])
+    try await store.deleteComment(draft.id)
+    _ = try await store.approve(review.id, headCommit: nil)
+    #expect(try await agent.showReview(review.id).approvedRound == 2)
+
+    _ = try await store.reply(to: line.id, body: "One more thing.", by: .user)
+
+    let report = try await agent.showReview(review.id)
+    #expect(report.approvedRound == nil)
+    #expect(report.open == [line.id.description])
+    #expect(!Render.review(report).contains("Approved:"))
+    #expect(try await agent.listReviews(all: true).first?.approved == false)
+  }
+
+  /// The approval's own notes are open by design, and the approval stands with them.
+  @Test func anApprovalStandsWithItsOwnNotes() async throws {
+    let repository = try await git.locateRepository(at: repositoryPath)
+    let review = try await store.startReview(
+      for: ReviewKey(repository: repository, comparison: .workingTree), base: ObjectID(try #require(repository.head.commit)))
+    _ = try await store.addComment(.review, body: "Commit it.", to: review)
+    _ = try await store.approve(review.id, headCommit: nil)
+
+    #expect(try await reviews().showReview(review.id).approvedRound == 1)
+  }
+
+  /// A note the agent answered and the user then reopened, by replying, asks for more.
+  @Test func anApprovalEndsWhenTheUserReopensItsNote() async throws {
+    let repository = try await git.locateRepository(at: repositoryPath)
+    let review = try await store.startReview(
+      for: ReviewKey(repository: repository, comparison: .workingTree), base: ObjectID(try #require(repository.head.commit)))
+    let note = try await store.addComment(.review, body: "Commit it.", to: review)
+    _ = try await store.approve(review.id, headCommit: nil)
+    _ = try await reviews().reply(to: note.id, body: "Committed.", addressed: true)
+    #expect(try await reviews().showReview(review.id).approvedRound == 1)
+
+    _ = try await store.reply(to: note.id, body: "Also push it.", by: .user)
+
+    #expect(try await reviews().showReview(review.id).approvedRound == nil)
+  }
 }

@@ -164,6 +164,8 @@ struct CodeContext: Sendable {
   var review: Review
   var contents: [ObjectID: FileContent] = [:]
   var storedVersions: [ObjectID: FileContent] = [:]
+  /// The other changed files rule 5 searches, made once per load so each is squeezed once.
+  var elsewhere: [Reanchoring.OtherFile] = []
 
   /// Rows of context on each side of the commented lines.
   static let contextRows = 3
@@ -239,7 +241,7 @@ struct CodeContext: Sendable {
   }
 
   /// The new side of every changed text file, with its base, for rule 5. Loaded only when a comment needs it.
-  var elsewhere: [Reanchoring.OtherFile] {
+  func otherFiles() -> [Reanchoring.OtherFile] {
     guard let document else { return [] }
     return document.files.compactMap { file in
       guard case .text = file.content, let new = file.new, new.blob != file.old?.blob,
@@ -333,6 +335,7 @@ extension CodeContext {
         return new.blob != file.old?.blob
       }
       await loadSides(of: Set(changed), cache: cache)
+      elsewhere = otherFiles()
     }
   }
 

@@ -410,10 +410,10 @@ final class WindowReviewModel {
       let sent = try await store.threads(in: review.id, includingDrafts: false)
       let prompt: String
       if approval {
-        // A review comment sent with the approval is its note.
-        let note = sent.first { $0.comment.roundID == round.id && $0.comment.scope == .review }?.id
+        // Review comments sent with the approval are its notes.
+        let notes = sent.filter { $0.comment.roundID == round.id && $0.comment.scope == .review }.map(\.id)
         prompt = AgentPrompt.approval(
-          review: review.id, headCommit: head, includesUncommitted: key.comparison.includesUncommitted, note: note)
+          review: review.id, headCommit: head, includesUncommitted: key.comparison.includesUncommitted, notes: notes)
       } else {
         prompt = AgentPrompt.text(review: review.id, openComments: sent.count { $0.comment.status == .open })
       }
@@ -543,7 +543,7 @@ final class WindowReviewModel {
       let comments = threads.count { $0.comment.roundID == round.id }
       return RoundSummary(
         number: round.number, sentAt: round.sentAt, delivery: delivery, pickedUp: pickedUp, commentCount: comments,
-        notes: Self.notes(for: round), approved: round.approved)
+        notes: Self.notes(for: round), approved: round.approved, roundID: round.id)
     }
   }
 

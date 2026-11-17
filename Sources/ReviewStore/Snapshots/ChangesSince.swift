@@ -50,12 +50,20 @@ public struct ChangesSince: Sendable {
 /// A comparison runs after every refresh while "changes since" is open, so its snapshots are kept out of the
 /// review's folder, where nothing would ever remove them. Git reads this folder first, then the review's,
 /// then the repository's objects.
+///
+/// Each lives in a folder for its process, `Diffraction-changes-since/<pid>/<uuid>`. A folder is deleted when
+/// its object is, but `deinit` does not run at quit, so the app removes its process's folder when it quits
+/// and the folders of processes that are gone when it launches (issue #27).
 public final class ScratchObjects: Sendable {
   public let directory: URL
 
-  public init() throws {
-    let folder = FileManager.default.temporaryDirectory
-      .appendingPathComponent("Diffraction-changes-since", isDirectory: true)
+  /// The folder every process's scratch folders are under.
+  public static var root: URL {
+    FileManager.default.temporaryDirectory.appendingPathComponent("Diffraction-changes-since", isDirectory: true)
+  }
+
+  public init(root: URL = ScratchObjects.root) throws {
+    let folder = root.appendingPathComponent(String(getpid()), isDirectory: true)
       .appendingPathComponent(UUID().uuidString, isDirectory: true)
     directory = folder.appendingPathComponent("objects", isDirectory: true)
     try FileManager.default.createDirectory(
@@ -64,6 +72,36 @@ public final class ScratchObjects: Sendable {
 
   deinit {
     try? FileManager.default.removeItem(at: directory.deletingLastPathComponent())
+  }
+
+  /// Removes this process's scratch folders, as the app quits.
+  public static func removeThisProcessFolder(root: URL = ScratchObjects.root) {
+    try? FileManager.default.removeItem(at: root.appendingPathComponent(String(getpid()), isDirectory: true))
+  }
+
+  /// Removes the folders of processes that are no longer running, as after a crash. A folder named by a UUID,
+  /// as before folders were kept by process, is removed once it is a day old, because a copy of the app from
+  /// before may still be running and reading it.
+  public static func removeAbandonedFolders(root: URL = ScratchObjects.root, now: Date = Date()) {
+    let manager = FileManager.default
+    guard
+      let names = try? manager.contentsOfDirectory(
+        at: root, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])
+    else { return }
+    for folder in names {
+      let name = folder.lastPathComponent
+      if let pid = pid_t(name) {
+        guard pid != getpid(), !isRunning(pid) else { continue }
+      } else {
+        let modified = (try? folder.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        guard let modified, now.timeIntervalSince(modified) > 24 * 60 * 60 else { continue }
+      }
+      try? manager.removeItem(at: folder)
+    }
+  }
+
+  private static func isRunning(_ pid: pid_t) -> Bool {
+    kill(pid, 0) == 0 || errno == EPERM
   }
 }
 
