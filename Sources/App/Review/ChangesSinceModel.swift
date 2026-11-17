@@ -28,6 +28,10 @@ final class ChangesSinceModel {
   private(set) var isLoading = false
 
   @ObservationIgnored private var needsAnotherLoad = false
+  /// The scratch folder the diff on screen reads the code now from, and the one before it, kept one
+  /// comparison longer for loads still reading it. Replacing them deletes the older folder.
+  @ObservationIgnored private var scratch: ScratchObjects?
+  @ObservationIgnored private var previousScratch: ScratchObjects?
 
   init(round: Round, repositoryName: String) {
     self.round = round
@@ -60,8 +64,8 @@ final class ChangesSinceModel {
       let since = try await review.changesSince(round: latest, previous: diff?.document)
       notCompared = since.notCompared
       problem = nil
-      if let diff, diff.repository == since.repository {
-        diff.replaceDocument(since.document)
+      if let diff, diff.repository.topLevel == since.repository.topLevel {
+        diff.replaceDocument(since.document, repository: since.repository)
       } else {
         let model = DiffViewModel(document: since.document, repository: since.repository)
         // Comments belong to the review's diff.
@@ -69,6 +73,9 @@ final class ChangesSinceModel {
         diff = model
       }
       sidebar.files = since.document.files.map { ChangedFile(path: $0.path, status: $0.status) }
+      // The comparison before the previous one is no longer shown or read, so its scratch folder goes.
+      previousScratch = scratch
+      scratch = since.scratch
     } catch {
       logger.error("Could not compare with round \(latest.number): \(WindowReviewModel.message(error), privacy: .public)")
       problem = WindowReviewModel.message(error)

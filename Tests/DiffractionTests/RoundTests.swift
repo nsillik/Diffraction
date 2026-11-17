@@ -125,7 +125,7 @@ extension WindowReviewModelTests {
     #expect(request.current.objectDirectory == store.objects.directory(for: saved))
 
     #expect(since.diff?.allowsComments == false)
-    #expect(since.diff?.repository.objectDirectory == store.objects.directory(for: saved).path)
+    #expect(since.diff?.repository.objectDirectories == [store.objects.directory(for: saved).path])
     #expect(since.sidebar.files.map(\.path) == ["a.swift"])
     #expect(since.problem == nil)
     #expect(since.notes == [

@@ -101,7 +101,7 @@ final class WindowReviewModelTests {
         changesSinceRequests.withValue { $0.append(request) }
         if let failure = changesSinceFailure.value { throw failure }
         var repository = request.current.repository
-        repository.objectDirectory = request.current.objectDirectory.path
+        repository.objectDirectories = [request.current.objectDirectory.path]
         return ChangesSince(
           document: request.current.document, repository: repository, notCompared: changesSinceNotCompared.value,
           currentTree: Self.snapshotTree)

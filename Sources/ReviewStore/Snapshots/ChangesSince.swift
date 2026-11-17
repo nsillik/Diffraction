@@ -29,12 +29,41 @@ public struct ChangesSince: Sendable {
   public var notCompared: [String]
   /// The snapshot of the code now.
   public var currentTree: ObjectID
+  /// The scratch folder that holds the snapshot of the code now. Keep it for as long as the document is shown;
+  /// it is deleted when released.
+  public var scratch: ScratchObjects?
 
-  public init(document: DiffDocument, repository: Repository, notCompared: [String], currentTree: ObjectID) {
+  public init(
+    document: DiffDocument, repository: Repository, notCompared: [String], currentTree: ObjectID,
+    scratch: ScratchObjects? = nil
+  ) {
     self.document = document
     self.repository = repository
     self.notCompared = notCompared
     self.currentTree = currentTree
+    self.scratch = scratch
+  }
+}
+
+/// A temporary object folder for the snapshot of the code now, deleted when released.
+///
+/// A comparison runs after every refresh while "changes since" is open, so its snapshots are kept out of the
+/// review's folder, where nothing would ever remove them. Git reads this folder first, then the review's,
+/// then the repository's objects.
+public final class ScratchObjects: Sendable {
+  public let directory: URL
+
+  public init() throws {
+    let folder = FileManager.default.temporaryDirectory
+      .appendingPathComponent("Diffraction-changes-since", isDirectory: true)
+      .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    directory = folder.appendingPathComponent("objects", isDirectory: true)
+    try FileManager.default.createDirectory(
+      at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+  }
+
+  deinit {
+    try? FileManager.default.removeItem(at: directory.deletingLastPathComponent())
   }
 }
 
@@ -93,21 +122,27 @@ extension ChangesSince {
     guard let roundTree = request.round.snapshotTree.flatMap({ ObjectID(validating: $0) }) else {
       throw ChangesSinceError.noSnapshot(round: request.round.number)
     }
-    let folder = request.current.objectDirectory
-    let current = try await RoundSnapshot.capture(request.current, git: git)
+    let reviewFolder = request.current.objectDirectory
+    // The snapshot of the code now, and anything derived from it, go in a scratch folder, never the review's.
+    let scratch = try ScratchObjects()
+    var now = request.current
+    now.objectDirectory = scratch.directory
+    let current = try await RoundSnapshot.capture(now, git: git)
     var repository = request.current.repository
-    repository.objectDirectory = folder.path
+    repository.objectDirectories = [scratch.directory.path, reviewFolder.path]
     repository.pinnedBase = nil
 
     // A path either side could not keep has no content to compare. The round's tree takes the current entry
-    // there, so git never reads the missing object, and the paths are listed instead.
-    let notCompared = Set(request.round.contentNotKept + current.contentNotKept).filter { !$0.hasSuffix("/") }.sorted()
+    // there, so git never reads the missing object, and the paths are listed instead. A collapsed folder is
+    // in neither tree, so it is only listed.
+    let notCompared = Set(request.round.contentNotKept + current.contentNotKept).sorted()
+    let files = notCompared.filter { !$0.hasSuffix("/") }
     var from = roundTree
-    if !notCompared.isEmpty {
-      let reader = try ObjectReader(git: git, repository: repository, objectDirectory: folder)
+    if !files.isEmpty {
+      let reader = try ObjectReader(git: git, repository: repository, objectDirectories: [scratch.directory, reviewFolder])
       do {
         var changes: [SnapshotChange] = []
-        for path in notCompared {
+        for path in files {
           if let entry = try await Self.entry(at: path, in: current.tree, reader: reader, format: request.current.format) {
             changes.append(.file(path: path, mode: entry.mode, id: entry.id, content: .existing))
           } else {
@@ -115,7 +150,7 @@ extension ChangesSince {
           }
         }
         let writer = SnapshotWriter(
-          objects: ObjectStore(root: folder), directory: folder, format: request.current.format
+          objects: ObjectStore(root: scratch.directory), directory: scratch.directory, format: request.current.format
         ) { ids in try await reader.contents(of: ids) }
         from = try await writer.write(base: roundTree, changes: changes).tree
         await reader.close()
@@ -130,7 +165,8 @@ extension ChangesSince {
       head: .commit(current.tree))
     let document = try await git.loadDocument(
       resolved: resolved, in: repository, following: request.previous, cache: cache)
-    return ChangesSince(document: document, repository: repository, notCompared: notCompared, currentTree: current.tree)
+    return ChangesSince(
+      document: document, repository: repository, notCompared: notCompared, currentTree: current.tree, scratch: scratch)
   }
 
   /// The entry at a path in a tree, or nil if the path is not there.

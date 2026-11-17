@@ -18,7 +18,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 @Observable
 public final class DiffViewModel {
   public private(set) var document: DiffDocument
-  public let repository: Repository
+  public private(set) var repository: Repository
   /// The file the reader is in, for the sidebar's selection: the file under the sticky header, or the file
   /// last chosen in the sidebar until the reader scrolls.
   public private(set) var currentFileIndex: Int?
@@ -128,6 +128,14 @@ public final class DiffViewModel {
   /// The cursor and the selection stay on the same file and line, and the view keeps the reader's row at
   /// the same height on screen. Loaded text and colours are kept for the blobs the new document still uses,
   /// and released for the rest.
+  /// Shows a new document whose content reads from another repository value, such as the changes since a
+  /// round, whose scratch object folder changes with each comparison. The repository is the same one.
+  public func replaceDocument(_ document: DiffDocument, repository: Repository) {
+    precondition(repository.topLevel == self.repository.topLevel, "A diff stays on one repository")
+    self.repository = repository
+    replaceDocument(document)
+  }
+
   public func replaceDocument(_ document: DiffDocument) {
     let previous = self.document
     let previousCursor = cursor
