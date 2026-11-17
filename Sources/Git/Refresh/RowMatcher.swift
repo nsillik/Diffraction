@@ -42,7 +42,7 @@ enum RowMatcher {
   ) async throws -> DocumentUpdate {
     let (oldLinks, newLinks) = try await links(previous: previous, current: current, content: content)
     // Lines the reader revealed stay revealed, so expanded context survives a refresh.
-    let current = current.carryingRevealedLines(from: previous, oldLinks: oldLinks)
+    let current = current.carryingRevealedLines(from: previous, oldLinks: oldLinks).laidOut(previous.layout).document
     var rowIndex = RowIndex(document: current)
 
     var fates = [RowFate](repeating: .gone(before: nil, after: nil), count: previous.rows.count)

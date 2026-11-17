@@ -52,6 +52,20 @@ struct ComparisonWindowView: View {
         .help(
           model.changesSince == nil
             ? "Show only what changed since you last sent the review" : "Show the whole review again")
+        Picker(
+          "Layout",
+          selection: Binding(
+            get: { model.layout },
+            set: { layout in
+              model.layoutChosen(layout)
+              ComparisonWindowModel.rememberLayout(layout)
+            })
+        ) {
+          Label("Side by Side", systemImage: "rectangle.split.2x1").tag(DiffDocument.Layout.sideBySide)
+          Label("Unified", systemImage: "rectangle.grid.1x2").tag(DiffDocument.Layout.unified)
+        }
+        .pickerStyle(.segmented)
+        .help("Show the diff side by side, or unified in one column (⌥⌘U)")
         Toggle(isOn: Binding(get: { model.ignoresWhitespace }, set: { _ in Task { await model.whitespaceToggled() } })) {
           Label("Hide Whitespace Changes", systemImage: "text.word.spacing")
         }

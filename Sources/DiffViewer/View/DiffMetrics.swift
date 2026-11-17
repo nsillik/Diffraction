@@ -48,29 +48,39 @@ struct DiffMetrics {
 }
 
 /// Where each side's gutter and text sit across the width of the view.
+///
+/// Unified, there is one column across the whole width, whichever side a row shows, and its gutter has a
+/// number column for each side, old first.
 struct ColumnLayout: Equatable {
   /// The width of the line-number column, sized for the document's largest line number.
   let numberWidth: CGFloat
   let markWidth: CGFloat
   let width: CGFloat
   let separatorWidth: CGFloat
+  let unified: Bool
 
-  init(width: CGFloat, largestLineNumber: Int, metrics: DiffMetrics) {
+  init(width: CGFloat, largestLineNumber: Int, metrics: DiffMetrics, unified: Bool = false) {
     let digits = max(3, String(max(1, largestLineNumber)).count)
     numberWidth = ceil(CGFloat(digits) * metrics.gutterAdvance + metrics.numberPadding * 2)
     markWidth = metrics.markWidth
     self.width = width
     separatorWidth = metrics.separatorWidth
+    self.unified = unified
   }
 
-  var gutterWidth: CGFloat { numberWidth + markWidth }
+  /// The line numbers and the change mark: one number side by side, both unified.
+  var gutterWidth: CGFloat { numberWidth * (unified ? 2 : 1) + markWidth }
+  /// Where the change mark starts within the gutter.
+  var markX: CGFloat { gutterWidth - markWidth }
   var leftWidth: CGFloat { floor((width - separatorWidth) / 2) }
 
-  /// The whole column of one side, gutter included.
+  /// The whole column of one side, gutter included. Unified, both sides share the whole width.
   func side(_ side: DiffSide) -> CGRect {
+    if unified { return CGRect(x: 0, y: 0, width: width, height: 0) }
     switch side {
-    case .old: CGRect(x: 0, y: 0, width: leftWidth, height: 0)
-    case .new: CGRect(x: leftWidth + separatorWidth, y: 0, width: max(0, width - leftWidth - separatorWidth), height: 0)
+    case .old: return CGRect(x: 0, y: 0, width: leftWidth, height: 0)
+    case .new:
+      return CGRect(x: leftWidth + separatorWidth, y: 0, width: max(0, width - leftWidth - separatorWidth), height: 0)
     }
   }
 
@@ -82,6 +92,10 @@ struct ColumnLayout: Equatable {
 
   var separatorX: CGFloat { leftWidth }
 
-  /// The side under an x position.
-  func side(at x: CGFloat) -> DiffSide { x < leftWidth + separatorWidth / 2 ? .old : .new }
+  /// The side under an x position. Unified, only the gutter's number columns tell the sides apart, and
+  /// text belongs to the new side.
+  func side(at x: CGFloat) -> DiffSide {
+    if unified { return x < numberWidth ? .old : .new }
+    return x < leftWidth + separatorWidth / 2 ? .old : .new
+  }
 }

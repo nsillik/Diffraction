@@ -38,7 +38,9 @@ final class DiffAccessibility {
       let row = rows[index]
       switch row.kind {
       case .context, .change:
-        for side in DiffSide.allCases where row.cell(on: side) != nil {
+        // Unified, a row is one line, read from the side it draws.
+        let drawn = view.unifiedSide(of: row)
+        for side in DiffSide.allCases where row.cell(on: side) != nil && (drawn == nil || drawn == side) {
           indexed.append((index, side.index, element(row: index, side: side)))
         }
       case .collapsed, .notice:

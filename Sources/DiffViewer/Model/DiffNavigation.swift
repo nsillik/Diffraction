@@ -17,56 +17,67 @@ nonisolated public struct DiffCursor: Hashable, Sendable {
 
 /// Where the cursor can go, as pure functions of a document's rows.
 nonisolated enum DiffNavigation {
-  /// Whether the cursor can sit on this side of a row.
-  static func isStop(_ row: DiffRow, side: DiffSide) -> Bool {
+  /// Whether the cursor can sit on this side of a row. In the unified layout, every line is a stop, and the
+  /// cursor takes the side of the line it lands on (see ``normalized(_:in:unified:)``).
+  static func isStop(_ row: DiffRow, side: DiffSide, unified: Bool = false) -> Bool {
     switch row.kind {
-    case .context, .change: row.line(on: side) != nil
+    case .context, .change: row.line(on: side) != nil || (unified && row.line(on: side.other) != nil)
     case .collapsed, .notice: true
     case .fileHeader: false
     }
   }
 
+  /// A cursor on the side of its row that has a line, when its own side has none. Only the unified layout
+  /// puts a cursor on such a row.
+  static func normalized(_ cursor: DiffCursor, in rows: [DiffRow], unified: Bool) -> DiffCursor {
+    guard unified, rows.indices.contains(cursor.row) else { return cursor }
+    let row = rows[cursor.row]
+    guard row.kind == .change || row.kind == .context, row.line(on: cursor.side) == nil else { return cursor }
+    return DiffCursor(row: cursor.row, side: cursor.side.other)
+  }
+
   /// The next stop below a row on a side, if any.
-  static func stop(after row: Int, side: DiffSide, in rows: [DiffRow]) -> Int? {
+  static func stop(after row: Int, side: DiffSide, in rows: [DiffRow], unified: Bool = false) -> Int? {
     var index = row + 1
     while index < rows.count {
-      if isStop(rows[index], side: side) { return index }
+      if isStop(rows[index], side: side, unified: unified) { return index }
       index += 1
     }
     return nil
   }
 
   /// The next stop above a row on a side, if any.
-  static func stop(before row: Int, side: DiffSide, in rows: [DiffRow]) -> Int? {
+  static func stop(before row: Int, side: DiffSide, in rows: [DiffRow], unified: Bool = false) -> Int? {
     var index = min(row, rows.count) - 1
     while index >= 0 {
-      if isStop(rows[index], side: side) { return index }
+      if isStop(rows[index], side: side, unified: unified) { return index }
       index -= 1
     }
     return nil
   }
 
   /// The first stop at or after a row on a side.
-  static func stop(atOrAfter row: Int, side: DiffSide, in rows: [DiffRow]) -> Int? {
+  static func stop(atOrAfter row: Int, side: DiffSide, in rows: [DiffRow], unified: Bool = false) -> Int? {
     guard row < rows.count else { return nil }
-    return isStop(rows[max(0, row)], side: side) ? max(0, row) : stop(after: max(0, row), side: side, in: rows)
+    return isStop(rows[max(0, row)], side: side, unified: unified)
+      ? max(0, row) : stop(after: max(0, row), side: side, in: rows, unified: unified)
   }
 
   /// The first stop at or before a row on a side.
-  static func stop(atOrBefore row: Int, side: DiffSide, in rows: [DiffRow]) -> Int? {
+  static func stop(atOrBefore row: Int, side: DiffSide, in rows: [DiffRow], unified: Bool = false) -> Int? {
     guard row >= 0, !rows.isEmpty else { return nil }
     let row = min(row, rows.count - 1)
-    return isStop(rows[row], side: side) ? row : stop(before: row, side: side, in: rows)
+    return isStop(rows[row], side: side, unified: unified) ? row : stop(before: row, side: side, in: rows, unified: unified)
   }
 
   /// Moves the cursor down or up one stop. Nil at either end of the document.
-  static func move(_ cursor: DiffCursor, by direction: Direction, in rows: [DiffRow]) -> DiffCursor? {
+  static func move(_ cursor: DiffCursor, by direction: Direction, in rows: [DiffRow], unified: Bool = false) -> DiffCursor? {
     let row =
       switch direction {
-      case .down: stop(after: cursor.row, side: cursor.side, in: rows)
-      case .up: stop(before: cursor.row, side: cursor.side, in: rows)
+      case .down: stop(after: cursor.row, side: cursor.side, in: rows, unified: unified)
+      case .up: stop(before: cursor.row, side: cursor.side, in: rows, unified: unified)
       }
-    return row.map { DiffCursor(row: $0, side: cursor.side) }
+    return row.map { normalized(DiffCursor(row: $0, side: cursor.side), in: rows, unified: unified) }
   }
 
   /// The cursor on the other side.
@@ -94,6 +105,11 @@ nonisolated enum DiffNavigation {
   static func firstStop(ofFile fileIndex: Int, preferring side: DiffSide, in document: DiffDocument) -> DiffCursor? {
     let rows = document.rows
     let range = document.files[fileIndex].rows
+    if document.layout == .unified {
+      guard let row = stop(atOrAfter: range.lowerBound, side: side, in: rows, unified: true), row < range.upperBound
+      else { return nil }
+      return normalized(DiffCursor(row: row, side: side), in: rows, unified: true)
+    }
     for candidate in [side, side.other] {
       if let row = stop(atOrAfter: range.lowerBound, side: candidate, in: rows), row < range.upperBound {
         return DiffCursor(row: row, side: candidate)
@@ -120,8 +136,10 @@ nonisolated enum DiffNavigation {
 
   /// Where the cursor goes for a change that starts at a row: its first row with a line on the cursor's
   /// side, or the change's first row on the other side when the cursor's side is all filler.
-  static func cursor(forChangeAt start: Int, preferring side: DiffSide, in rows: [DiffRow]) -> DiffCursor {
+  static func cursor(forChangeAt start: Int, preferring side: DiffSide, in rows: [DiffRow], unified: Bool = false) -> DiffCursor {
     if rows[start].kind == .notice { return DiffCursor(row: start, side: side) }
+    // Unified, a change starts at its first line, removed or added.
+    if unified { return normalized(DiffCursor(row: start, side: side), in: rows, unified: true) }
     var index = start
     while index < rows.count, rows[index].kind == .change, rows[index].fileIndex == rows[start].fileIndex {
       if rows[index].line(on: side) != nil { return DiffCursor(row: index, side: side) }
@@ -132,21 +150,21 @@ nonisolated enum DiffNavigation {
 
   /// The next or previous change from the cursor, skipping any change whose target is where the cursor is.
   static func change(
-    from cursor: DiffCursor, direction: Direction, changeStarts: [Int], rows: [DiffRow]
+    from cursor: DiffCursor, direction: Direction, changeStarts: [Int], rows: [DiffRow], unified: Bool = false
   ) -> DiffCursor? {
     switch direction {
     case .down:
       // The first start after the cursor's row.
       var index = firstIndex(in: changeStarts, greaterThan: cursor.row)
       while index < changeStarts.count {
-        let target = self.cursor(forChangeAt: changeStarts[index], preferring: cursor.side, in: rows)
+        let target = self.cursor(forChangeAt: changeStarts[index], preferring: cursor.side, in: rows, unified: unified)
         if target != cursor && target.row > cursor.row { return target }
         index += 1
       }
     case .up:
       var index = firstIndex(in: changeStarts, greaterThan: cursor.row) - 1
       while index >= 0 {
-        let target = self.cursor(forChangeAt: changeStarts[index], preferring: cursor.side, in: rows)
+        let target = self.cursor(forChangeAt: changeStarts[index], preferring: cursor.side, in: rows, unified: unified)
         if target.row < cursor.row { return target }
         index -= 1
       }

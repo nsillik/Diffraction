@@ -164,4 +164,37 @@ extension LiveRefreshTests {
     }
     #expect(calls.value == ["refresher", "document"])
   }
+
+  /// The layout applies to the window's diff, and later documents keep it.
+  @Test func theLayoutAppliesToTheDiffAndSurvivesAReload() async {
+    let refresher = ScriptedRefresher([])
+    await run([refresher]) { model in
+      await eventually("the first document loads") { model.diff != nil }
+      #expect(model.layout == .sideBySide)
+      model.layoutChosen(.unified)
+      #expect(model.layout == .unified)
+      #expect(model.diff?.isUnified == true)
+      await model.reloadButtonTapped()
+      #expect(model.diff?.isUnified == true)
+      model.layoutChosen(.sideBySide)
+      #expect(model.diff?.isUnified == false)
+    }
+  }
+
+  @Test func aWindowOpensInTheLayoutItIsGiven() async {
+    let repository = repository
+    await withDependencies {
+      $0.git = GitClient(locateRepository: { _ in repository }, changedFiles: { _, _ in [] })
+      $0.diff = DiffClient(
+        document: { _, _, following in SampleDiff.document(following: following) },
+        content: { _, _ in throw CancellationError() })
+      $0.highlighter = .preview
+      $0.refresh = RefreshClient { _, _ in ScriptedRefresher([]) }
+      $0.continuousClock = TestClock()
+    } operation: {
+      let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree, layout: .unified)
+      await model.load()
+      #expect(model.diff?.isUnified == true)
+    }
+  }
 }

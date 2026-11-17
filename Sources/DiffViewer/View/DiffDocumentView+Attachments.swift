@@ -139,6 +139,7 @@ extension DiffDocumentView {
 
   /// Whether a point is over a side's line numbers or change marks.
   func isInGutter(_ point: CGPoint, side: DiffSide) -> Bool {
+    if columns.unified { return point.x >= 0 && point.x < columns.gutterWidth }
     let column = columns.side(side)
     return point.x >= column.minX && point.x < column.minX + columns.gutterWidth
   }
@@ -155,8 +156,9 @@ extension DiffDocumentView {
       gutterButton.isHidden = true
       return
     }
-    let side = columns.side(at: point.x)
-    guard model.document.rows[row].cell(on: side) != nil, scrollView?.readingViewport.contains(point) ?? true
+    let documentRow = model.document.rows[row]
+    let side = (documentRow.kind == .change ? unifiedSide(of: documentRow) : nil) ?? columns.side(at: point.x)
+    guard documentRow.cell(on: side) != nil, scrollView?.readingViewport.contains(point) ?? true
     else {
       gutterButton.isHidden = true
       return
@@ -164,7 +166,7 @@ extension DiffDocumentView {
     let column = columns.side(side)
     let size = min(columns.markWidth, layout.height(of: row))
     let frame = CGRect(
-      x: column.minX + columns.numberWidth, y: layout.top(of: row) + (layout.height(of: row) - size) / 2, width: size,
+      x: column.minX + columns.markX, y: layout.top(of: row) + (layout.height(of: row) - size) / 2, width: size,
       height: size)
     gutterButton.line = (row, side, model.document.generation)
     if gutterButton.frame != frame { gutterButton.frame = frame }

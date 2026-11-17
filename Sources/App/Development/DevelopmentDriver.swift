@@ -33,6 +33,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `sessions` | Opens the session sheet, as the toolbar's session button does. |
 /// | `state:/path.txt` | Writes what the sidebar's footer and the session button say about sending. |
 /// | `since` | Shows the changes since the latest round, or the whole review again, as ⌥⌘R does. |
+/// | `unified`, `side-by-side` | Switches the layout, as the toolbar does, without remembering it. |
 /// | `whitespace`, `next-change` | Hides or shows whitespace changes, or goes to the next change, without the menu or toolbar. |
 /// | `choose:1`, `choose:copy`, `choose:auto`, `choose:cancel` | Answers the session sheet: the session at that index, copying the prompt, choosing automatically, or Cancel. |
 /// | `ax:/path.txt` | Writes the window's accessibility tree, as assistive apps would read it. |
@@ -95,6 +96,8 @@ enum DevelopmentDriver {
       case "state": writeSendState(of: model, to: argument)
       case "since": model.changesSinceToggled()
       case "whitespace": await model.whitespaceToggled()
+      case "unified": model.layoutChosen(.unified)
+      case "side-by-side": model.layoutChosen(.sideBySide)
       case "next-change": model.activeDiff?.nextChange()
       case "ax": writeAccessibilityTree(of: window, to: argument)
       case "run": runShell(argument)

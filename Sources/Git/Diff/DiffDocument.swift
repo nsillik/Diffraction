@@ -22,6 +22,9 @@ public struct DiffDocument: Sendable {
   /// Whether whitespace changes were left out, as `git diff -w` leaves them out. Lines that differ only in
   /// whitespace then show as unchanged.
   public var ignoresWhitespace: Bool
+  /// How change rows pair lines: side by side, or unified (see ``laidOut(_:)``). Builders make side-by-side
+  /// documents, and a refresh or reload lays the next document out like the one before.
+  public var layout: Layout = .sideBySide
 
   public init(
     comparison: ResolvedComparison,

@@ -34,6 +34,20 @@ final class ComparisonWindowModel {
   private(set) var changesSince: ChangesSinceModel?
   /// Whether the diff leaves out whitespace changes, as `git diff -w` does. The toolbar's toggle sets it.
   private(set) var ignoresWhitespace = false
+  /// Side by side or unified, for the review's diff and the changes since a round alike.
+  private(set) var layout: DiffDocument.Layout
+
+  /// Where the last layout chosen is remembered, so new windows open with it. Only views write it, so tests
+  /// that drive the model never change the app's preference.
+  nonisolated static let layoutDefaultsKey = "DiffLayout"
+
+  nonisolated static var rememberedLayout: DiffDocument.Layout {
+    UserDefaults.standard.string(forKey: layoutDefaultsKey) == "unified" ? .unified : .sideBySide
+  }
+
+  nonisolated static func rememberLayout(_ layout: DiffDocument.Layout) {
+    UserDefaults.standard.set(layout == .unified ? "unified" : "sideBySide", forKey: layoutDefaultsKey)
+  }
 
   enum LiveUpdatesProblem: Equatable {
     /// The refresher stopped for good, such as after the repository moved. The window retries on its own,
@@ -79,9 +93,10 @@ final class ComparisonWindowModel {
   /// How long the sidebar marks a file that just updated.
   static let updateMarkDuration: Duration = .seconds(8)
 
-  init(repositoryPath: String, comparison: Comparison) {
+  init(repositoryPath: String, comparison: Comparison, layout: DiffDocument.Layout = .sideBySide) {
     self.repositoryPath = repositoryPath
     self.comparison = comparison
+    self.layout = layout
     (documentLoaded, documentLoadedContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
     (reviewCreated, reviewCreatedContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
   }
@@ -171,6 +186,7 @@ final class ComparisonWindowModel {
   func showChangesSince() {
     guard changesSince == nil, let review, let round = review.rounds.last else { return }
     let model = ChangesSinceModel(round: round, repositoryName: title)
+    model.layout = layout
     changesSince = model
     model.reload(review: review)
   }
@@ -271,8 +287,8 @@ final class ComparisonWindowModel {
         review?.documentDidChange()
         changesSinceMayHaveChanged()
       } else {
-        diff = DiffViewModel(document: document, repository: repository)
-        diff?.linesRevealed = { [weak self] in self?.restartRefreshWait() }
+        diff = DiffViewModel(document: document.laidOut(layout).document, repository: repository)
+        diff?.documentChangedOnScreen = { [weak self] in self?.restartRefreshWait() }
       }
       if let diff { review?.attach(to: diff) }
       sidebar.repositoryName = repository.name
@@ -379,6 +395,14 @@ final class ComparisonWindowModel {
     repository.pinnedBase = base
     self.repository = repository
     await replaceRefresherAndReload(refreshClient.refresher(repository, comparison))
+  }
+
+  /// Shows the diff side by side or unified, keeping the reader's line in place.
+  func layoutChosen(_ layout: DiffDocument.Layout) {
+    self.layout = layout
+    diff?.setLayout(layout)
+    changesSince?.layout = layout
+    changesSince?.diff?.setLayout(layout)
   }
 
   /// Shows or hides whitespace changes. The refresher is replaced so that its jobs agree, and the window

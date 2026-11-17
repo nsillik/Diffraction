@@ -158,7 +158,8 @@ final class DiffDocumentView: NSView {
   }
 
   private func updateColumns() {
-    columns = ColumnLayout(width: bounds.width, largestLineNumber: largestLineNumber, metrics: metrics)
+    columns = ColumnLayout(
+      width: bounds.width, largestLineNumber: largestLineNumber, metrics: metrics, unified: model.isUnified)
   }
 
   /// Makes the view as tall as its rows and as wide as the clip view.
@@ -331,8 +332,14 @@ final class DiffDocumentView: NSView {
       cursor: model.cursor?.row == index ? model.cursor?.side : nil, focused: isFocused)
     switch row.kind {
     case .context, .change:
-      content.old = side(of: row, index: index, side: .old, height: height)
-      content.new = side(of: row, index: index, side: .new, height: height)
+      if let drawn = unifiedSide(of: row) {
+        content.unified = DiffRenderer.UnifiedNumbers(old: row.oldLine, new: row.newLine)
+        let cell = side(of: row, index: index, side: drawn, height: height)
+        if drawn == .old { content.old = cell } else { content.new = cell }
+      } else {
+        content.old = side(of: row, index: index, side: .old, height: height)
+        content.new = side(of: row, index: index, side: .new, height: height)
+      }
     case .collapsed:
       content.label = collapsedLabel(index)
       content.expansions = model.expansions(forCollapsedRow: index)
@@ -342,6 +349,13 @@ final class DiffDocumentView: NSView {
       break
     }
     return content
+  }
+
+  /// Unified, the side a line row draws: its only side for a change, and the new side for context, whose
+  /// two sides show the same line. Nil side by side.
+  func unifiedSide(of row: DiffRow) -> DiffSide? {
+    guard columns.unified, row.kind == .context || row.kind == .change else { return nil }
+    return row.newLine != nil ? .new : .old
   }
 
   private func side(of row: DiffRow, index: Int, side: DiffSide, height: CGFloat) -> RowContent.Side? {
@@ -368,7 +382,10 @@ final class DiffDocumentView: NSView {
         let style: DiffRenderer.TextMark.Style = side == .old ? .removedWord : .addedWord
         marks = model.wordChanges(row, side: side).map { DiffRenderer.TextMark(range: $0, style: style) }
       }
-      if let selected = model.selection, selected.side == side, selected.rows.contains(index) {
+      // Unified, a context row shows both sides' line, so a selection on either side covers it.
+      if let selected = model.selection, selected.side == side || (columns.unified && row.kind == .context),
+        selected.rows.contains(index)
+      {
         let length = typesetLine(key)?.length ?? 0
         selection = selected.range(onRow: index, lineLength: length)
         continues = selected.continuesPastEnd(ofRow: index)
@@ -573,7 +590,13 @@ final class DiffDocumentView: NSView {
   /// The row and side under a point, and the UTF-16 offset in that side's line.
   func position(at point: CGPoint, side fixedSide: DiffSide? = nil) -> (row: Int, side: DiffSide, offset: Int)? {
     guard let row = layout.row(at: point.y) else { return nil }
-    let side = fixedSide ?? columns.side(at: point.x)
+    // Unified, a change row has one side, and a context row's side is the number column under the point,
+    // or the new side over its text.
+    let documentRow = model.document.rows[row]
+    let side =
+      fixedSide
+      ?? (columns.unified && documentRow.kind == .change ? unifiedSide(of: documentRow) : nil)
+      ?? columns.side(at: point.x)
     var offset = 0
     if let source = drawnLine(row: model.document.rows[row], side: side),
       let line = typesetLine(TypesetCache.Key(blob: source.content.id, line: source.line, highlighted: source.highlight != nil))
