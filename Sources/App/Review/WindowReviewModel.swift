@@ -266,7 +266,8 @@ final class WindowReviewModel {
     guard let review, canSend else { return }
     isSending = true
     defer { isSending = false }
-    let context = SendContext(headCommit: headCommit, unseenChanges: unseenChanges)
+    // The diff the user sent is the one on screen now, and so are the changes it does not show yet.
+    let context = SendContext(headCommit: headCommit, document: diff?.document, unseenChanges: await unseenChanges())
     let listing = await Self.plan(
       agentSessions, review: review, known: tiedSession, worktree: key.worktree)
     if let live = listing.live { liveSessions = live }
@@ -288,10 +289,12 @@ final class WindowReviewModel {
 
   /// What a send reads at the moment it closes the round.
   struct SendContext: Sendable {
-    /// HEAD now, since the agent may have committed since the window loaded.
+    /// HEAD at the moment the round closes, since the agent may have committed since the window loaded.
     var headCommit: @Sendable () async -> String?
-    /// Paths that changed after the diff on screen was computed.
-    var unseenChanges: @Sendable () async -> [String]
+    /// The document on screen when the user sent the review.
+    var document: DiffDocument?
+    /// Paths that changed after that document was computed.
+    var unseenChanges: [String]
   }
 
   /// Closes the round with a snapshot of the diff on screen, then pushes the prompt or copies it. A failed
@@ -299,10 +302,9 @@ final class WindowReviewModel {
   private func deliver(_ review: Review, to target: Target, context: SendContext) async {
     do {
       let head = await context.headCommit()
-      let unseen = await context.unseenChanges()
       let store = try await connection.store()
-      var roundRecord = await snapshot(of: review, in: store)
-      roundRecord.changedAfterViewing = unseen
+      var roundRecord = await snapshot(of: context.document, for: review, in: store)
+      roundRecord.changedAfterViewing = context.unseenChanges
       if case let .push(session, _) = target { roundRecord.agentBusy = session.status.map { $0 == "busy" } }
       let round = try await store.send(review.id, headCommit: head, record: roundRecord)
       let open = try await store.threads(in: review.id, includingDrafts: false).count { $0.comment.status == .open }
@@ -338,9 +340,10 @@ final class WindowReviewModel {
   /// The snapshot of the diff on screen, written into the review's object folder before the round's row (see
   /// docs/agentic-features.md, "Snapshots"). A send never waits or retries for it: if it cannot be written,
   /// the round is sent without it and says why.
-  private func snapshot(of review: Review, in store: ReviewStore) async -> ReviewStore.RoundRecord {
-    guard let diff else { return ReviewStore.RoundRecord(snapshotProblem: "The diff had not loaded.") }
-    let document = diff.document
+  private func snapshot(
+    of document: DiffDocument?, for review: Review, in store: ReviewStore
+  ) async -> ReviewStore.RoundRecord {
+    guard let diff, let document else { return ReviewStore.RoundRecord(snapshotProblem: "The diff had not loaded.") }
     let texts = await Self.newSides(of: document, in: diff)
     let request = SnapshotRequest(
       document: document, repository: diff.repository, texts: texts,

@@ -155,7 +155,7 @@ The database has five tables. Milestone 2 created four, and milestone 3 added `a
 | Table | Holds |
 |---|---|
 | `reviews` | The common directory, the worktree, the comparison's symbolic spec, the pinned base, the object format, and when the review was closed, if it was. |
-| `rounds` | Each send: its number, time, and HEAD, how it was delivered and to which session, and which agent session picked it up and when. Snapshots are added in milestone 3. |
+| `rounds` | Each send: its number, time, and HEAD, its snapshot tree, how it was delivered and to which session, which agent session picked it up and when, and the labels in [Consistency](#consistency). |
 | `comments` | A thread's first comment: scope, path, side, line range, quoted lines, file version, body, status, author, and the round it was sent in. |
 | `replies` | Later messages in a thread, by the user or an agent. |
 | `agentSessions` | Each Claude Code session Diffraction has heard from, with the socket and configuration folder it reported. |
@@ -195,6 +195,27 @@ A spike on 2026-11-15 proved the storage design and settled these rules (see `ns
 - Binary files are read from disk at send and kept only if they still match what was displayed. Otherwise the round records "content not kept".
 
 Sending costs 40 to 72 ms for 20 changed files in the spike's prototype, whatever the size of the repo.
+
+#### How milestone 3 builds it
+
+The code is in `Sources/ReviewStore/Snapshots`, and `WindowReviewModel` calls it at Send.
+
+- The snapshot is the base tree with each file's new side as the diff on screen showed it. Text comes from the diff, which rebuilt it from the base and the patch, so the round holds exactly what the user read.
+- A deleted file and a renamed file's old path leave the tree. A pure rename, a mode change, and a submodule borrow the object the base already has.
+- A binary or oversized new side is read at Send: from disk for the working tree, otherwise from the repository. It is kept only if it still has the id the diff showed, and only up to 100 MB. Otherwise the tree keeps the shown id, and the round lists the path as content not kept.
+- A collapsed untracked directory is left out of the tree, and listed the same way.
+- Blobs and trees are written in process as loose objects, into the review's folder only. Only trees along changed paths are rebuilt; unchanged subtrees keep the base's ids.
+- Base trees are read with one `git cat-file`, which writes nothing.
+- The round's row names the tree only after its objects are written. If the snapshot fails, the round is sent without it and records why, because Send never waits or retries.
+- Commit comparisons, such as a branch or a single commit, are snapshotted the same way, and the snapshot equals the commit's own tree. The changed files' blobs are copied into the review's folder, so the round does not depend on the branch surviving.
+
+| Check | Result |
+|---|---|
+| Working tree with edits, a rename, deletions, a new nested folder, an untracked file and link, a mode change, and a binary file | The tree equals `git add -A` then `write-tree` in a scratch index and object folder |
+| A commit's diff | The tree equals the commit's tree |
+| The repository's `.git/objects` before and after a snapshot | Same files and modification times |
+| The same in the real app, two sends on a 506-file clone, whole `.git` compared | Same files, sizes, and times |
+| Send in the real app, 23 changed files | 18 ms for the first snapshot, 30 objects; 11 ms for the second, 3 objects |
 Snapshotting the disk instead took up to 5.6 seconds on a very large repo, and failed 113 of 379 times while an agent was writing.
 Disk snapshots remain the fallback where no on-screen diff exists, such as a send from the CLI.
 
@@ -204,6 +225,9 @@ Disk snapshots remain the fallback where no on-screen diff exists, such as a sen
 - If the agent's session is busy at send, the round says: "The agent was still working when you sent this. Its later edits appear under Changes since."
 - If files changed after the on-screen diff was computed, "changes since" says how many changed after the user last looked.
 - The agent's busy status is used only for these labels, never to block or delay a send.
+- The busy status is the target session's `status` in the listing Send already makes. A copied round has none.
+- The live refresher keeps the working-tree paths of changes that no document on screen covers yet: those waiting for a job, and those a running job covers. The round stores them. Git's own files, such as the index, do not count.
+- The inspector lists the rounds, newest first, with their new comments, how each was delivered, who picked it up and when, and these labels. The footer adds the busy label to the send's confirmation.
 
 ### When the repo changes underneath
 
@@ -307,7 +331,7 @@ The comment store and CLI are the same for all three targets.
 ### Copy as prompt, as milestone 2 builds it
 
 - **Send to Agent** is the toolbar's prominent button and the Review menu's item (⌥⌘S). It is enabled when the review has a draft or an open thread.
-- Sending closes a round in one transaction: it records the time and HEAD, and the draft comments join it. HEAD is read at send, since the agent may have committed since the window loaded. Snapshots arrive in milestone 3.
+- Sending closes a round in one transaction: it records the time and HEAD, and the draft comments join it. HEAD is read at send, since the agent may have committed since the window loaded. Milestone 3 adds the round's snapshot (see [Snapshots](#snapshots)).
 - While a send is in flight the button is disabled, so a double press cannot make an empty second round.
 - The prompt above is then copied, with the review's id and its number of open sent comments. `AgentPrompt` in the review store builds it.
 - The sidebar's footer says which round was sent and that the prompt is on the clipboard.
@@ -428,8 +452,7 @@ A plugin monitor is a possible backup path if the inbox format changes, but it i
 - **Version range**: decide how the tested range of Claude Code versions widens as Claude Code releases.
 - **Bypass-permissions sessions**: confirm the documented hold-for-approval behaviour by running it.
 - **Relinking**: decide how a review finds its repo after the repo directory moves, for example by root commit and remote URL.
-- **Snapshot writer in Swift**: the spike's writer was a Python prototype; measure the Swift version, and test a binary file that changes between display and send.
-- **Commit-headed reviews**: for a branch or PR review the snapshot is the head commit's tree; copying its objects into the review's directory is proposed but not run.
+- **Large rounds**: the Swift writer was measured at 23 changed files; measure a round of hundreds of files, and decide whether to pack a long review's loose objects.
 - **Sandboxed CLI**: check whether a sandboxed shell command can post the cross-process change notification.
 - **Re-anchoring labels**: the real-history test set was labelled by model agents; tune further only against a fresh, human-checked set.
 - **Hidden anchors**: a comment anchored inside a collapsed region should force that context open; this is not built.

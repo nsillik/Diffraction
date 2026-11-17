@@ -57,7 +57,13 @@ struct RoundRow: View {
   }
 
   private var details: String {
-    var parts = [round.commentCount == 1 ? "1 new comment" : "\(round.commentCount) new comments", round.delivery]
+    let comments =
+      switch round.commentCount {
+      case 0: "No new comments"
+      case 1: "1 new comment"
+      default: "\(round.commentCount) new comments"
+      }
+    var parts = [comments, round.delivery]
     if let pickedUp = round.pickedUp { parts.append(pickedUp) }
     return parts.joined(separator: " · ")
   }
