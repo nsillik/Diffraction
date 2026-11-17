@@ -151,7 +151,7 @@ extension Git {
     in repository: Repository,
     stopWhen: (@Sendable (_ newOutput: Data) -> Bool)? = nil
   ) async throws(GitError) -> SubprocessOutput {
-    try await run(arguments, in: repository.topLevel, disablesFSMonitor: true, stopWhen: stopWhen)
+    try await reading(repository).run(arguments, in: repository.topLevel, disablesFSMonitor: true, stopWhen: stopWhen)
   }
 
   /// How working-tree commands treat Git LFS.
@@ -221,11 +221,31 @@ extension Git {
     following previous: DiffDocument? = nil,
     cache: ContentCache = ContentCache()
   ) async throws(GitError) -> (document: DiffDocument, timings: DocumentLoadTimings) {
-    let clock = ContinuousClock()
-    let start = clock.now
-    var timings = DocumentLoadTimings()
-
+    let start = ContinuousClock.now
     let resolved = try await resolve(comparison, in: repository)
+    return try await loadResolvedDocument(resolved, in: repository, following: previous, cache: cache, start: start)
+  }
+
+  /// Builds the document for a comparison already resolved, such as two of a review's snapshots, which are
+  /// trees rather than commits. Runs only read-only git commands.
+  public func loadDocument(
+    resolved: ResolvedComparison,
+    in repository: Repository,
+    following previous: DiffDocument? = nil,
+    cache: ContentCache = ContentCache()
+  ) async throws(GitError) -> DiffDocument {
+    try await loadResolvedDocument(resolved, in: repository, following: previous, cache: cache, start: .now).document
+  }
+
+  func loadResolvedDocument(
+    _ resolved: ResolvedComparison,
+    in repository: Repository,
+    following previous: DiffDocument?,
+    cache: ContentCache,
+    start: ContinuousClock.Instant
+  ) async throws(GitError) -> (document: DiffDocument, timings: DocumentLoadTimings) {
+    let clock = ContinuousClock()
+    var timings = DocumentLoadTimings()
     let isWorkingTree = resolved.head == .workingTree
     let lfs: LFSHandling = isWorkingTree ? await lfsHandling(in: repository) : .notConfigured
     timings.resolve = start.duration(to: clock.now)
@@ -266,7 +286,7 @@ extension Git {
     }
     let raw = Dictionary(rawEntries.map { ($0.file.path, $0) }, uniquingKeysWith: { first, _ in first })
 
-    let catFile = try CatFile(git: self, directory: repository.topLevel, disablesFSMonitor: true)
+    let catFile = try CatFile(git: reading(repository), directory: repository.topLevel, disablesFSMonitor: true)
     var entries: [PendingFile] = []
     var patches: [FilePatch] = []
     do {

@@ -219,6 +219,71 @@ import Testing
     #expect(result.tree.rawValue == (try await gitsTree()))
   }
 
+  /// "Changes since my review": the round's snapshot against a snapshot of the diff now, read through the
+  /// review's folder.
+  @Test func changesSinceShowOnlyWhatChangedAfterTheRound() async throws {
+    try await editedRepository()
+    let sent = try await RoundSnapshot.capture(try await request(), git: git)
+    let round = Round(
+      id: RoundID(1), reviewID: ReviewID(1), number: 1, sentAt: Date(), snapshotTree: sent.tree.rawValue)
+
+    // The agent's later work: an edit to a file it had changed, an edit to one it had not, a file it added
+    // and then removed, and a new file.
+    try write("Sources/App/main.swift", "print(2)\nprint(3)\nprint(4)\n")
+    try write("README.md", "Hello, again\n")
+    try remove("Brand/New/Deep/file.txt")
+    try write("later.txt", "new\n")
+    let before = try repositoryObjects()
+    let since = try await ChangesSince.load(
+      ChangesSinceRequest(round: round, current: try await request()), git: git, cache: ContentCache())
+    #expect(try repositoryObjects() == before)
+
+    let files = Dictionary(uniqueKeysWithValues: since.document.files.map { ($0.path, $0.status) })
+    #expect(files == [
+      "Sources/App/main.swift": .modified, "README.md": .modified, "Brand/New/Deep/file.txt": .deleted,
+      "later.txt": .added,
+    ])
+    #expect(since.notCompared.isEmpty)
+
+    // Both sides' content loads through the review's folder: the round's version and the version now.
+    let main = try #require(since.document.files.first { $0.path == "Sources/App/main.swift" })
+    let cache = ContentCache()
+    let old = try await git.content(
+      ContentRequest(comparison: since.document.comparison, file: main, side: .old), in: since.repository, cache: cache)
+    let new = try await git.content(
+      ContentRequest(comparison: since.document.comparison, file: main, side: .new), in: since.repository, cache: cache)
+    #expect(old.text == "print(2)\nprint(3)\n")
+    #expect(new.text == "print(2)\nprint(3)\nprint(4)\n")
+    #expect(main.hunks.count == 1)
+    #expect(try repositoryObjects() == before)
+  }
+
+  /// A binary the round could not keep is listed, not compared, so git never reads the missing object.
+  @Test func changesSinceSkipContentTheRoundDidNotKeep() async throws {
+    try await editedRepository()
+    let shown = try await request()
+    try Data([7, 7, 7, 0]).write(to: URL(fileURLWithPath: repositoryPath + "/image.bin"))
+    let sent = try await RoundSnapshot.capture(shown, git: git)
+    #expect(sent.contentNotKept == ["image.bin"])
+    let round = Round(
+      id: RoundID(1), reviewID: ReviewID(1), number: 1, sentAt: Date(), snapshotTree: sent.tree.rawValue,
+      contentNotKept: sent.contentNotKept)
+
+    let since = try await ChangesSince.load(
+      ChangesSinceRequest(round: round, current: try await request()), git: git, cache: ContentCache())
+    #expect(since.notCompared == ["image.bin"])
+    #expect(since.document.files.isEmpty)
+  }
+
+  @Test func aRoundWithoutASnapshotCannotBeCompared() async throws {
+    try await editedRepository()
+    let round = Round(id: RoundID(1), reviewID: ReviewID(1), number: 2, sentAt: Date())
+    await #expect(throws: ChangesSinceError.noSnapshot(round: 2)) {
+      try await ChangesSince.load(
+        ChangesSinceRequest(round: round, current: try await request()), git: git, cache: ContentCache())
+    }
+  }
+
   @Test func aSecondSnapshotWritesOnlyWhatChanged() async throws {
     try await editedRepository()
     let first = try await RoundSnapshot.capture(try await request(), git: git)
