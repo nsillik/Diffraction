@@ -270,6 +270,7 @@ final class DiffDocumentView: NSView {
         view.rowID = row.id
         if view.frame != frame { view.frame = frame }
         view.fontSize = metrics.headerFontSize
+        view.showsCommentButton = model.allowsComments && model.fileCommentRestriction(row.fileIndex) == nil
         view.configure(header(forFile: row.fileIndex), theme: renderer.theme)
         keptHeaders[row.id] = view
         continue

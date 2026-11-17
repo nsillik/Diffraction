@@ -67,4 +67,24 @@ extension WindowReviewModelTests {
     }
     #expect(reason.contains("All Changes"))
   }
+
+  /// A file the agent reverted to the base is in the changes since but not in the review, so it takes no
+  /// comment there, with the reason.
+  @Test func aFileBackAtTheBaseTakesNoCommentInTheChangesSince() {
+    let round = Round(id: RoundID(1), reviewID: ReviewID(1), number: 2, sentAt: Date())
+    let policy = ChangesSinceModel.commentPolicy(round: round, document: Self.document, reviewedPaths: [])
+    guard case let .newSide(removed, unavailable) = policy else {
+      Issue.record("The changes since take no comments")
+      return
+    }
+    #expect(removed.hasPrefix("Removed since round 2"))
+    #expect(
+      unavailable == [
+        "a.swift":
+          "a.swift now matches the review's base, so it is not in the review and cannot be commented on. Comment on the review instead."
+      ])
+    #expect(
+      ChangesSinceModel.commentPolicy(round: round, document: Self.document, reviewedPaths: ["a.swift"])
+        == .newSide(removedLineReason: removed))
+  }
 }

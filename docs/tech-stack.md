@@ -280,6 +280,7 @@ Benchmark runs on 2026-11-17 measured three sizes on `edits:100000` (100,020 dif
 
 - A `DiffViewModel` has a `CommentPolicy`: everything, the new side only with a reason for removed lines, or nothing with a reason. `c`, a click on a line number, and the gutter's `+` resolve through it, so they agree.
 - On the new side only, a request on the old side of unchanged lines becomes one on their new side. A range that includes a removed line is refused as a whole.
+- The new-side policy also names files that cannot take comments at all, each with its reason. The changes since name every file the review's diff does not show, worked out on each comparison, and those files' headers have no comment button.
 - A refused request tells the view, which shows the reason in a transient popover at the line and posts it to VoiceOver. The gutter's button on such a line is a dimmed `nosign` whose tooltip is the reason.
 
 ## Inline threads

@@ -125,7 +125,9 @@ extension WindowReviewModelTests {
     #expect(request.current.objectDirectory == store.objects.directory(for: saved))
 
     // Comments go on the new side, which is the review's (issue #38).
-    #expect(since.diff?.commentPolicy == ChangesSinceModel.commentPolicy(round: review.rounds[0]))
+    #expect(
+      since.diff?.commentPolicy
+        == ChangesSinceModel.commentPolicy(round: review.rounds[0], document: request.current.document, reviewedPaths: ["a.swift"]))
     #expect(since.diff?.repository.objectDirectories == [store.objects.directory(for: saved).path])
     #expect(since.sidebar.files.map(\.path) == ["a.swift"])
     #expect(since.problem == nil)

@@ -100,10 +100,26 @@ extension DiffViewModel {
     return reason
   }
 
-  /// Asks to comment on a whole file, as a file header's comment button does.
+  /// Asks to comment on a whole file, as a file header's comment button does. A file that cannot take a
+  /// comment says why at its header.
   public func commentOnFile(_ fileIndex: Int) {
     guard allowsComments, document.files.indices.contains(fileIndex) else { return }
+    if let reason = fileCommentRestriction(fileIndex) {
+      view?.modelExplainsNoComment(reason, row: document.files[fileIndex].rows.lowerBound, side: .new)
+      return
+    }
     commentRequested?(CommentRequest(target: .file(path: document.files[fileIndex].path), fileIndex: fileIndex))
+  }
+
+  /// Why a file cannot take comments, on its lines or as a whole, or nil if it can.
+  public func fileCommentRestriction(_ fileIndex: Int) -> String? {
+    switch commentPolicy {
+    case .everything: return nil
+    case let .nothing(reason): return reason
+    case let .newSide(_, unavailable):
+      guard document.files.indices.contains(fileIndex) else { return nil }
+      return unavailable[document.files[fileIndex].path]
+    }
   }
 
   /// The file the reader is in, for a file comment from the menu.
@@ -124,7 +140,8 @@ extension DiffViewModel {
       break
     case let .nothing(reason):
       return .unavailable(reason)
-    case let .newSide(reason):
+    case let .newSide(reason, unavailable):
+      if let fileReason = unavailable[document.files[file].path] { return .unavailable(fileReason) }
       if side == .old {
         guard rows.allSatisfy({ all[$0].kind == .context }) else { return .unavailable(reason) }
         commentSide = .new

@@ -65,6 +65,28 @@ extension DiffViewModelTests {
     #expect(requested().last == CommentRequest(target: .file(path: "b.swift"), fileIndex: 1))
   }
 
+  /// A file the review's diff no longer shows, such as one back at the base, takes no comment, on its lines
+  /// or as a whole, and says why.
+  @Test func aFileOutsideTheReviewSaysWhy() {
+    let (model, view) = makeModel()
+    let reason = "b.swift now matches the review's base."
+    model.commentPolicy = .newSide(removedLineReason: Self.removedReason, unavailableFiles: ["b.swift": reason])
+    let requested = requests(of: model)
+
+    model.commentOnLine(row: 9, side: .new)
+    model.commentOnFile(1)
+    // a.swift still takes comments.
+    model.commentOnLine(row: 3, side: .new)
+
+    #expect(requested() == [CommentRequest(target: .lines(path: "a.swift", side: .new, lines: 6...6), fileIndex: 0)])
+    #expect(view.explanations.map(\.reason) == [reason, reason])
+    // The file comment is explained at its header.
+    #expect(view.explanations.map(\.row) == [9, 8])
+    #expect(model.fileCommentRestriction(1) == reason)
+    #expect(model.fileCommentRestriction(0) == nil)
+    #expect(model.commentRestriction(row: 10, side: .new) == reason)
+  }
+
   @Test func aCommitsDiffTakesNoCommentsAndSaysWhy() {
     let (model, view) = makeModel()
     model.commentPolicy = .nothing(reason: "Comments belong to the whole range.")
@@ -107,5 +129,15 @@ extension AttachmentViewTests {
     #expect(button.toolTip == DiffViewModelTests.removedReason)
     button.restriction = model.commentRestriction(row: 3, side: .new)
     #expect(button.toolTip == "Comment on this line")
+  }
+
+  @Test func aFileOutsideTheReviewHasNoHeaderCommentButton() {
+    let (model, scrollView, _, _) = makeView()
+    model.commentPolicy = .newSide(removedLineReason: DiffViewModelTests.removedReason, unavailableFiles: ["b.swift": "x"])
+    scrollView.diffView.tile(forceUpdate: true)
+
+    let headers = scrollView.diffView.tiledHeaderViews
+    #expect(headers.first { $0.content?.path == "b.swift" }?.showsCommentButton == false)
+    #expect(headers.first { $0.content?.path == "a.swift" }?.showsCommentButton == true)
   }
 }

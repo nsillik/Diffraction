@@ -71,11 +71,12 @@ final class ChangesSinceModel {
       notCompared = since.notCompared
       problem = nil
       if let diff, diff.repository.topLevel == since.repository.topLevel {
-        diff.commentPolicy = Self.commentPolicy(round: latest)
+        diff.commentPolicy = Self.commentPolicy(round: latest, document: since.document, reviewedPaths: review.reviewedPaths)
         diff.replaceDocument(since.document, repository: since.repository)
       } else {
         let model = DiffViewModel(document: since.document.laidOut(layout).document, repository: since.repository)
-        model.commentPolicy = Self.commentPolicy(round: latest)
+        model.commentPolicy = Self.commentPolicy(
+          round: latest, document: since.document, reviewedPaths: review.reviewedPaths)
         // The new side is the review's, so its threads show here and comments started here join it.
         review.attachChangesSince(model)
         model.search(searchText)
@@ -94,11 +95,18 @@ final class ChangesSinceModel {
   }
 
   /// Comments here go on the new side, the code now, which the review's diff shows too (issue #38). A line
-  /// removed since the round is only in the round's snapshot, so it cannot take one.
-  static func commentPolicy(round: Round) -> CommentPolicy {
-    .newSide(
+  /// removed since the round is only in the round's snapshot, so it cannot take one. A file the review's diff
+  /// no longer shows, such as one the agent reverted to the base, has nowhere in the review for a comment.
+  static func commentPolicy(round: Round, document: DiffDocument, reviewedPaths: Set<String>) -> CommentPolicy {
+    var unavailable: [String: String] = [:]
+    for file in document.files where !reviewedPaths.contains(file.path) {
+      unavailable[file.path] =
+        "\(file.path) now matches the review's base, so it is not in the review and cannot be commented on. Comment on the review instead."
+    }
+    return .newSide(
       removedLineReason:
-        "Removed since round \(round.number), so it cannot be commented on. Comment on the lines that replaced it.")
+        "Removed since round \(round.number), so it cannot be commented on. Comment on the lines that replaced it.",
+      unavailableFiles: unavailable)
   }
 
   /// What the banner says about the round: when it was sent, and what to keep in mind when reading the changes.

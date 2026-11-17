@@ -237,6 +237,12 @@ final class WindowReviewModel {
 
   // MARK: Starting comments
 
+  /// The paths the review's diff shows now. A file outside them, such as one back at the base, has nowhere in
+  /// the review for a comment to sit.
+  var reviewedPaths: Set<String> {
+    Set(diff?.document.files.map(\.path) ?? [])
+  }
+
   /// Shows this review's threads in the changes since a round too, and takes comment requests from them.
   /// Their new side is the code now, as the review's new side is, so a line there is a line of the review.
   func attachChangesSince(_ changesSince: DiffViewModel) {
