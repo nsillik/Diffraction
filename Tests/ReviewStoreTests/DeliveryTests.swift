@@ -166,6 +166,46 @@ import Testing
     #expect(DeliveryPlan.plan(tiedSession: nil, tie: nil, live: [], worktree: "/repo") == .copy(.noSession))
   }
 
+  /// A session in a nested worktree or repository works on other changes, so it is not offered.
+  @Test func sessionsInNestedRepositoriesDoNotMatch() {
+    let gitFolders: Set<String> = ["/repo/.claude/worktrees/wt1", "/repo/vendor/lib"]
+    let live = [
+      Self.session("nested-worktree", cwd: "/repo/.claude/worktrees/wt1"),
+      Self.session("nested-deeper", cwd: "/repo/vendor/lib/src"),
+      Self.session("here", cwd: "/repo/Sources"),
+    ]
+    let plan = DeliveryPlan.plan(
+      tiedSession: "nested-worktree", tie: .reader, live: live, worktree: "/repo", hasGitEntry: gitFolders.contains)
+    #expect(plan == .push(live[2]))
+    // The worktree's own .git does not count.
+    #expect(!DeliveryPlan.isNested("/repo", below: "/repo") { $0 == "/repo" })
+    #expect(!DeliveryPlan.isNested("/repo/a/b", below: "/repo/") { _ in false })
+    #expect(DeliveryPlan.isNested("/repo/a/b", below: "/repo") { $0 == "/repo/a/b" })
+  }
+
+  @Test func nestedRepositoriesAreFoundOnDisk() throws {
+    let root = temporaryFolder("NestedRepositories")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let manager = FileManager.default
+    try manager.createDirectory(at: root.appendingPathComponent(".git"), withIntermediateDirectories: true)
+    try manager.createDirectory(at: root.appendingPathComponent("plain/deep"), withIntermediateDirectories: true)
+    try manager.createDirectory(at: root.appendingPathComponent("wt/src"), withIntermediateDirectories: true)
+    // A linked worktree has a .git file, and a nested clone a .git folder.
+    try Data("gitdir: elsewhere\n".utf8).write(to: root.appendingPathComponent("wt/.git"))
+    try manager.createDirectory(at: root.appendingPathComponent("clone/.git"), withIntermediateDirectories: true)
+    let path = root.path
+    #expect(!DeliveryPlan.isNested(path + "/plain/deep", below: path, hasGitEntry: DeliveryPlan.hasGitEntry))
+    #expect(DeliveryPlan.isNested(path + "/wt/src", below: path, hasGitEntry: DeliveryPlan.hasGitEntry))
+    #expect(DeliveryPlan.isNested(path + "/clone", below: path, hasGitEntry: DeliveryPlan.hasGitEntry))
+  }
+
+  /// If the session the user chose has gone, the user is asked again rather than Send picking one.
+  @Test func aChosenSessionThatHasGoneAsksAgain() {
+    let live = [Self.session("other")]
+    #expect(DeliveryPlan.plan(tiedSession: "gone", tie: .user, live: live, worktree: "/repo") == .choose(live))
+    #expect(DeliveryPlan.plan(tiedSession: "gone", tie: .launch, live: live, worktree: "/repo") == .push(live[0]))
+  }
+
   @Test func theUsersChoiceToCopyIsKept() {
     #expect(DeliveryPlan.plan(tiedSession: nil, tie: .user, live: [Self.session("a")], worktree: "/repo")
       == .copy(.userChoseCopy))
@@ -231,8 +271,21 @@ import Testing
     let listener = try TestListener()
     defer { listener.close() }
     let received = Task.detached { listener.acceptAndReadAll() }
-    try InboxSocket.push("Review r1 has 1 open comment.", to: listener.path)
+    // The test listens in its own process, so its pid is the listener's.
+    try InboxSocket.push("Review r1 has 1 open comment.", to: listener.path, listenerPID: getpid())
     #expect(await received.value == InboxSocket.line(for: "Review r1 has 1 open comment."))
+  }
+
+  /// A socket that another process listens on, such as a recorded path a new session reuses, gets nothing.
+  @Test func aSocketAnotherProcessListensOnIsRefused() async throws {
+    let listener = try TestListener()
+    defer { listener.close() }
+    let received = Task.detached { listener.acceptAndReadAll() }
+    let other = getpid() + 1
+    #expect(throws: InboxError.wrongListener(expected: other, found: getpid())) {
+      try InboxSocket.push("hi", to: listener.path, listenerPID: other)
+    }
+    #expect(await received.value.isEmpty)
   }
 
   @Test func onlyASocketIsWrittenTo() throws {
@@ -240,9 +293,9 @@ import Testing
     defer { try? FileManager.default.removeItem(atPath: folder) }
     let file = folder + "/plain"
     try Data("x".utf8).write(to: URL(fileURLWithPath: file))
-    #expect(throws: InboxError.notASocket(file)) { try InboxSocket.push("hi", to: file) }
-    #expect(throws: InboxError.failed("stat", errno: ENOENT)) { try InboxSocket.push("hi", to: folder + "/missing") }
-    #expect(throws: InboxError.pathTooLong("relative")) { try InboxSocket.push("hi", to: "relative") }
+    #expect(throws: InboxError.notASocket(file)) { try InboxSocket.push("hi", to: file, listenerPID: getpid()) }
+    #expect(throws: InboxError.failed("stat", errno: ENOENT)) { try InboxSocket.push("hi", to: folder + "/missing", listenerPID: getpid()) }
+    #expect(throws: InboxError.pathTooLong("relative")) { try InboxSocket.push("hi", to: "relative", listenerPID: getpid()) }
   }
 
   /// A socket left behind by a session that ended refuses the connection.
@@ -250,7 +303,7 @@ import Testing
     let listener = try TestListener()
     listener.close(keepingFile: true)
     defer { try? FileManager.default.removeItem(atPath: listener.folder) }
-    #expect(throws: InboxError.failed("connect", errno: ECONNREFUSED)) { try InboxSocket.push("hi", to: listener.path) }
+    #expect(throws: InboxError.failed("connect", errno: ECONNREFUSED)) { try InboxSocket.push("hi", to: listener.path, listenerPID: getpid()) }
   }
 }
 

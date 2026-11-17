@@ -67,6 +67,26 @@ struct SessionTieTests {
     #expect(try await store.review(review.id).agentSession == "reader")
   }
 
+  /// A session that runs `diffraction` never replaces the user's choice: a session, or copying.
+  @Test func aLaunchDoesNotReplaceTheUsersChoice() async throws {
+    let review = try await store.startReview(for: .sample, base: sampleBase)
+    try await store.tie(review.id, to: nil, by: .user)
+    #expect(try await store.tie(review.id, to: launcher, by: .launch) == false)
+    #expect(try await store.review(review.id).agentTie == .user)
+    #expect(try await store.review(review.id).agentSession == nil)
+
+    try await store.tie(review.id, to: SessionEnvironment(id: "chosen"), by: .user)
+    #expect(try await store.tie(review.id, to: launcher, by: .launch) == false)
+    #expect(try await store.review(review.id).agentSession == "chosen")
+
+    // A launch does replace a reader or another launch.
+    try await store.tie(review.id, to: SessionEnvironment(id: "reader"), by: .reader)
+    #expect(try await store.tie(review.id, to: launcher, by: .launch))
+    #expect(try await store.review(review.id).agentSession == "launcher")
+    #expect(try await store.tie(review.id, to: SessionEnvironment(id: "second"), by: .launch))
+    #expect(try await store.review(review.id).agentSession == "second")
+  }
+
   /// A session that reports less later keeps what it reported before.
   @Test func recordingASessionAgainKeepsItsSocket() async throws {
     let review = try await store.startReview(for: .sample, base: sampleBase)

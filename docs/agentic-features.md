@@ -352,7 +352,7 @@ The app picks the target in this order.
 
 1. **The launching session.** When an agent runs `diffraction`, the CLI hands the session id and socket path to the app with the comparison. The window's review is tied to that session.
 2. **The first reader.** When no session is tied, the session that first reads the review, through MCP or the CLI, becomes its target for later rounds.
-3. **Matching by directory.** Otherwise the app lists sessions with `claude agents --json` and keeps those whose directory is inside the diff's worktree. With one match it pushes, with several it shows a picker, and with none it copies the prompt. The picker shows enough to tell sessions apart, such as the session's name, directory, and last activity.
+3. **Matching by directory.** Otherwise the app lists sessions with `claude agents --json` and keeps those whose directory is inside the diff's worktree, and not inside a nested worktree or repository. With one match it pushes, with several it shows a picker, and with none it copies the prompt. The picker shows enough to tell sessions apart, such as the session's name, directory, and last activity.
 
 - The toolbar shows the tied session and lets the user change it.
 - A session id is trusted only from the CLI handoff, which carries a trust token. A `diffraction://` link from elsewhere cannot choose the target.
@@ -389,15 +389,18 @@ The code is in `Sources/ReviewStore/Delivery` and `WindowReviewModel`.
 
 - The CLI writes `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_MESSAGING_SOCKET`, and `CLAUDE_CONFIG_DIR` into its handoff token file, never into the URL. The app reads them only from a token it redeems, so a link from elsewhere cannot name a session.
 - Values that could not be real are dropped: an id that is not letters, digits, and dashes, a relative path, or a socket path too long for `sockaddr_un`.
-- A window opened by a session ties its review to that session, as `launch`. Running `diffraction` again from another session ties the open review to that one.
+- A window opened by a session ties its review to that session, as `launch`. Running `diffraction` again from another session ties the open review to that one, unless the user chose its session or chose to copy. A launch never replaces the user's choice.
 - `show_review` from a session records its socket. If the review has no tie, that session becomes its target, as `reader`.
 - The toolbar's session button, and **Review › Choose Agent Session…**, show the target and open a sheet of the sessions in the worktree. The user can pick one, always copy the prompt, or choose automatically again. A choice is a `user` tie.
 - Send lists sessions with `claude agents --json`, and reads each one's registry entry under `CLAUDE_CONFIG_DIR`, or `~/.claude`, for its socket, version, and last activity. A registry entry is used only if it names the same session as the process.
-- With several sessions in the worktree, Send opens the same sheet, most recently active first, and sends nothing until the user chooses. The choice is kept for later rounds.
+- A session counts as working in the worktree only if no folder between the worktree and its directory holds a `.git` entry. A session in a nested worktree, such as `.claude/worktrees/x`, or in a nested repository works on other changes.
+- With several sessions in the worktree, Send opens the same sheet, most recently active first, and sends nothing until the user chooses. The choice is kept for later rounds. If the chosen session has gone, Send opens the sheet again rather than picking one.
+- After connecting, the app reads the socket's listening process with `LOCAL_PEERPID`, and writes nothing unless it is the session's own process. A recorded socket path can belong to another session later, because a resumed session gets a new process and socket, and process ids are reused.
 - The round is closed first, then the prompt is pushed. A push failure copies the prompt and records the round as copied. The footer says why the prompt was copied.
-- The socket must be a socket owned by the user. The write has a two-second limit, runs on its own thread, and ignores SIGPIPE.
+- The write has a two-second limit, runs on its own thread, and ignores SIGPIPE.
 - After a push, the app lists sessions every three seconds for up to ten minutes, until the round is picked up. The footer then says the round was sent, is waiting on a permission prompt, or was picked up.
 - `DIFFRACTION_PUSH_ROOT` refuses a push to any session working outside that folder. Development runs set it to a throwaway folder.
+- The socket must be a socket owned by the user, and its listener must be the session's process.
 
 Real Claude Code 2.1.326 sessions on Haiku, in throwaway repositories, ran each path on 2026-11-16.
 
@@ -407,6 +410,8 @@ Real Claude Code 2.1.326 sessions on Haiku, in throwaway repositories, ran each 
 | Two sessions in the worktree, nothing tied | The sheet listed both; the chosen one got the push and the later rounds |
 | The session sat at a permission prompt when the round was sent | The footer said it was waiting on the prompt, then picked up once the prompt was answered |
 | No session at the first send, then one read the pasted prompt, then a second session started | Round 1 was copied; round 2 went to the first reader, with no sheet |
+| Only a session in the nested worktree `.claude/worktrees/wt1` | Round 1 was copied, with "no session in this worktree" |
+| The user chose "always copy", then two sessions ran `diffraction` on the repository | The review stayed on "copy", and the round was copied |
 
 Claude Code channels also work, but they need a development flag on every launch and cannot attach to a running session.
 Channels are set aside unless custom channels leave that gate.

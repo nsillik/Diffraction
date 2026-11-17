@@ -20,7 +20,11 @@ public enum InboxSocket {
   /// stops reading, so call it off the main actor.
   ///
   /// The path must be a socket owned by this user, so a stale or planted path is refused before connecting.
-  public static func push(_ text: String, to path: String, timeout: Duration = .seconds(2)) throws(InboxError) {
+  /// The process listening on it must be `pid`, the session's own: a recorded path can later belong to another
+  /// session that reuses a process id, and every session is owned by this user. Nothing is written otherwise.
+  public static func push(
+    _ text: String, to path: String, listenerPID pid: Int32, timeout: Duration = .seconds(2)
+  ) throws(InboxError) {
     try check(path)
     let data = line(for: text)
 
@@ -46,6 +50,11 @@ public enum InboxSocket {
       }
     }
     guard connected == 0 else { throw .failed("connect", errno: errno) }
+
+    var peer: pid_t = 0
+    var length = socklen_t(MemoryLayout<pid_t>.size)
+    guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peer, &length) == 0 else { throw .failed("peer", errno: errno) }
+    guard peer == pid else { throw .wrongListener(expected: pid, found: peer) }
 
     var written = 0
     while written < data.count {
@@ -74,6 +83,8 @@ public enum InboxError: Error, Equatable, Sendable, LocalizedError {
   case notASocket(String)
   case pathTooLong(String)
   case timedOut
+  /// Another process than the session's listens on the socket.
+  case wrongListener(expected: Int32, found: Int32)
   case failed(String, errno: Int32)
 
   public var errorDescription: String? {
@@ -81,6 +92,8 @@ public enum InboxError: Error, Equatable, Sendable, LocalizedError {
     case let .notASocket(path): "\(path) is not the session's inbox socket."
     case let .pathTooLong(path): "The session's socket path is not usable: \(path)"
     case .timedOut: "The session did not take the message in time."
+    case let .wrongListener(expected, found):
+      "The socket belongs to process \(found), not to the session's process \(expected), so nothing was written."
     case let .failed(step, code): "Could not reach the session (\(step): \(String(cString: strerror(code))))."
     }
   }

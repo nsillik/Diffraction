@@ -11,13 +11,13 @@ public struct AgentSessionsClient: Sendable {
   public var list: @Sendable (_ configDirectory: String?) async throws -> [ClaudeSession]
   /// The version of the installed `claude`, used when a session's registry entry gives none.
   public var installedVersion: @Sendable () async -> ClaudeVersion?
-  /// Writes a prompt into an inbox socket.
-  public var push: @Sendable (_ text: String, _ socketPath: String) async throws -> Void
+  /// Writes a prompt into an inbox socket, if the process listening on it is `pid`, the session's own.
+  public var push: @Sendable (_ text: String, _ socketPath: String, _ pid: Int32) async throws -> Void
 
   public init(
     list: @escaping @Sendable (_ configDirectory: String?) async throws -> [ClaudeSession],
     installedVersion: @escaping @Sendable () async -> ClaudeVersion?,
-    push: @escaping @Sendable (_ text: String, _ socketPath: String) async throws -> Void
+    push: @escaping @Sendable (_ text: String, _ socketPath: String, _ pid: Int32) async throws -> Void
   ) {
     self.list = list
     self.installedVersion = installedVersion
@@ -60,11 +60,11 @@ extension AgentSessionsClient: DependencyKey {
         else { return nil }
         return ClaudeVersion(String(decoding: output.standardOutput, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
       },
-      push: { text, path in
+      push: { text, path, pid in
         // The write can block for its timeout on a session that stops reading, so it gets its own thread.
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
           DispatchQueue.global(qos: .userInitiated).async {
-            continuation.resume(with: Result { () throws(InboxError) in try InboxSocket.push(text, to: path) })
+            continuation.resume(with: Result { () throws(InboxError) in try InboxSocket.push(text, to: path, listenerPID: pid) })
           }
         }
       }
@@ -82,7 +82,7 @@ extension AgentSessionsClient: DependencyKey {
         reportIssue("AgentSessionsClient.installedVersion is not set in this test.")
         return nil
       },
-      push: { _, _ in
+      push: { _, _, _ in
         reportIssue("AgentSessionsClient.push is not set in this test.")
         throw AgentSessionsError.listFailed("Not available in tests.")
       }

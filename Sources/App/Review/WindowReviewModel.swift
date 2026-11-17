@@ -162,7 +162,8 @@ final class WindowReviewModel {
       if let launchSession {
         // The launching session ties a review that already existed, or one this window just started.
         self.launchSession = nil
-        if review.agentSession != launchSession.id || review.agentTie != .launch {
+        // A launch never replaces the user's choice, which the store also enforces.
+        if review.agentTie != .user, review.agentSession != launchSession.id || review.agentTie != .launch {
           Task { await tie(to: launchSession, by: .launch) }
         }
       }
@@ -384,7 +385,7 @@ final class WindowReviewModel {
     do {
       let live = try await Self.list(agentSessions, configDirectory: configDirectory)
       liveSessions = live
-      let sessions = DeliveryPlan.candidates(live: live, worktree: await Self.canonical(key.worktree))
+      let sessions = await Self.candidates(live, worktree: key.worktree)
       sessionChoice = SessionChoice(sessions: sessions, purpose: .change, configDirectory: configDirectory)
     } catch {
       sessionChoice = SessionChoice(
@@ -456,9 +457,10 @@ final class WindowReviewModel {
     try await client.list(configDirectory)
   }
 
+  /// The sessions working in the worktree. Looking for nested repositories reads the disk.
   @concurrent
-  private static func canonical(_ path: String) async -> String {
-    canonicalPath(path)
+  private static func candidates(_ live: [ClaudeSession], worktree: String) async -> [ClaudeSession] {
+    DeliveryPlan.candidates(live: live, worktree: canonicalPath(worktree))
   }
 
   /// Picks where a send goes. Sessions are listed under the tied session's configuration folder, and under
@@ -500,7 +502,8 @@ final class WindowReviewModel {
       return .failure(reason)
     case let .success(socket):
       do {
-        try await client.push(prompt, socket)
+        // The socket must belong to the session's process, whether it came from the registry or was recorded.
+        try await client.push(prompt, socket, session.pid)
         return .success(())
       } catch {
         return .failure(.pushFailed(message(error)))

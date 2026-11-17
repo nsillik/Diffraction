@@ -35,6 +35,8 @@ extension WindowReviewModelTests {
     await review.sendToAgent { "abc" }
     let saved = try #require(review.review)
     #expect(sessions.pushes.value.map(\.socket) == ["/fake/here.sock"])
+    // The socket must belong to the session's own process.
+    #expect(sessions.pushes.value.map(\.pid) == [4242])
     #expect(sessions.pushes.value.first?.text == AgentPrompt.text(review: saved.id, openComments: 1))
     #expect(review.lastSend == .pushed(round: 1, session: "fix auth"))
     let round = try #require(try await store.rounds(of: saved.id).first)
@@ -100,6 +102,34 @@ extension WindowReviewModelTests {
 
     await review.sendToAgent { nil }
     #expect(sessions.pushes.value.map(\.socket) == ["/fake/launcher.sock"])
+  }
+
+  /// A session that runs `diffraction` after the user chose does not take the review over.
+  @Test func aLaunchAfterTheUsersChoiceChangesNothing() async throws {
+    sessions.live.setValue([FakeSessions.session("chosen", active: 1), FakeSessions.session("launcher", active: 9)])
+    let (review, observer) = try await reviewWithADraft()
+    defer { observer.cancel() }
+    await review.chooseSessionTapped()
+    await review.sessionChosen(try #require(review.sessionChoice?.sessions.first { $0.id == "chosen" }))
+    await waitUntil { review.review?.agentSession == "chosen" }
+
+    review.sessionLaunched(SessionEnvironment(id: "launcher"))
+    await review.sendToAgent { nil }
+    #expect(sessions.pushes.value.map(\.socket) == ["/fake/chosen.sock"])
+    #expect(review.review?.agentTie == .user)
+
+    // Nor when the user chose to copy.
+    await review.chooseSessionTapped()
+    await review.sessionChosen(nil)
+    await waitUntil { review.review?.agentTie == .user && review.review?.agentSession == nil }
+    review.sessionLaunched(SessionEnvironment(id: "launcher"))
+    _ = try await store.setStatus(.open, of: [review.threads[0].id], by: .user)
+    await review.sendToAgent { nil }
+    #expect(sessions.pushes.value.count == 1)
+    guard case .copied(_, _, .userChoseCopy)? = review.lastSend else {
+      Issue.record("Expected a copy by choice, got \(String(describing: review.lastSend))")
+      return
+    }
   }
 
   /// Without a registry entry, the socket the CLI handed off is used.

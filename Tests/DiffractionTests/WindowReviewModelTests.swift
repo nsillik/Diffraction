@@ -411,7 +411,7 @@ final class WindowReviewModelTests {
 /// Claude Code sessions for tests: a list the test sets, and pushes recorded instead of written to a socket.
 nonisolated final class FakeSessions: Sendable {
   let live = LockIsolated<[ClaudeSession]>([])
-  let pushes = LockIsolated<[(text: String, socket: String)]>([])
+  let pushes = LockIsolated<[(text: String, socket: String, pid: Int32)]>([])
   let pushError = LockIsolated<(any Error)?>(nil)
   let listError = LockIsolated<(any Error)?>(nil)
   let listings = LockIsolated<[String?]>([])
@@ -425,9 +425,9 @@ nonisolated final class FakeSessions: Sendable {
         return live.value
       },
       installedVersion: { [self] in installed.value },
-      push: { [self] text, socket in
+      push: { [self] text, socket, pid in
         if let error = pushError.value { throw error }
-        pushes.withValue { $0.append((text, socket)) }
+        pushes.withValue { $0.append((text, socket, pid)) }
       })
   }
 
