@@ -73,6 +73,7 @@ final class ComparisonWindowModel {
   @ObservationIgnored @Dependency(\.diff) var diffClient
   @ObservationIgnored @Dependency(\.refresh) var refreshClient
   @ObservationIgnored @Dependency(\.continuousClock) var clock
+  @ObservationIgnored @Dependency(\.reviewStore) var storeConnection
   /// Created before the first document loads, so changes made during that load are not lost.
   @ObservationIgnored private var refresher: (any DocumentRefresher)?
   /// The refresh loop's wait on the refresher, cancelled when the refresher is replaced, so the old one's
@@ -99,6 +100,7 @@ final class ComparisonWindowModel {
     self.layout = layout
     (documentLoaded, documentLoadedContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
     (reviewCreated, reviewCreatedContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+    sidebar.showsViewedMarks = true
   }
 
   var title: String {
@@ -262,6 +264,7 @@ final class ComparisonWindowModel {
         }
         self.review = review
         reviewCreatedContinuation.yield()
+        loadViewedMarks(key)
       }
       // A review pins its base, so an agent's commit changes nothing on screen.
       if Self.followsHEAD(comparison) {
@@ -292,7 +295,7 @@ final class ComparisonWindowModel {
       }
       if let diff { review?.attach(to: diff) }
       sidebar.repositoryName = repository.name
-      sidebar.files = document.files.map { ChangedFile(path: $0.path, status: $0.status) }
+      sidebar.update(from: document)
       content = .loaded
       documentLoadedContinuation.yield()
     } catch let GitError.unsupportedComparison(comparison) {
@@ -397,6 +400,60 @@ final class ComparisonWindowModel {
     await replaceRefresherAndReload(refreshClient.refresher(repository, comparison))
   }
 
+  // MARK: Viewed marks
+
+  /// Reads the comparison's viewed marks. If the store cannot be read, marks still work for this window.
+  private func loadViewedMarks(_ key: ReviewKey) {
+    let connection = storeConnection
+    viewedMarksLoad = Task { [weak self] in
+      do {
+        let versions = try await Self.viewedFiles(connection, key)
+        // Marks made while the store was being read win.
+        self?.sidebar.viewedVersions.merge(versions) { mine, _ in mine }
+      } catch {
+        logger.error("Could not read viewed marks: \(String(describing: error), privacy: .public)")
+      }
+    }
+  }
+
+  /// Marks a file viewed at its version now, or clears its mark. The mark resets when the file changes.
+  /// Returns the task that saves it, for tests.
+  @discardableResult
+  func viewedToggled(_ path: String) -> Task<Void, Never>? {
+    guard let file = sidebar.files.first(where: { $0.path == path }), let review else { return nil }
+    let version: String? = sidebar.isViewed(file) ? nil : file.version
+    sidebar.viewedVersions[path] = version
+    let connection = storeConnection
+    let key = review.key
+    return Task {
+      do {
+        try await Self.setViewed(connection, path: path, version: version, key: key)
+      } catch {
+        logger.error("Could not save a viewed mark: \(String(describing: error), privacy: .public)")
+      }
+    }
+  }
+
+  /// The task reading the comparison's viewed marks, for tests.
+  @ObservationIgnored private(set) var viewedMarksLoad: Task<Void, Never>?
+
+  /// The current file, for **Mark as Viewed**, in the review's diff only.
+  var viewedTarget: String? { changesSince == nil ? selectedFilePath : nil }
+
+  @concurrent
+  nonisolated private static func viewedFiles(_ connection: ReviewStoreConnection, _ key: ReviewKey) async throws
+    -> [String: String]
+  {
+    try await connection.store().viewedFiles(for: key)
+  }
+
+  @concurrent
+  nonisolated private static func setViewed(
+    _ connection: ReviewStoreConnection, path: String, version: String?, key: ReviewKey
+  ) async throws {
+    try await connection.store().setViewed(path: path, version: version, for: key)
+  }
+
   /// Shows the diff side by side or unified, keeping the reader's line in place.
   func layoutChosen(_ layout: DiffDocument.Layout) {
     self.layout = layout
@@ -460,7 +517,7 @@ final class ComparisonWindowModel {
   /// or is gone, as when lines are only deleted.
   private func documentDidRefresh(_ update: DocumentUpdate, from previous: DiffDocument) {
     let document = update.document
-    sidebar.files = document.files.map { ChangedFile(path: $0.path, status: $0.status) }
+    sidebar.update(from: document)
     var updated = Set<String>()
     for file in document.files where file.rows.contains(where: { document.rows[$0].id >= previous.nextRowID }) {
       updated.insert(file.path)
@@ -504,69 +561,6 @@ final class ComparisonWindowModel {
     -> DocumentUpdate
   {
     try await refresher.next(after: document)
-  }
-}
-
-/// The sidebar's files, grouped by directory.
-///
-/// Files keep the document's order, which is also the diff's order, so the sidebar and the diff list
-/// files the same way. Groups appear in the order of their first file.
-@MainActor
-@Observable
-final class SidebarModel {
-  struct Group: Identifiable, Equatable {
-    var directory: String
-    var files: [ChangedFile]
-    var id: String { directory }
-  }
-
-  var files: [ChangedFile] = []
-  var repositoryName = ""
-  /// Files that just updated, each with the mark that set it, so an older mark's expiry leaves a newer one.
-  private(set) var updatedFiles: [String: Int] = [:]
-  @ObservationIgnored private var nextMark = 0
-
-  /// Marks files as just updated, and returns the marks so they can be cleared later.
-  func markUpdated(_ paths: [String]) -> [String: Int] {
-    var marks: [String: Int] = [:]
-    for path in paths {
-      nextMark += 1
-      updatedFiles[path] = nextMark
-      marks[path] = nextMark
-    }
-    return marks
-  }
-
-  /// Clears marks, unless a later update set them again.
-  func clearUpdateMarks(_ marks: [String: Int]) {
-    for (path, mark) in marks where updatedFiles[path] == mark { updatedFiles[path] = nil }
-  }
-
-  func isUpdated(_ path: String) -> Bool { updatedFiles[path] != nil }
-
-  var groups: [Group] {
-    var groups: [Group] = []
-    var indexOfDirectory: [String: Int] = [:]
-    for file in files {
-      let directory = (file.path as NSString).deletingLastPathComponent
-      if let index = indexOfDirectory[directory] {
-        groups[index].files.append(file)
-      } else {
-        indexOfDirectory[directory] = groups.count
-        groups.append(Group(directory: directory, files: [file]))
-      }
-    }
-    return groups
-  }
-
-  func title(for group: Group) -> String {
-    group.directory.isEmpty ? repositoryName : group.directory
-  }
-
-  var summary: String {
-    let untracked = files.filter { $0.status == .untracked }.count
-    let count = files.count == 1 ? "1 changed file" : "\(files.count) changed files"
-    return untracked == 0 ? count : "\(count), \(untracked) untracked"
   }
 }
 

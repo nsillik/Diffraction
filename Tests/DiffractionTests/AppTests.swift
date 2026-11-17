@@ -488,16 +488,79 @@ actor ScriptedRefresher: DocumentRefresher {
     let model = SidebarModel()
     model.repositoryName = "project"
     model.files = [
-      ChangedFile(path: "README.md", status: .modified),
-      ChangedFile(path: "Sources/Git/b.swift", status: .modified),
-      ChangedFile(path: "Sources/App/a.swift", status: .added),
-      ChangedFile(path: "Sources/Git/a.swift", status: .untracked),
+      SidebarFile(path: "README.md", status: .modified),
+      SidebarFile(path: "Sources/Git/b.swift", status: .modified),
+      SidebarFile(path: "Sources/App/a.swift", status: .added),
+      SidebarFile(path: "Sources/Git/a.swift", status: .untracked),
     ]
 
     #expect(model.groups.map(\.directory) == ["", "Sources/Git", "Sources/App"])
     #expect(model.groups[1].files.map(\.path) == ["Sources/Git/b.swift", "Sources/Git/a.swift"])
     #expect(model.title(for: model.groups[0]) == "project")
     #expect(model.summary == "4 changed files, 1 untracked")
+  }
+
+  func filesWithCounts() -> SidebarModel {
+    let model = SidebarModel()
+    model.repositoryName = "project"
+    model.files = [
+      SidebarFile(path: "Makefile", status: .modified, counts: LineCounts(added: 1, removed: 0), version: "m1"),
+      SidebarFile(path: "Sources/App/View.swift", status: .modified, counts: LineCounts(added: 10, removed: 4), version: "v1"),
+      SidebarFile(path: "Sources/Git/Diff.swift", status: .added, counts: LineCounts(added: 1_200, removed: 0), version: "d1"),
+      SidebarFile(path: "docs/guide.MD", status: .modified, counts: LineCounts(added: 2, removed: 2), version: "g1"),
+      SidebarFile(path: "logo.png", status: .modified, kind: "Binary", version: "l1"),
+    ]
+    return model
+  }
+
+  @Test func theSummaryTotalsTheLinesOfTextFiles() {
+    let model = filesWithCounts()
+    #expect(model.summary == "5 changed files, +1,213 \u{2212}6")
+    #expect(model.filterSummary == nil)
+  }
+
+  @Test func filtersByNameAndType() {
+    let model = filesWithCounts()
+    model.filterText = "SOURCES/"
+    #expect(model.visibleFiles.map(\.path) == ["Sources/App/View.swift", "Sources/Git/Diff.swift"])
+    #expect(model.groups.map(\.directory) == ["Sources/App", "Sources/Git"])
+    #expect(model.filterSummary == "Showing 2 of 5")
+    model.filterText = ""
+    // Types are extensions in lower case, or the name of a file without one.
+    // Most common first, then by name.
+    #expect(model.types.map(\.type) == ["swift", "Makefile", "md", "png"])
+    model.toggleType("swift")
+    model.toggleType("md")
+    #expect(model.visibleFiles.map(\.path) == ["Sources/App/View.swift", "Sources/Git/Diff.swift", "docs/guide.MD"])
+    model.filterText = "guide"
+    #expect(model.visibleFiles.map(\.path) == ["docs/guide.MD"])
+    model.clearFilter()
+    #expect(model.visibleFiles.count == 5)
+    // The totals always count every file.
+    model.filterText = "zzz"
+    #expect(model.summary.hasPrefix("5 changed files"))
+  }
+
+  @Test func theTreeNestsEveryFolderInFileOrder() {
+    let model = filesWithCounts()
+    let tree = model.tree
+    #expect(tree.map(\.name) == ["Makefile", "Sources", "docs", "logo.png"])
+    let sources = tree[1]
+    #expect(sources.id == "Sources/" && sources.file == nil)
+    #expect(sources.children?.map(\.name) == ["App", "Git"])
+    #expect(sources.children?[0].children?.map(\.id) == ["Sources/App/View.swift"])
+    #expect(model.folderIDs == ["Sources/", "Sources/App/", "Sources/Git/", "docs/"])
+  }
+
+  @Test func aViewedMarkShowsOnlyAtTheVersionItWasMadeAt() {
+    let model = filesWithCounts()
+    model.viewedVersions = ["Makefile": "m1", "logo.png": "old"]
+    // Marks show only in a sidebar that keeps them.
+    #expect(!model.isViewed(model.files[0]))
+    model.showsViewedMarks = true
+    #expect(model.isViewed(model.files[0]))
+    #expect(!model.isViewed(model.files[4]))
+    #expect(model.viewedCount == 1)
   }
 }
 

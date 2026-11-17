@@ -27,13 +27,17 @@ nonisolated enum DiffNavigation {
     }
   }
 
-  /// A cursor on the side of its row that has a line, when its own side has none. Only the unified layout
-  /// puts a cursor on such a row.
+  /// A cursor on the side its row draws in the unified layout: a changed line's own side, and the new side
+  /// for an unchanged line, which draws only that side. So the side a comment or a range starts on is
+  /// always the one on screen.
   static func normalized(_ cursor: DiffCursor, in rows: [DiffRow], unified: Bool) -> DiffCursor {
     guard unified, rows.indices.contains(cursor.row) else { return cursor }
     let row = rows[cursor.row]
-    guard row.kind == .change || row.kind == .context, row.line(on: cursor.side) == nil else { return cursor }
-    return DiffCursor(row: cursor.row, side: cursor.side.other)
+    switch row.kind {
+    case .context: return DiffCursor(row: cursor.row, side: .new)
+    case .change: return row.line(on: cursor.side) == nil ? DiffCursor(row: cursor.row, side: cursor.side.other) : cursor
+    case .fileHeader, .notice, .collapsed: return cursor
+    }
   }
 
   /// The next stop below a row on a side, if any.

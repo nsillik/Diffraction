@@ -338,3 +338,27 @@ public struct Hunk: Hashable, Sendable {
     return first..<(first + count)
   }
 }
+
+/// Lines a file adds and removes, counted from its change rows, so they follow what the diff shows, such as
+/// whitespace changes left out. Files without text rows count none.
+public struct LineCounts: Hashable, Sendable {
+  public var added = 0
+  public var removed = 0
+
+  public init(added: Int = 0, removed: Int = 0) {
+    self.added = added
+    self.removed = removed
+  }
+}
+
+extension DiffDocument {
+  /// Each file's line counts, in file order. One pass over the rows.
+  public func lineCounts() -> [LineCounts] {
+    var counts = Array(repeating: LineCounts(), count: files.count)
+    for row in rows where row.kind == .change {
+      if row.oldLine != nil { counts[row.fileIndex].removed += 1 }
+      if row.newLine != nil { counts[row.fileIndex].added += 1 }
+    }
+    return counts
+  }
+}

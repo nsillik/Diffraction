@@ -74,7 +74,7 @@ final class ChangesSinceModel {
         model.allowsComments = false
         diff = model
       }
-      sidebar.files = since.document.files.map { ChangedFile(path: $0.path, status: $0.status) }
+      sidebar.update(from: since.document)
       // The comparison before the previous one is no longer shown or read, so its scratch folder goes.
       previousScratch = scratch
       scratch = since.scratch

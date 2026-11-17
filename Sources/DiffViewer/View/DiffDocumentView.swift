@@ -313,8 +313,8 @@ final class DiffDocumentView: NSView {
     guard let scrollView else { return }
     let viewport = scrollView.readingViewport
     let visible = layout.rows(within: viewport.minY, viewport.maxY)
-    let top = layout.row(at: scrollView.visibleTop).map(layout.file(of:))
-    model.viewportChanged(visibleRows: visible, topFile: top, byUser: !scrollView.isScrollingForCommand)
+    let reading = layout.row(at: viewport.minY + viewport.height * DiffViewModel.readingLine).map(layout.file(of:))
+    model.viewportChanged(visibleRows: visible, readingFile: reading, byUser: !scrollView.isScrollingForCommand)
   }
 
   // MARK: Row content

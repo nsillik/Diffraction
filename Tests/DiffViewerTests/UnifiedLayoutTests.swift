@@ -94,6 +94,29 @@ import Testing
       ])
   }
 
+  /// An unchanged line shows only its new side, so the cursor there is always on the new side, wherever it
+  /// came from, and a range or comment started there uses it.
+  @Test func anUnchangedLineAlwaysTakesTheNewSide() {
+    let (model, _) = makeModel(Fixture.document.laidOut(.unified).document)
+    model.click(row: 4, side: .old)
+    model.moveCursor(.down)
+    model.moveCursor(.down)
+    #expect(model.cursor == DiffCursor(row: 6, side: .new))
+    model.click(row: 7, side: .old)
+    #expect(model.cursor == DiffCursor(row: 7, side: .new))
+    // `h` on an unchanged line does nothing.
+    model.switchSide(to: .old)
+    #expect(model.cursor == DiffCursor(row: 7, side: .new))
+    // From a removed line, `l` reaches the added line.
+    model.click(row: 3, side: .old)
+    model.switchSide(to: .new)
+    #expect(model.cursor?.side == .new)
+    #expect(model.document.rows[model.cursor!.row].newLine != nil)
+    model.click(row: 2, side: .old)
+    model.toggleLineRange()
+    #expect(model.selection?.side == .new)
+  }
+
   @Test func aChangeStartsAtItsFirstLine() {
     let (model, _) = makeModel(Fixture.document.laidOut(.unified).document)
     model.click(row: 2, side: .new)
@@ -142,7 +165,7 @@ import Testing
       DiffViewModel(document: ContextExpansionTests.document, repository: repository)
     }
     model.setLayout(.unified)
-    model.viewportChanged(visibleRows: 0..<model.document.rows.count, topFile: 0, byUser: true)
+    model.viewportChanged(visibleRows: 0..<model.document.rows.count, readingFile: 0, byUser: true)
     await model.settle()
     let rows = model.document.rows
     #expect(rows[5].oldLine == 50 && rows[6].newLine == 50)

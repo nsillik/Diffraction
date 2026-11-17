@@ -55,13 +55,9 @@ struct FileStats: Equatable {
   var removed = 0
 
   static func compute(_ document: DiffDocument) -> [FileStats] {
-    var stats = Array(repeating: FileStats(), count: document.files.count)
-    for row in document.rows where row.kind == .change {
-      if row.oldLine != nil { stats[row.fileIndex].removed += 1 }
-      if row.newLine != nil { stats[row.fileIndex].added += 1 }
-    }
-    return stats
+    document.lineCounts().map { FileStats(added: $0.added, removed: $0.removed) }
   }
+
 }
 
 /// A file's header: its status, path, and line counts. Headers are real views among the rows, and one
