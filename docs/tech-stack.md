@@ -207,6 +207,22 @@ Benchmark runs on 2026-11-16 measured both features at 100,020 diff lines in 125
 - Switching builds the other layout on the main actor and replaces the document as a reload does, with the layout map in place of a line locator.
 - The layout is remembered under `DiffLayout` in user defaults. Only views write it, so app tests, which run in the app, never change it.
 
+Benchmark runs on 2026-11-16 measured both layouts on the `edits` sample at 100,020 diff lines, in Release, on the M4 Max, at load averages of 6 to 11, alternating three runs of each.
+
+| `edits:100000` | Side by side (105,595 rows) | Unified (125,431 rows) |
+|---|---|---|
+| Visible text and colours ready | 78 to 84 ms | 69 ms |
+| Slow scroll p50 / p95, frames over budget (of 600) | 2.2 to 2.5 / 4.1 to 4.3 ms, 0 to 3 | 1.4 to 1.9 / 3.1 to 3.5 ms, 0 to 8 |
+| Fast scroll p50 / p95, frames over budget | 4.7 to 4.9 / 6.5 to 6.7 ms, 4 to 7 | 4.2 to 4.6 / 6.8 to 7.2 ms, 5 to 7 |
+| Horizontal fling p50, frames over budget | 0.2 ms, 0 | 0.2 ms, 0 |
+| Jump, three frames, p50 | 15 to 20 ms | 12 to 13 ms |
+| Showing all of a collapsed row, p50 | 11 ms | 7 to 8 ms |
+| Switching layouts, p50 / max | 18 to 19 / 22 to 23 ms | 19 to 20 / 23 to 26 ms |
+| Memory after scrolling | 147 to 152 MB | 141 to 146 MB |
+
+- Each unified row draws one side, so it draws less per row than side by side, though there are 19% more rows.
+- Switching layouts redraws every row on screen, because each row's geometry changes, and lays out every row again. It took just over one 60 Hz frame at this size, once per switch.
+
 The colours are four fixed palettes: light, dark, and an increased-contrast variant of each.
 
 - Text, syntax colours, and the added and removed line backgrounds come from the highlighter's theme, `HighlightTheme.standard`, which checks every syntax colour against those backgrounds.
