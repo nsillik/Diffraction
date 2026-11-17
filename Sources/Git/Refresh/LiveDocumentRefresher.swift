@@ -111,7 +111,8 @@ public actor LiveDocumentRefresher: DocumentRefresher {
     }
   }
 
-  public func unseenChanges() -> [String] {
+  // Async, so that it, not the protocol's default, answers callers and the protocol alike.
+  public func unseenChanges() async -> [String] {
     pendingPaths.union(jobPaths).sorted()
   }
 

@@ -14,7 +14,11 @@ extension WindowReviewModelTests {
   /// A review with one draft file comment, ready to send.
   func reviewWithADraft() async throws -> (WindowReviewModel, Task<Void, Never>) {
     let (review, diff) = make()
-    let observer = observing(review)
+    // The review holds its diff weakly, so the observer keeps it for the test.
+    let observer = Task { [diff] in
+      await review.observe()
+      _ = diff
+    }
     var copied: [String] = []
     review.copyPrompt = { copied.append($0) }
     diff.commentRequested?(CommentRequest(target: .file(path: "a.swift"), fileIndex: 0))

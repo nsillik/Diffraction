@@ -243,6 +243,45 @@ final class ScriptedJobs: Sendable {
     #expect(jobs.count == 3)
   }
 
+  /// Paths changed after the document on screen are unseen until a document that covers them is on screen.
+  @Test func unseenChangesLastUntilTheirDocumentIsShown() async throws {
+    let gate = Gate()
+    let jobs = ScriptedJobs([.block(gate)])
+    let (refresher, changes) = refresher(jobs)
+    changes.yield(RepositoryChange(time: .now, paths: ["b.txt", ".git/index", "a.txt"]))
+    await eventually("the change is pending") { await refresher.hasPendingChange }
+    // Git's own files are not changes the user reads.
+    #expect(await refresher.unseenChanges() == ["a.txt", "b.txt"])
+
+    // While the job runs, its document is not on screen, so its paths are still unseen.
+    let running = Task { try await refresher.next(after: document) }
+    await eventually("the job runs") { jobs.count == 1 }
+    changes.yield(RepositoryChange(time: .now, paths: ["c.txt"]))
+    await eventually("the later change is pending") { await refresher.hasPendingChange }
+    #expect(await refresher.unseenChanges() == ["a.txt", "b.txt", "c.txt"])
+    gate.open()
+    let update = try await running.value
+    #expect(await refresher.unseenChanges() == ["a.txt", "b.txt", "c.txt"])
+
+    // Once the window shows that document and asks again, only the later change is unseen.
+    let next = Task { try await refresher.next(after: update.document) }
+    await eventually("the next job runs") { jobs.count == 2 }
+    let second = try await next.value
+    let last = Task { try await refresher.next(after: second.document) }
+    await eventually("the refresher waits") { await refresher.isWaitingForChange }
+    #expect(await refresher.unseenChanges() == [])
+    last.cancel()
+  }
+
+  /// A job whose document is never shown leaves its paths unseen.
+  @Test func aFailedJobLeavesItsPathsUnseen() async throws {
+    let jobs = ScriptedJobs([.fail, .fail])
+    let (refresher, changes) = refresher(jobs)
+    changes.yield(RepositoryChange(time: .now, paths: ["a.txt"]))
+    await #expect(throws: Failure.self) { try await refresher.next(after: document) }
+    #expect(await refresher.unseenChanges() == ["a.txt"])
+  }
+
   /// A transient failure, such as git reading a file mid-write, is retried before the window sees it.
   @Test func aTransientFailureIsRetried() async throws {
     let jobs = ScriptedJobs([.fail])
