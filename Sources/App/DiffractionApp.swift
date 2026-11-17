@@ -86,7 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     if let path = SampleLaunch.repositoryToOpen {
       logger.info("Bare launch with -DiffractionOpen; opening \(path, privacy: .public)")
-      coordinator.openDevelopmentWindow(path: path)
+      coordinator.openDevelopmentWindow(path: path, comparison: SampleLaunch.comparisonToOpen)
       return
     }
     logger.info("Bare launch; offering to open a repository")
@@ -231,20 +231,22 @@ struct DiffractionCommands: Commands {
     }
     CommandMenu("Review") {
       let model = coordinator.keyWindowModel
-      let diff = model?.diff
-      // Comments belong to the review's diff, not to the changes since a round.
-      let commenting = model?.review != nil && model?.changesSince == nil
-      // `c` does the same in the diff (see docs/ux.md, "Keyboard").
+      // The diff on screen: the review's, the changes since a round, whose new side takes comments, or a
+      // commit's, which says why it takes none (see docs/ux.md, "Adding a comment").
+      let diff = model?.activeDiff
+      let commenting = model?.review != nil && diff?.allowsComments == true
+      // `c` does the same in the diff (see docs/ux.md, "Keyboard"). On a line that cannot take a comment, it
+      // says why.
       Button("Comment on Line") { diff?.commentAtCursor() }
         .keyboardShortcut("c", modifiers: [.command, .option])
-        .disabled(diff?.commentRequestAtCursor == nil || !commenting)
+        .disabled(model?.review == nil || diff?.commentTargetAtCursor == nil)
       Button("Comment on File") {
         if let file = diff?.fileAtCursor { diff?.commentOnFile(file) }
       }
       .keyboardShortcut("c", modifiers: [.command, .option, .shift])
       .disabled(diff?.fileAtCursor == nil || !commenting)
       Button("Comment on Review") { model?.review?.commentOnReview() }
-        .disabled(!commenting || diff == nil)
+        .disabled(!commenting || model?.diff == nil)
       Divider()
       let viewed = model?.viewedTarget.flatMap { path in model?.sidebar.files.first { $0.path == path } }
       Button(viewed.map { model?.sidebar.isViewed($0) == true } == true ? "Mark as Not Viewed" : "Mark as Viewed") {

@@ -32,7 +32,7 @@ A window has three panes.
 
 - For a range of commits, a Commits section at the top lists "All Changes", then each commit of the range, oldest first, with its subject, short id, and author.
 - Choosing a commit shows its diff against its first parent in place of the range's, with a banner that names it and has Show All Changes. **Navigate › Next Commit** (⌃⌘]), **Previous Commit** (⌃⌘[), and **All Changes** (⌃⌘0) step through them.
-- A commit's diff has no comments, since comments belong to the range's review. Search, the layout, and hiding whitespace work in it as in the range.
+- A commit's diff has no comments, since comments belong to the range's review, and a commit's lines are usually not the code now. `c`, a click on a line number, and the gutter on hover say so, and point to All Changes (see [Comments in other diffs](#comments-in-other-diffs)). Search, the layout, and hiding whitespace work in it as in the range.
 - A single commit, the working tree, and staged changes have no Commits section.
 - Files are grouped by directory with compacted paths by default.
 - **Settings › General › Show folders as a full tree** switches to a full-depth directory tree. Folders start expanded, including ones that appear later, such as a folder an agent creates; only folders the reader collapses stay collapsed.
@@ -182,6 +182,17 @@ How milestone 2 builds them:
 - **Review › Comment on Line** (⌥⌘C) does what `c` does. **Comment on File** (⇧⌥⌘C) comments on the file the cursor is in. **Comment on Review** opens a composer above the first file.
 - Each file header, including the sticky one, has a comment button for the whole file.
 - In a composer, Return adds a line, ⌘↩ saves, and Escape closes it and keeps the text for next time. Cancel discards the text. Saving returns the keys to the diff.
+- The comment field has no Writing Tools. The system floats a Writing Tools button beside a text field, and it stayed behind when a thread moved as rows above it grew.
+
+### Comments in other diffs
+
+The user decided that the changes since a round take comments on their new side (issue #38).
+
+- **Changes since my review.** The new side is the code now, the same version as the review's new side. A comment there anchors to the review's diff, on the same file and line, and shows in both views. Threads on the new side, file threads, and review threads show in both too; threads on the old side show only in the review, whose old side is the base.
+- The old side there is the round's snapshot. The old side of an unchanged line is the same text as its new side, so `c` or a click there comments on the new side. A line removed since the round cannot take a comment. On hover the gutter shows a dimmed button whose tooltip says why, and `c`, a click on the line number, or that button says so in a popover at the line: "Removed since round 2, so it cannot be commented on. Comment on the lines that replaced it." VoiceOver hears it too.
+- A file the review's diff no longer shows, such as one the agent reverted to the base since the round, is still in the changes since, but the review has nowhere to put a comment on it. Its lines and the file itself refuse a comment the same way, with "B.swift now matches the review's base, so it is not in the review and cannot be commented on. Comment on the review instead.", and its header has no comment button.
+- File and review comments work there as in the review, and a review comment's composer opens in the view the reader is in.
+- **A commit's diff,** from per-commit stepping, takes no comments. A commit's new side is usually not the code now, so a comment there could not keep its place. The same hover, `c`, and click say: "Comments belong to the whole range, not one commit. Choose All Changes (⌃⌘0) to comment."
 
 The draft review's comment count shows in the toolbar or inspector. In milestone 2 it shows in the sidebar's footer, with any reason comments are unavailable, and at the top of the inspector.
 

@@ -94,6 +94,10 @@ final class WindowReviewModel {
   }
 
   @ObservationIgnored private weak var diff: DiffViewModel?
+  /// The changes since the latest round, while they show. Their new side is the review's, so new-side threads,
+  /// file and review threads, and composers show there too, and comments started there join the review
+  /// (issue #38).
+  @ObservationIgnored private weak var changesSinceDiff: DiffViewModel?
   /// Called when the review's pinned base is first known, or changes, so the window compares against it.
   @ObservationIgnored var baseChanged: ((ObjectID?) -> Void)?
   /// Called with the paths that have line comments, when they change, so the window shows those files in
@@ -233,8 +237,30 @@ final class WindowReviewModel {
 
   // MARK: Starting comments
 
+  /// The paths the review's diff shows now. A file outside them, such as one back at the base, has nowhere in
+  /// the review for a comment to sit.
+  var reviewedPaths: Set<String> {
+    Set(diff?.document.files.map(\.path) ?? [])
+  }
+
+  /// Shows this review's threads in the changes since a round too, and takes comment requests from them.
+  /// Their new side is the code now, as the review's new side is, so a line there is a line of the review.
+  func attachChangesSince(_ changesSince: DiffViewModel) {
+    guard changesSince !== changesSinceDiff else { return }
+    changesSinceDiff = changesSince
+    changesSince.attachmentProvider = self
+    changesSince.commentRequested = { [weak self, weak changesSince] request in
+      self?.commentRequested(request, from: changesSince)
+    }
+    updateAttachments()
+  }
+
   /// Opens a composer for a request from the diff, or focuses one already open for the same target.
-  func commentRequested(_ request: CommentRequest) {
+  ///
+  /// `source` is the diff the request came from: the review's, or the changes since a round. A line comment
+  /// keeps the text it was started on, from that diff.
+  func commentRequested(_ request: CommentRequest, from source: DiffViewModel? = nil) {
+    let source = source ?? diff
     let target: ComposerModel.Target =
       switch request.target {
       case .review: .review
@@ -242,17 +268,17 @@ final class WindowReviewModel {
       case let .lines(path, side, lines): .lines(path: path, side: CommentSide(side), lines: lines)
       }
     if let existing = composers.first(where: { $0.target == target }) {
-      diff?.revealAttachment(Self.attachmentID(existing))
+      source?.revealAttachment(Self.attachmentID(existing))
       return
     }
     let composer = ComposerModel(target: target, actions: self)
     composer.text = unsavedText[target] ?? ""
     composers.append(composer)
-    if case let .lines(path, side, _) = target, let diff {
-      composerContents[composer.id] = Self.captureContent(path: path, side: side.diffSide, in: diff)
+    if case let .lines(path, side, _) = target, let source {
+      composerContents[composer.id] = Self.captureContent(path: path, side: side.diffSide, in: source)
     }
     updateAttachments()
-    diff?.revealAttachment(Self.attachmentID(composer))
+    source?.revealAttachment(Self.attachmentID(composer))
   }
 
   /// The base the comparison's open review pinned, if the store is open and has one. It does not wait for
@@ -755,7 +781,8 @@ final class WindowReviewModel {
 
   /// Starts a comment on the whole review.
   func commentOnReview() {
-    commentRequested(CommentRequest(target: .review, fileIndex: nil))
+    // The changes since a round are attached only while they show, so the composer opens where the reader is.
+    commentRequested(CommentRequest(target: .review, fileIndex: nil), from: changesSinceDiff ?? diff)
   }
 
   // MARK: Attachments
@@ -764,7 +791,6 @@ final class WindowReviewModel {
   static func attachmentID(_ composer: ComposerModel) -> String { "composer-\(composer.id.uuidString)" }
 
   private func updateAttachments() {
-    guard let diff else { return }
     var attachments: [InlineAttachment] = []
     for thread in threads {
       guard let placement = placement(of: thread) else { continue }
@@ -773,7 +799,19 @@ final class WindowReviewModel {
     for composer in composers {
       attachments.append(InlineAttachment(id: Self.attachmentID(composer), placement: placement(of: composer)))
     }
-    diff.setAttachments(attachments)
+    diff?.setAttachments(attachments)
+    // The changes since a round have the review's new side, but their old side is the round's, not the base.
+    changesSinceDiff?.setAttachments(
+      attachments.filter { attachment in
+        if case .line(_, .old, _) = attachment.placement { return false }
+        return true
+      })
+  }
+
+  /// Gives the keys back to whichever diff shows, after a comment is saved or closed.
+  private func focusDiffs() {
+    diff?.focusDiff()
+    changesSinceDiff?.focusDiff()
   }
 
   /// Where a thread sits: below its last line as re-anchored, below its file's header, or above the first
@@ -1045,7 +1083,7 @@ extension WindowReviewModel: ReviewActions {
     } else {
       savedComposers[comment.id] = composer.id
     }
-    diff.focusDiff()
+    focusDiffs()
   }
 
   /// Closes a composer. With `keepingText`, as after Escape, its text comes back when the same comment is
@@ -1058,7 +1096,7 @@ extension WindowReviewModel: ReviewActions {
     unsavedText[composer.target] = keeps ? text : nil
     composerAnchors[composer.id] = nil
     updateAttachments()
-    diff?.focusDiff()
+    focusDiffs()
   }
 
   func reply(to comment: CommentID, body: String) async throws {
@@ -1079,11 +1117,11 @@ extension WindowReviewModel: ReviewActions {
   func delete(_ comment: CommentID) async throws {
     let store = try await connection.store()
     try await store.deleteComment(comment)
-    diff?.focusDiff()
+    focusDiffs()
   }
 
   func returnFocusToDiff() {
-    diff?.focusDiff()
+    focusDiffs()
   }
 }
 

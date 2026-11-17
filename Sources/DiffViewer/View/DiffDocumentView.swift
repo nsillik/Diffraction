@@ -38,6 +38,8 @@ final class DiffDocumentView: NSView {
   /// The `+` shown in the gutter of the line under the pointer.
   let gutterButton = GutterCommentButton()
   private var themeGeneration = 0
+  /// The popover that says why a line cannot take a comment, while it shows.
+  var explanation: NSPopover?
   /// The current search match VoiceOver last heard about.
   private var announcedMatch: Int?
   private var announcedHiddenRow: Int?
@@ -268,6 +270,7 @@ final class DiffDocumentView: NSView {
         view.rowID = row.id
         if view.frame != frame { view.frame = frame }
         view.fontSize = metrics.headerFontSize
+        view.showsCommentButton = model.allowsComments && model.fileCommentRestriction(row.fileIndex) == nil
         view.configure(header(forFile: row.fileIndex), theme: renderer.theme)
         keptHeaders[row.id] = view
         continue
@@ -722,6 +725,39 @@ extension DiffDocumentView: DiffModelView {
     }
   }
 
+  /// Says at the line why it cannot take a comment, in a popover that closes on the next click or key, and
+  /// to VoiceOver.
+  func modelExplainsNoComment(_ reason: String, row: Int, side: DiffSide) {
+    explanation?.close()
+    guard window != nil, row < layout.rowCount else {
+      NSSound.beep()
+      return
+    }
+    let label = NSTextField(wrappingLabelWithString: reason)
+    label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+    label.preferredMaxLayoutWidth = 280
+    label.setAccessibilityElement(false)
+    let size = label.fittingSize
+    let content = NSViewController()
+    content.view = NSView(frame: NSRect(x: 0, y: 0, width: size.width + 20, height: size.height + 16))
+    label.frame = NSRect(x: 10, y: 8, width: size.width, height: size.height)
+    content.view.addSubview(label)
+    let popover = NSPopover()
+    popover.contentViewController = content
+    popover.behavior = .transient
+    popover.animates = false
+    let column = columns.side(side)
+    let anchor = CGRect(
+      x: column.minX + columns.markX, y: layout.top(of: row), width: columns.markWidth, height: layout.height(of: row))
+    popover.show(relativeTo: anchor, of: self, preferredEdge: .maxY)
+    explanation = popover
+    if let window {
+      NSAccessibility.post(
+        element: window, notification: .announcementRequested,
+        userInfo: [.announcement: reason, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+  }
+
   func modelRequestsReveal(_ reveal: DiffViewModel.Reveal) {
     heldPlace = nil
     scrollView?.reveal(reveal)
@@ -823,8 +859,9 @@ extension DiffDocumentView: NSMenuItemValidation {
       model.showGeneratedFile(row: hit.row)
       return
     }
-    // A click on a line number starts a comment on that line (see docs/ux.md, "Adding a comment").
-    if model.allowsComments, hasLine, event.clickCount == 1,
+    // A click on a line number starts a comment on that line, or says why the line cannot take one (see
+    // docs/ux.md, "Adding a comment").
+    if hasLine, event.clickCount == 1,
       event.modifierFlags.intersection([.shift, .command, .option]).isEmpty,
       point.y < layout.bottom(of: hit.row), isInGutter(point, side: hit.side)
     {

@@ -54,6 +54,7 @@ import Testing
     func modelDidChangeAttachments() {}
     func modelRequestsFocus() {}
     func modelDidChangeSearch() {}
+    func modelExplainsNoComment(_ reason: String, row: Int, side: DiffSide) {}
   }
 
   func dependencies(_ values: inout DependencyValues) {

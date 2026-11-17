@@ -102,7 +102,7 @@ extension WindowReviewModelTests {
   }
 
   /// "Changes since my review" compares the latest round with the diff on screen, snapshotted as a send does,
-  /// in a diff that offers no comments.
+  /// in a diff that takes comments on its new side.
   @Test func changesSinceCompareTheLatestRoundWithTheDiffNow() async throws {
     sessions.live.setValue([])
     let (review, observer) = try await reviewWithADraft()
@@ -124,7 +124,10 @@ extension WindowReviewModelTests {
     let saved = try #require(review.review)
     #expect(request.current.objectDirectory == store.objects.directory(for: saved))
 
-    #expect(since.diff?.allowsComments == false)
+    // Comments go on the new side, which is the review's (issue #38).
+    #expect(
+      since.diff?.commentPolicy
+        == ChangesSinceModel.commentPolicy(round: review.rounds[0], document: request.current.document, reviewedPaths: ["a.swift"]))
     #expect(since.diff?.repository.objectDirectories == [store.objects.directory(for: saved).path])
     #expect(since.sidebar.files.map(\.path) == ["a.swift"])
     #expect(since.problem == nil)

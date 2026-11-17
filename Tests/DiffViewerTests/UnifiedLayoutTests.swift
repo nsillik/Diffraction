@@ -41,6 +41,7 @@ import Testing
     func modelDidChangeAttachments() {}
     func modelRequestsFocus() {}
     func modelDidChangeSearch() {}
+    func modelExplainsNoComment(_ reason: String, row: Int, side: DiffSide) {}
   }
 
   func makeModel(_ document: DiffDocument = Fixture.document) -> (DiffViewModel, RecordingView) {

@@ -211,6 +211,7 @@ public final class DiffScrollView: NSScrollView {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     stickyHeader.isHidden = false
+    stickyHeader.showsCommentButton = model.allowsComments && model.fileCommentRestriction(sticky.fileIndex) == nil
     if stickyHeader.frame != frame { stickyHeader.frame = frame }
     stickyHeader.configure(diffView.header(forFile: sticky.fileIndex), theme: diffView.renderer.theme)
     CATransaction.commit()

@@ -71,6 +71,15 @@ nonisolated enum SampleLaunch: Equatable, Sendable {
     return arguments[index + 1]
   }()
 
+  /// What `-DiffractionOpen` compares: the working tree, or `-DiffractionRevision <rev>`, in git's syntax.
+  static let comparisonToOpen: Comparison = {
+    let arguments = ProcessInfo.processInfo.arguments
+    guard let index = arguments.firstIndex(of: "-DiffractionRevision"), arguments.indices.contains(index + 1) else {
+      return .workingTree
+    }
+    return .revision(arguments[index + 1])
+  }()
+
   @MainActor
   static func runBenchmark(writingTo path: String) async {
     @Dependency(\.diff) var diff

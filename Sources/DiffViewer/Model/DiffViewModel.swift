@@ -34,10 +34,14 @@ public final class DiffViewModel {
   /// Called when the reader asks to comment: `c`, a click on a line number, the gutter's `+`, or a file
   /// header's comment button.
   @ObservationIgnored public var commentRequested: ((CommentRequest) -> Void)?
-  /// Whether the diff offers comments: the gutter's `+`, a click on a line number, and each header's button.
-  /// A diff that is not a review's, such as the changes since a round, offers none. Set it before the view
-  /// appears.
-  @ObservationIgnored public var allowsComments = true
+  /// What the reader may comment on here (see docs/ux.md, "Adding a comment"). The review's diff takes
+  /// comments anywhere; the changes since a round take them on the new side; a commit's diff takes none. Set
+  /// it before the view appears.
+  @ObservationIgnored public var commentPolicy = CommentPolicy.everything
+  /// Whether the diff offers file and review comments, and each header's comment button.
+  public var allowsComments: Bool {
+    if case .nothing = commentPolicy { false } else { true }
+  }
   /// Called after the document changes on screen without a change on disk: lines revealed, or the layout
   /// switched. The window asks its refresher again, after this document, so the next change is not mapped
   /// from the one before.
@@ -1202,6 +1206,8 @@ protocol DiffModelView: AnyObject {
   func modelRequestsFocus()
   /// The search's matches or its current match changed, so rows on screen may draw differently.
   func modelDidChangeSearch()
+  /// The reader asked to comment on a line that cannot take one. The view says why, at the line.
+  func modelExplainsNoComment(_ reason: String, row: Int, side: DiffSide)
 }
 
 /// Finds, in a replacement document, the row that shows what a row of the previous one showed: the same

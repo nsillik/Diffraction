@@ -26,6 +26,11 @@ final class CommitDiffModel {
     sidebar.repositoryName = repositoryName
   }
 
+  /// A commit's lines are its own version of each file, usually not the code now, so its diff takes no comments
+  /// (issue #38). Comments belong to the range's review.
+  static let commentPolicy = CommentPolicy.nothing(
+    reason: "Comments belong to the whole range, not one commit. Choose All Changes (\u{2303}\u{2318}0) to comment.")
+
   /// Loads the commit against its first parent, with the window's layout and search.
   func load(
     repository: Repository, layout: DiffDocument.Layout, searchText: String,
@@ -34,7 +39,7 @@ final class CommitDiffModel {
     do {
       let document = try await Self.loadDocument(diffClient, repository, commit.id)
       let model = DiffViewModel(document: document.laidOut(layout).document, repository: repository)
-      model.allowsComments = false
+      model.commentPolicy = Self.commentPolicy
       configure(model)
       model.search(searchText)
       sidebar.update(from: document)
