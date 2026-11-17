@@ -64,7 +64,7 @@ The diff updates automatically when the code changes, with no refresh banner.
 | Position | Items |
 |---|---|
 | Leading | Sidebar toggle, and a title naming the comparison. |
-| Centre | Layout switch, whitespace toggle, previous and next change. |
+| Centre | Changes since the last round, layout switch, whitespace toggle, previous and next change. |
 | Trailing | Search, inspector toggle, the agent session, and "Send to agent". |
 
 - "Send to agent" is the single prominent, tinted action. It pushes the prompt to the review's Claude Code session, or copies it (see [agentic features](agentic-features.md#live-push)), and its shortcut is ⌥⌘S.
@@ -136,6 +136,7 @@ Shift-arrow extends a range in standard mode.
 
 | Command | Shortcut |
 |---|---|
+| Show Changes Since Last Round, and Show Whole Review | ⌥⌘R |
 | Next Change | ⌥⌘↓ |
 | Previous Change | ⌥⌘↑ |
 | Next File | ⌃⌘↓ |

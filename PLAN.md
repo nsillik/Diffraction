@@ -44,7 +44,7 @@ The viewer is deliberately incomplete until milestone 4.
 | 0 | Done on 2026-11-15. |
 | 1 | Done on 2026-11-15. |
 | 2 | Done on 2026-11-15. |
-| 3 | In progress. Live push to the session that launched the review, and rounds with snapshots, are done. |
+| 3 | In progress. Live push to the session that launched the review, rounds with snapshots, and changes since the last round are done. |
 | 4 to 6 | Not started. |
 
 Milestone 1 also delivered two things planned for later milestones.
