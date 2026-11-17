@@ -11,6 +11,9 @@ struct RowContent {
   var columns: ColumnLayout
   var cursor: DiffSide?
   var focused: Bool
+  /// Unified, the row's line numbers on each side. The row then draws only the side it has text for, across
+  /// the whole width, and the other side is not drawn at all rather than drawn as filler.
+  var unified: DiffRenderer.UnifiedNumbers?
   /// For line rows: each side's line and text, or nil for filler.
   var old: Side?
   var new: Side?
@@ -116,7 +119,10 @@ final class RowView: NSView {
     let height = content.size.height
 
     // Geometry.
-    let geometry = AnyHashable([content.size.width, content.size.height, content.columns.numberWidth])
+    let geometry = AnyHashable([
+      AnyHashable(content.size.width), AnyHashable(content.size.height), AnyHashable(content.columns.numberWidth),
+      AnyHashable(content.columns.unified),
+    ])
     if geometry != frameKey {
       frameKey = geometry
       for side in DiffSide.allCases {
@@ -131,15 +137,20 @@ final class RowView: NSView {
       span.frame = CGRect(origin: .zero, size: content.size)
     }
     separator.backgroundColor = theme.cg(palette.separator)
-    separator.isHidden = !isLine
+    separator.isHidden = !isLine || content.unified != nil
 
     // Line sides.
     for side in DiffSide.allCases {
       let layers = sides[side.index]
-      layers.background.isHidden = !isLine
-      layers.gutter.isHidden = !isLine
-      layers.clip.isHidden = !isLine
-      guard isLine else { continue }
+      // Unified, a row draws one side only.
+      let drawn = isLine && (content.unified == nil || content.side(side) != nil)
+      layers.background.isHidden = !drawn
+      layers.gutter.isHidden = !drawn
+      layers.clip.isHidden = !drawn
+      guard drawn else {
+        layers.textKey = nil
+        continue
+      }
       if let cell = content.side(side) {
         updateBackground(layers, key: AnyHashable([AnyHashable("cell"), AnyHashable(cell.role), AnyHashable(theme.generation)])) {
           layers.background.contents = nil
@@ -147,7 +158,7 @@ final class RowView: NSView {
         }
         let gutterKey = DiffRenderer.GutterKey(
           line: cell.line, role: cell.role, size: CGSize(width: content.columns.gutterWidth, height: height),
-          numberWidth: content.columns.numberWidth, theme: theme.generation)
+          numberWidth: content.columns.numberWidth, theme: theme.generation, unified: content.unified)
         if gutterKey != layers.gutterKey {
           layers.gutterKey = gutterKey
           layers.gutter.contents = renderer.gutter(gutterKey)

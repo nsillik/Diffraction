@@ -65,9 +65,17 @@ final class DiffRenderer {
     var size: CGSize
     var numberWidth: CGFloat
     var theme: Int
+    /// Unified, the row's line numbers on each side, drawn in two columns, old first.
+    var unified: UnifiedNumbers?
   }
 
-  /// A side's gutter: the line number, right-aligned, then the `+` or `−` mark.
+  struct UnifiedNumbers: Hashable {
+    var old: Int?
+    var new: Int?
+  }
+
+  /// A side's gutter: the line number, right-aligned, then the `+` or `−` mark. Unified, the old and new
+  /// numbers each have a column.
   func gutter(_ key: GutterKey) -> CGImage? {
     let palette = theme.palette
     let background: RGB =
@@ -80,13 +88,19 @@ final class DiffRenderer {
       context.setFillColor(theme.cg(background))
       context.fill(CGRect(origin: .zero, size: key.size))
       let baseline = metrics.baseline(inRowOfHeight: key.size.height)
-      let number = numberLine(key.line)
-      let width = CGFloat(CTLineGetTypographicBounds(number, nil, nil, nil))
-      context.textPosition = CGPoint(x: key.numberWidth - metrics.numberPadding - width, y: baseline)
-      CTLineDraw(number, context)
+      let columns: [(line: Int?, right: CGFloat)] =
+        key.unified.map { [($0.old, key.numberWidth), ($0.new, key.numberWidth * 2)] } ?? [(key.line, key.numberWidth)]
+      for column in columns {
+        guard let line = column.line else { continue }
+        let number = numberLine(line)
+        let width = CGFloat(CTLineGetTypographicBounds(number, nil, nil, nil))
+        context.textPosition = CGPoint(x: column.right - metrics.numberPadding - width, y: baseline)
+        CTLineDraw(number, context)
+      }
+      let markX = columns.last?.right ?? key.numberWidth
       if let mark = markLine(key.role) {
         let markWidth = CGFloat(CTLineGetTypographicBounds(mark, nil, nil, nil))
-        context.textPosition = CGPoint(x: key.numberWidth + (metrics.markWidth - markWidth) / 2 - 2, y: baseline)
+        context.textPosition = CGPoint(x: markX + (metrics.markWidth - markWidth) / 2 - 2, y: baseline)
         CTLineDraw(mark, context)
       }
     }

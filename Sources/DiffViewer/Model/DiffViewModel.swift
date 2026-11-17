@@ -37,9 +37,10 @@ public final class DiffViewModel {
   /// A diff that is not a review's, such as the changes since a round, offers none. Set it before the view
   /// appears.
   @ObservationIgnored public var allowsComments = true
-  /// Called after unchanged lines are revealed, which makes a new document of the same files. The window
-  /// asks its refresher again, after this document, so the next change is not mapped from the one before.
-  @ObservationIgnored public var linesRevealed: (() -> Void)?
+  /// Called after the document changes on screen without a change on disk: lines revealed, or the layout
+  /// switched. The window asks its refresher again, after this document, so the next change is not mapped
+  /// from the one before.
+  @ObservationIgnored public var documentChangedOnScreen: (() -> Void)?
 
   /// The view that shows this model. It is told about changes it must draw or scroll to.
   @ObservationIgnored weak var view: (any DiffModelView)?
@@ -146,7 +147,7 @@ public final class DiffViewModel {
   public func replaceDocument(_ document: DiffDocument) {
     let previous = self.document
     // A reload has no line maps, so lines the reader revealed are carried by path and line number.
-    let document = document.carryingRevealedLines(from: previous)
+    let document = document.carryingRevealedLines(from: previous).laidOut(previous.layout).document
     let previousCursor = cursor
     let locator = LineLocator(previous: previous, current: document)
     let newCursor = cursor.flatMap { carry($0, locator: locator) }
@@ -165,10 +166,15 @@ public final class DiffViewModel {
   private func carry(_ cursor: DiffCursor, locator: LineLocator) -> DiffCursor? {
     guard let row = locator.row(previous: cursor.row, side: cursor.side) else { return nil }
     let rows = locator.current.rows
-    if let stop = DiffNavigation.stop(atOrAfter: row, side: cursor.side, in: rows), rows[stop].fileIndex == rows[row].fileIndex {
-      return DiffCursor(row: stop, side: cursor.side)
+    let unified = locator.current.layout == .unified
+    if let stop = DiffNavigation.stop(atOrAfter: row, side: cursor.side, in: rows, unified: unified),
+      rows[stop].fileIndex == rows[row].fileIndex
+    {
+      return DiffNavigation.normalized(DiffCursor(row: stop, side: cursor.side), in: rows, unified: unified)
     }
-    return DiffNavigation.stop(atOrBefore: row, side: cursor.side, in: rows).map { DiffCursor(row: $0, side: cursor.side) }
+    return DiffNavigation.stop(atOrBefore: row, side: cursor.side, in: rows, unified: unified).map {
+      DiffNavigation.normalized(DiffCursor(row: $0, side: cursor.side), in: rows, unified: unified)
+    }
   }
 
   /// Where a selection goes in a replacement document: each end to the same file and line. Nil when
@@ -480,6 +486,9 @@ public final class DiffViewModel {
     }
   }
 
+  /// Whether the document is laid out unified: one column, removed lines above added ones.
+  public var isUnified: Bool { document.layout == .unified }
+
   // MARK: Word changes
 
   /// Which words changed in one file's paired lines: a removed line and the added line beside it. Keyed by
@@ -507,13 +516,7 @@ public final class DiffViewModel {
     guard let key = wordKey(fileIndex), wordChanges[key] == nil, wordTasks[key] == nil,
       let old = contents[key.old], let new = contents[key.new]
     else { return }
-    var pairs: [WordPair] = []
-    for index in document.files[fileIndex].rows {
-      let row = document.rows[index]
-      if row.kind == .change, let oldLine = row.oldLine, let newLine = row.newLine {
-        pairs.append(WordPair(old: oldLine, new: newLine))
-      }
-    }
+    let pairs = document.pairedLines(file: fileIndex).map { WordPair(old: $0.old, new: $0.new) }
     guard !pairs.isEmpty else {
       wordChanges[key] = WordChanges()
       return
@@ -558,8 +561,8 @@ public final class DiffViewModel {
   /// The words that changed on one side of a change row, as UTF-16 ranges of its line. Empty until the
   /// file's pairs are compared, and for lines without a partner.
   func wordChanges(_ row: DiffRow, side: DiffSide) -> [Range<Int>] {
-    guard row.kind == .change, row.oldLine != nil, row.newLine != nil, let line = row.line(on: side),
-      let key = wordKey(row.fileIndex), let changes = wordChanges[key]
+    guard row.kind == .change, let line = row.line(on: side), let key = wordKey(row.fileIndex),
+      let changes = wordChanges[key]
     else { return [] }
     return (side == .old ? changes.old[line] : changes.new[line]) ?? []
   }
@@ -588,7 +591,42 @@ public final class DiffViewModel {
     if newSelection == nil { isExtendingLines = false }
     view?.modelDidRevealLines(previousCursor: previousCursor, row: rowMap)
     if revealCursor, let newCursor { view?.modelRequestsReveal(.row(newCursor.row)) }
-    linesRevealed?()
+    documentChangedOnScreen?()
+  }
+
+  /// Shows the document side by side or unified (see docs/ux.md, "Layouts").
+  ///
+  /// The files are the same, so loaded text and colours stay. The cursor and the selection keep their
+  /// lines and sides, and the view keeps the cursor's line where it was on screen, or else the top row.
+  public func setLayout(_ layout: DiffDocument.Layout) {
+    guard layout != document.layout else { return }
+    let previousCursor = cursor
+    var (laidOut, map) = document.laidOut(layout)
+    laidOut.generation = document.generation + 1
+    let unified = layout == .unified
+    let newCursor = cursor.flatMap { cursor in
+      map.row(cursor.row, side: cursor.side).map {
+        DiffNavigation.normalized(DiffCursor(row: $0, side: cursor.side), in: laidOut.rows, unified: unified)
+      }
+    }
+    let newSelection = selection.flatMap { selection -> DiffSelection? in
+      guard let anchor = map.row(selection.anchor.row, side: selection.side),
+        let head = map.row(selection.head.row, side: selection.side)
+      else { return nil }
+      var moved = selection
+      moved.anchor.row = anchor
+      moved.head.row = head
+      return moved.isEmpty ? nil : moved
+    }
+    document = laidOut
+    changeStarts = DiffNavigation.changeStarts(in: document.rows)
+    displacedCursor = nil
+    cursor = newCursor
+    selection = newSelection
+    if newSelection == nil { isExtendingLines = false }
+    let side = previousCursor?.side ?? .new
+    view?.modelDidReplaceDocument(previousCursor: previousCursor) { map.row($0, side: side) }
+    documentChangedOnScreen?()
   }
 
   /// Applies a live refresh, keeping the reader's place (see docs/ux.md, "Live updates").
@@ -646,11 +684,12 @@ public final class DiffViewModel {
     guard !current.rows.isEmpty else { return nil }
     let row = mapping.row(forPreviousRow: cursor.row, side: cursor.side, in: previous, current: current) ?? 0
     let rows = current.rows
-    if let stop = DiffNavigation.stop(atOrAfter: row, side: cursor.side, in: rows) {
-      return DiffCursor(row: stop, side: cursor.side)
+    let unified = current.layout == .unified
+    if let stop = DiffNavigation.stop(atOrAfter: row, side: cursor.side, in: rows, unified: unified) {
+      return DiffNavigation.normalized(DiffCursor(row: stop, side: cursor.side), in: rows, unified: unified)
     }
-    if let stop = DiffNavigation.stop(atOrBefore: row, side: cursor.side, in: rows) {
-      return DiffCursor(row: stop, side: cursor.side)
+    if let stop = DiffNavigation.stop(atOrBefore: row, side: cursor.side, in: rows, unified: unified) {
+      return DiffNavigation.normalized(DiffCursor(row: stop, side: cursor.side), in: rows, unified: unified)
     }
     return DiffNavigation.firstStop(ofFile: rows[min(row, rows.count - 1)].fileIndex, preferring: cursor.side, in: current)
   }
@@ -672,7 +711,7 @@ public final class DiffViewModel {
       }
       if let file = current.files.firstIndex(where: { $0.path == displaced.path }),
         let row = current.rowIndex(fileIndex: file, side: displaced.side, line: displaced.line),
-        DiffNavigation.isStop(current.rows[row], side: displaced.side)
+        DiffNavigation.isStop(current.rows[row], side: displaced.side, unified: current.layout == .unified)
       {
         displacedCursor = nil
         return DiffCursor(row: row, side: displaced.side)
@@ -869,27 +908,33 @@ public final class DiffViewModel {
     let rows = document.rows
     guard !rows.isEmpty else { return }
     let side = cursor?.side ?? .new
+    let unified = isUnified
     var target: DiffCursor?
     if let cursor, visibleRows.contains(cursor.row) || visibleRows.isEmpty {
-      target = DiffNavigation.move(cursor, by: direction, in: rows)
+      target = DiffNavigation.move(cursor, by: direction, in: rows, unified: unified)
     } else if !visibleRows.isEmpty {
       let row =
         switch direction {
-        case .down: DiffNavigation.stop(atOrAfter: visibleRows.lowerBound, side: side, in: rows)
-        case .up: DiffNavigation.stop(atOrBefore: visibleRows.upperBound - 1, side: side, in: rows)
+        case .down: DiffNavigation.stop(atOrAfter: visibleRows.lowerBound, side: side, in: rows, unified: unified)
+        case .up: DiffNavigation.stop(atOrBefore: visibleRows.upperBound - 1, side: side, in: rows, unified: unified)
         }
-      target = row.map { DiffCursor(row: $0, side: side) }
+      target = row.map { DiffNavigation.normalized(DiffCursor(row: $0, side: side), in: rows, unified: unified) }
     } else {
-      target = DiffNavigation.stop(atOrAfter: 0, side: side, in: rows).map { DiffCursor(row: $0, side: side) }
+      target = DiffNavigation.stop(atOrAfter: 0, side: side, in: rows, unified: unified).map {
+        DiffNavigation.normalized(DiffCursor(row: $0, side: side), in: rows, unified: unified)
+      }
     }
     guard let target else { return }
     let previous = cursor
     if extending || isExtendingLines {
+      // A range stays on one side. Unified, the cursor still moves through the other side's lines, and the
+      // range keeps the side it started on.
+      let rangeSide = unified ? (selection?.granularity == .line ? selection?.side : previous?.side) ?? target.side : target.side
       let anchor =
-        if let selection, selection.granularity == .line, selection.side == target.side { selection.anchor.row } else {
+        if let selection, selection.granularity == .line, selection.side == rangeSide { selection.anchor.row } else {
           previous?.row ?? target.row
         }
-      setCursor(target, selection: .lines(side: target.side, from: anchor, to: target.row), reveal: true)
+      setCursor(target, selection: .lines(side: rangeSide, from: anchor, to: target.row), reveal: true)
     } else {
       setCursor(target, selection: nil, reveal: true)
     }
@@ -901,12 +946,12 @@ public final class DiffViewModel {
     let side = cursor?.side ?? .new
     let row =
       switch direction {
-      case .up: DiffNavigation.stop(atOrAfter: 0, side: side, in: rows)
-      case .down: DiffNavigation.stop(atOrBefore: rows.count - 1, side: side, in: rows)
+      case .up: DiffNavigation.stop(atOrAfter: 0, side: side, in: rows, unified: isUnified)
+      case .down: DiffNavigation.stop(atOrBefore: rows.count - 1, side: side, in: rows, unified: isUnified)
       }
     guard let row else { return }
     isExtendingLines = false
-    setCursor(DiffCursor(row: row, side: side), selection: nil, reveal: true)
+    setCursor(DiffNavigation.normalized(DiffCursor(row: row, side: side), in: rows, unified: isUnified), selection: nil, reveal: true)
   }
 
   /// Moves the cursor to the other side, as `h` and `l` or the left and right arrows do. A line range
@@ -944,7 +989,9 @@ public final class DiffViewModel {
   /// Puts the cursor on a row, as a click does. Rows that are not stops leave the cursor where it is.
   func click(row: Int, side: DiffSide) {
     isExtendingLines = false
-    let target = DiffNavigation.isStop(document.rows[row], side: side) ? DiffCursor(row: row, side: side) : cursor
+    let target =
+      DiffNavigation.isStop(document.rows[row], side: side, unified: isUnified)
+      ? DiffNavigation.normalized(DiffCursor(row: row, side: side), in: document.rows, unified: isUnified) : cursor
     setCursor(target, selection: nil, reveal: false)
   }
 
@@ -952,8 +999,9 @@ public final class DiffViewModel {
   func select(_ selection: DiffSelection?) {
     isExtendingLines = false
     var target = cursor
-    if let selection, DiffNavigation.isStop(document.rows[selection.head.row], side: selection.side) {
-      target = DiffCursor(row: selection.head.row, side: selection.side)
+    if let selection, DiffNavigation.isStop(document.rows[selection.head.row], side: selection.side, unified: isUnified) {
+      target = DiffNavigation.normalized(
+        DiffCursor(row: selection.head.row, side: selection.side), in: document.rows, unified: isUnified)
     }
     setCursor(target, selection: selection.flatMap { $0.isEmpty ? nil : $0 }, reveal: false)
   }
@@ -1004,9 +1052,10 @@ public final class DiffViewModel {
   private func target(change direction: DiffNavigation.Direction) -> DiffCursor? {
     guard let origin else { return nil }
     if cursor == nil, direction == .down, let first = changeStarts.first(where: { $0 >= visibleRows.lowerBound }) {
-      return DiffNavigation.cursor(forChangeAt: first, preferring: .new, in: document.rows)
+      return DiffNavigation.cursor(forChangeAt: first, preferring: .new, in: document.rows, unified: isUnified)
     }
-    return DiffNavigation.change(from: origin, direction: direction, changeStarts: changeStarts, rows: document.rows)
+    return DiffNavigation.change(
+      from: origin, direction: direction, changeStarts: changeStarts, rows: document.rows, unified: isUnified)
   }
 
   private func target(file direction: DiffNavigation.Direction) -> (file: Int, cursor: DiffCursor?)? {

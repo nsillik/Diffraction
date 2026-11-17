@@ -19,6 +19,8 @@ final class ChangesSinceModel {
   private(set) var round: Round
   /// The diff since the round, once it has loaded.
   private(set) var diff: DiffViewModel?
+  /// The window's layout, for the first diff. Later documents follow the one on screen.
+  @ObservationIgnored var layout = DiffDocument.Layout.sideBySide
   /// The changed files, for the sidebar.
   let sidebar = SidebarModel()
   /// Paths that could not be compared, because one side's content was not kept.
@@ -67,7 +69,7 @@ final class ChangesSinceModel {
       if let diff, diff.repository.topLevel == since.repository.topLevel {
         diff.replaceDocument(since.document, repository: since.repository)
       } else {
-        let model = DiffViewModel(document: since.document, repository: since.repository)
+        let model = DiffViewModel(document: since.document.laidOut(layout).document, repository: since.repository)
         // Comments belong to the review's diff.
         model.allowsComments = false
         diff = model

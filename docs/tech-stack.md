@@ -197,6 +197,32 @@ Benchmark runs on 2026-11-16 measured both features at 100,020 diff lines in 125
 - Showing every hidden line of a collapsed row took 10 to 12 ms median (p95 13 to 14 ms) on the main thread, for the new document, the layout, and the frame that draws it.
 - Word comparison runs off the main thread and was not timed on its own.
 
+### Unified layout
+
+- Unified is a layout of the document (see [diff model](diff-model.md#layouts)), not of the view, so navigation, selection, comments, refresh mapping, and revealed lines keep working on rows that show at most one line per side.
+- `ColumnLayout` in unified mode gives both sides the whole width, and a gutter of two number columns and the mark. Each row draws only the side it has text for, the new side for context, and never draws filler.
+- `DiffNavigation` takes a `unified` flag: every line row is a stop, and a cursor on a row without a line on its side moves to the side the row has.
+- A selection keeps its side, as the selection model already does. Unified, a context row shows both sides' line, so a selection on either side highlights it.
+- Hit-testing gives a change row its own side, and a context row the side of the number column under the point, or the new side over its text.
+- Switching builds the other layout on the main actor and replaces the document as a reload does, with the layout map in place of a line locator.
+- The layout is remembered under `DiffLayout` in user defaults. Only views write it, so app tests, which run in the app, never change it.
+
+Benchmark runs on 2026-11-16 measured both layouts on the `edits` sample at 100,020 diff lines, in Release, on the M4 Max, at load averages of 6 to 11, alternating three runs of each.
+
+| `edits:100000` | Side by side (105,595 rows) | Unified (125,431 rows) |
+|---|---|---|
+| Visible text and colours ready | 78 to 84 ms | 69 ms |
+| Slow scroll p50 / p95, frames over budget (of 600) | 2.2 to 2.5 / 4.1 to 4.3 ms, 0 to 3 | 1.4 to 1.9 / 3.1 to 3.5 ms, 0 to 8 |
+| Fast scroll p50 / p95, frames over budget | 4.7 to 4.9 / 6.5 to 6.7 ms, 4 to 7 | 4.2 to 4.6 / 6.8 to 7.2 ms, 5 to 7 |
+| Horizontal fling p50, frames over budget | 0.2 ms, 0 | 0.2 ms, 0 |
+| Jump, three frames, p50 | 15 to 20 ms | 12 to 13 ms |
+| Showing all of a collapsed row, p50 | 11 ms | 7 to 8 ms |
+| Switching layouts, p50 / max | 18 to 19 / 22 to 23 ms | 19 to 20 / 23 to 26 ms |
+| Memory after scrolling | 147 to 152 MB | 141 to 146 MB |
+
+- Each unified row draws one side, so it draws less per row than side by side, though there are 19% more rows.
+- Switching layouts redraws every row on screen, because each row's geometry changes, and lays out every row again. It took just over one 60 Hz frame at this size, once per switch.
+
 The colours are four fixed palettes: light, dark, and an increased-contrast variant of each.
 
 - Text, syntax colours, and the added and removed line backgrounds come from the highlighter's theme, `HighlightTheme.standard`, which checks every syntax colour against those backgrounds.
@@ -670,7 +696,6 @@ The CLI proves to the app that the user ran it, so a repo opened from the termin
 - **Very long lines and vertical scrolling**: a file whose lines do not fit the typesetting cache retypesets each row that enters, so fast scrolling misses the budget on about 400 frames. Decide how much memory to spend on it.
 - **Refresh cases not yet covered**: a comparison whose base moves is mapped but not tested against real history.
 - **Files that leave the diff**: decide what is shown for a file that has comments but is reverted to its base.
-- **Unified selection**: the spike's selection model is per side; unified layout mixes old and new lines in one column and needs its own rule.
 - **Reply-arrival glitch**: a SwiftUI thread draws up to 6 ms late when a reply arrives; try removing text selection from messages first.
 - **Thread recycling**: threads stay in the view hierarchy off screen; decide what happens with hundreds of threads.
 - **Thread input**: test real key events, IME, undo, and VoiceOver in SwiftUI threads.

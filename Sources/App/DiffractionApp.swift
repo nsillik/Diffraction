@@ -137,6 +137,19 @@ struct DiffractionCommands: Commands {
       .disabled(coordinator.keyWindowModel == nil)
       Divider()
       Toggle(
+        "Unified Layout",
+        isOn: Binding(
+          get: { coordinator.keyWindowModel?.layout == .unified },
+          set: { unified in
+            guard let model = coordinator.keyWindowModel else { return }
+            let layout: DiffDocument.Layout = unified ? .unified : .sideBySide
+            model.layoutChosen(layout)
+            ComparisonWindowModel.rememberLayout(layout)
+          })
+      )
+      .keyboardShortcut("u", modifiers: [.command, .option])
+      .disabled(coordinator.keyWindowModel == nil)
+      Toggle(
         "Hide Whitespace Changes",
         isOn: Binding(
           get: { coordinator.keyWindowModel?.ignoresWhitespace ?? false },

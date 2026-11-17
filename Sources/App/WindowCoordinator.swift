@@ -155,7 +155,8 @@ final class WindowCoordinator {
   }
 
   private func openWindow(path: String, comparison: Comparison, session: SessionEnvironment? = nil) {
-    let model = ComparisonWindowModel(repositoryPath: path, comparison: comparison)
+    let model = ComparisonWindowModel(
+      repositoryPath: path, comparison: comparison, layout: ComparisonWindowModel.rememberedLayout)
     if let session { model.sessionLaunched(session) }
     let window = ComparisonWindow(model: model) { [weak self] closed in
       self?.windowClosed(closed)
