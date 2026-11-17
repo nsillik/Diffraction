@@ -51,8 +51,8 @@ import SQLiteData
 
 /// One "Send to agent". Sending closes a round: the review's draft comments join it.
 ///
-/// Milestone 2 records only when a round was sent and whether an agent picked it up. Snapshots arrive in
-/// milestone 3 (see docs/agentic-features.md, "Changes since my review").
+/// A round records when it was sent, HEAD, how it was delivered, and a snapshot of the diff the user last saw
+/// (see docs/agentic-features.md, "Changes since my review").
 @Table public struct Round: Identifiable, Hashable, Sendable {
   public let id: RoundID
   public var reviewID: ReviewID
@@ -61,7 +61,8 @@ import SQLiteData
   public var sentAt: Date
   /// HEAD when the round was sent, since the agent may commit. Nil for an unborn HEAD.
   public var headCommit: String?
-  /// The tree of the diff the user last saw. Written from milestone 3.
+  /// The tree of the diff the user last saw when sending: the base with each new side as shown. Nil for
+  /// rounds sent before milestone 3, and when the snapshot could not be written (see ``snapshotProblem``).
   public var snapshotTree: String?
   /// When an agent first read the review after this round was sent.
   public var pickedUpAt: Date?
@@ -71,11 +72,24 @@ import SQLiteData
   public var delivery: Delivery?
   /// The session the prompt was pushed to.
   public var deliveredTo: String?
+  /// Whether the agent's session was working when the round was sent, if Diffraction could tell.
+  public var agentBusy: Bool?
+  /// Paths on screen whose content the snapshot does not hold, such as a binary file that changed between
+  /// display and Send, or a collapsed untracked directory.
+  @Column(as: [String].JSONRepresentation.self)
+  public var contentNotKept: [String] = []
+  /// Paths that changed after the diff on screen was computed, and before the round was sent. Their later
+  /// state appears under "changes since".
+  @Column(as: [String].JSONRepresentation.self)
+  public var changedAfterViewing: [String] = []
+  /// Why the snapshot could not be written, if it could not. The round is sent anyway.
+  public var snapshotProblem: String?
 
   public init(
     id: RoundID, reviewID: ReviewID, number: Int, sentAt: Date, headCommit: String? = nil,
     snapshotTree: String? = nil, pickedUpAt: Date? = nil, pickedUpBy: String? = nil, delivery: Delivery? = nil,
-    deliveredTo: String? = nil
+    deliveredTo: String? = nil, agentBusy: Bool? = nil, contentNotKept: [String] = [],
+    changedAfterViewing: [String] = [], snapshotProblem: String? = nil
   ) {
     self.id = id
     self.reviewID = reviewID
@@ -87,6 +101,10 @@ import SQLiteData
     self.pickedUpBy = pickedUpBy
     self.delivery = delivery
     self.deliveredTo = deliveredTo
+    self.agentBusy = agentBusy
+    self.contentNotKept = contentNotKept
+    self.changedAfterViewing = changedAfterViewing
+    self.snapshotProblem = snapshotProblem
   }
 }
 

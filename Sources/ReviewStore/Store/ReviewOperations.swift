@@ -349,20 +349,45 @@ extension ReviewStore {
 
   // MARK: Rounds
 
+  /// What a round records beside its time and HEAD (see docs/agentic-features.md, "Consistency").
+  public struct RoundRecord: Hashable, Sendable {
+    /// The snapshot, already written into the review's object folder.
+    public var snapshot: SnapshotResult?
+    /// Why there is no snapshot, if there is none.
+    public var snapshotProblem: String?
+    public var changedAfterViewing: [String]
+    public var agentBusy: Bool?
+
+    public init(
+      snapshot: SnapshotResult? = nil, snapshotProblem: String? = nil, changedAfterViewing: [String] = [],
+      agentBusy: Bool? = nil
+    ) {
+      self.snapshot = snapshot
+      self.snapshotProblem = snapshotProblem
+      self.changedAfterViewing = changedAfterViewing
+      self.agentBusy = agentBusy
+    }
+  }
+
   /// Sends a review: closes a round, and the review's draft comments join it. Returns the new round.
   ///
   /// A round with no new comments is allowed, such as one that only reopens threads. A closed review cannot
-  /// be sent.
-  ///
-  /// Milestone 2 records the time and HEAD. Snapshots of the diff arrive in milestone 3.
-  @concurrent public func send(_ reviewID: ReviewID, headCommit: String?) async throws -> Round {
+  /// be sent. The round's snapshot objects must already be in the review's folder, so the row never names a
+  /// missing tree.
+  @concurrent public func send(
+    _ reviewID: ReviewID, headCommit: String?, record: RoundRecord = RoundRecord()
+  ) async throws -> Round {
     @Dependency(\.date.now) var now
     return try await write { db in
       guard let review = try Review.find(reviewID).fetchOne(db) else { throw StoreError.reviewNotFound(reviewID) }
       guard review.closedAt == nil else { throw StoreError.notAllowed("Review \(reviewID) is closed.") }
       let last = try Round.where { $0.reviewID.eq(reviewID) }.select { $0.number.max() }.fetchOne(db) ?? nil
       let round = try Round.insert {
-        Round.Draft(reviewID: reviewID, number: (last ?? 0) + 1, sentAt: now, headCommit: headCommit)
+        Round.Draft(
+          reviewID: reviewID, number: (last ?? 0) + 1, sentAt: now, headCommit: headCommit,
+          snapshotTree: record.snapshot?.tree.rawValue, agentBusy: record.agentBusy,
+          contentNotKept: record.snapshot?.contentNotKept ?? [], changedAfterViewing: record.changedAfterViewing,
+          snapshotProblem: record.snapshotProblem)
       }
       .returning(\.self)
       .fetchOne(db)!

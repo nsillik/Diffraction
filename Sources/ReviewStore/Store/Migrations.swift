@@ -8,7 +8,7 @@ import SQLiteData
 /// in one statement. Migrations that may have reached a user's database are never edited.
 enum Schema {
   /// The schema this build reads and writes.
-  static let version = 2
+  static let version = 3
 
   static func migrator() -> DatabaseMigrator {
     var migrator = DatabaseMigrator()
@@ -137,6 +137,19 @@ enum Schema {
       .execute(db)
       try #sql(#"ALTER TABLE "rounds" ADD COLUMN "deliveredTo" TEXT"#).execute(db)
       try #sql("PRAGMA user_version = 2").execute(db)
+    }
+
+    // Milestone 3: what each round recorded beside its snapshot tree (see docs/agentic-features.md,
+    // "Consistency").
+    migrator.registerMigration("3: round snapshots") { db in
+      try #sql(
+        #"ALTER TABLE "rounds" ADD COLUMN "agentBusy" INTEGER CHECK ("agentBusy" IN (0, 1))"#
+      )
+      .execute(db)
+      try #sql(#"ALTER TABLE "rounds" ADD COLUMN "contentNotKept" TEXT NOT NULL DEFAULT '[]'"#).execute(db)
+      try #sql(#"ALTER TABLE "rounds" ADD COLUMN "changedAfterViewing" TEXT NOT NULL DEFAULT '[]'"#).execute(db)
+      try #sql(#"ALTER TABLE "rounds" ADD COLUMN "snapshotProblem" TEXT"#).execute(db)
+      try #sql("PRAGMA user_version = 3").execute(db)
     }
     return migrator
   }
