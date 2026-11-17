@@ -32,8 +32,25 @@ A window has three panes.
 
 - The top section lists "All changes" followed by each commit in the range.
 - Files are grouped by directory with compacted paths by default.
-- A user preference switches to a full-depth directory tree.
-- Each file shows its status and a "viewed" checkmark.
+- **Settings › General › Show folders as a full tree** switches to a full-depth directory tree, whose folders start expanded.
+- Each file shows its status, its lines added and removed, such as `+12 −3`, and a "viewed" button.
+- Counts are monochrome, as chrome is; the signs carry the meaning. They count what the diff shows, so hiding whitespace changes changes them, as it changes the file headers' counts.
+- A file shown without its text has no counts. Its row says why instead: Binary, Too large, Folder for a collapsed untracked folder, Submodule, Conflict, or Not local.
+- The footer totals the comparison: its files, untracked files, and lines added and removed by files shown as text, such as "12 changed files, 1 untracked, +340 −120".
+
+### Filtering
+
+- The search field at the top of the sidebar filters files by path, ignoring case.
+- The type menu above the files lists each type present, its extension or, for a file without one such as `Makefile`, its name, with how many files have it. Choosing types shows only those.
+- Both filters apply together. The footer then says "Showing 3 of 12", with Clear Filter.
+- The filter applies to the sidebar only. The diff still shows every file, so nothing with comments or changes leaves the scroll, and Next File still visits every file.
+
+### Viewed marks
+
+- A file's viewed button, or **Review › Mark as Viewed** (⌥⌘V) for the current file, marks it viewed. A viewed row shows a filled check and is dimmed.
+- The footer says how many files are viewed.
+- Marks belong to the comparison, in this worktree, and are kept in the review database whether or not a review has started.
+- The changes since a round show no marks.
 
 ## Diff area
 
@@ -55,8 +72,9 @@ The diff is side by side, or unified in one column.
 
 In the unified layout:
 
-- `j` and `k` stop on every line. On a changed line, the cursor takes that line's side; on an unchanged line, it keeps its side.
-- `h` and `l` go to the nearest line of the other side, as side by side, so from a removed line they reach the added lines.
+- `j` and `k` stop on every line. The cursor is on the side the line shows: a changed line's own side, and the new side for an unchanged line. So a comment or a line range started on an unchanged line is on the new side.
+- `h` and `l` go to the nearest line of the other side, so from a removed line they reach the added lines. On an unchanged line they do nothing.
+- With whitespace changes hidden, an unchanged line whose sides differ only in whitespace shows its new side's text, where side by side shows each side's.
 - Next Change goes to a change's first line, removed or added.
 - A line range, or a mouse selection, stays on the side it started on. It covers that side's lines and the unchanged lines between them; lines of the other side inside it are neither highlighted nor copied.
 - A click on a line number starts a comment on that line. On an unchanged line, the old number column comments on the old side and the new one on the new side.
@@ -84,7 +102,7 @@ The diff updates automatically when the code changes, with no refresh banner.
 - When the line being read is deleted, the next surviving row takes its place on screen and the cursor moves to it.
 - A comment whose lines disappear is marked outdated and stays visible in the inspector.
 - A file's "viewed" checkmark resets when the file changes after it was ticked.
-- Each checkmark stores the file's content hash in the database, so the app can detect the change.
+- Each checkmark stores the file's version in the database: both sides' blob ids and modes, so the app can detect the change (see [tech stack](tech-stack.md#how-milestone-2-builds-it-1)).
 - The sidebar marks files that have just updated with a dot in the accent colour, for eight seconds after each update.
 - If live updates stop, such as when the repository moves, the sidebar's footer says so and offers Try Again. They also resume on their own once the repository is back.
 - If several refreshes in a row fail, such as during a rebase, the footer says so until one succeeds.
@@ -176,7 +194,9 @@ Shift-arrow extends a range in standard mode.
 
 - A change is a run of changed rows, or a notice, which stands for a whole file.
 - Previous Change and Previous File go to the start of the current change or file first.
-- The sidebar shows the file under the sticky header. A file chosen in the sidebar stays selected until the reader scrolls, even when it is too near the end to reach the top.
+- The sidebar shows the current file: the cursor's file while the cursor is on screen, and otherwise the file under a reading line a third of the way down the viewport, so a file whose last lines are at the top no longer counts as the one being read (issue #20). The sticky header still labels the rows under it.
+- A file chosen in the sidebar stays selected until the reader scrolls, even when it is too near the end to reach the top.
+- **Comment on File** uses the current file when there is no cursor.
 
 ## Open questions
 

@@ -73,12 +73,26 @@ final class SidebarModel {
     var children: [Node]?
   }
 
-  var files: [SidebarFile] = []
+  var files: [SidebarFile] = [] {
+    didSet { arrange() }
+  }
   var repositoryName = ""
   /// Shows only files whose path contains this, ignoring case.
-  var filterText = ""
+  var filterText = "" {
+    didSet { arrange() }
+  }
   /// Shows only files of these types. Empty shows every type.
-  var filterTypes: Set<String> = []
+  var filterTypes: Set<String> = [] {
+    didSet { arrange() }
+  }
+  /// The files that pass the filter, in order, then grouped by folder, and as a full-depth tree. They are
+  /// worked out when the files or the filter change, not on every redraw: at 5,000 files each took 12 to
+  /// 15 ms in a Debug build, and the sidebar redraws for every live-update mark.
+  private(set) var visibleFiles: [SidebarFile] = []
+  private(set) var groups: [Group] = []
+  private(set) var tree: [Node] = []
+  /// Every folder's id in the tree, for expanding them all.
+  private(set) var folderIDs: Set<String> = []
   /// Whether this sidebar keeps viewed marks. The changes since a round show none.
   var showsViewedMarks = false
   /// The version each viewed file was marked at, by path.
@@ -124,14 +138,17 @@ final class SidebarModel {
 
   var isFiltering: Bool { !filterText.isEmpty || !filterTypes.isEmpty }
 
-  /// The files that pass the filter, in order.
-  var visibleFiles: [SidebarFile] {
-    guard isFiltering else { return files }
+  private func arrange() {
     let text = filterText.trimmingCharacters(in: .whitespaces)
-    return files.filter { file in
-      (filterTypes.isEmpty || filterTypes.contains(file.type))
-        && (text.isEmpty || file.path.localizedCaseInsensitiveContains(text))
-    }
+    visibleFiles =
+      isFiltering
+      ? files.filter { file in
+        (filterTypes.isEmpty || filterTypes.contains(file.type))
+          && (text.isEmpty || file.path.localizedCaseInsensitiveContains(text))
+      } : files
+    groups = Self.groups(of: visibleFiles)
+    tree = Self.tree(of: visibleFiles)
+    folderIDs = Self.folderIDs(in: tree)
   }
 
   /// Each type among the files, with how many files have it, most common first.
@@ -152,7 +169,7 @@ final class SidebarModel {
 
   // MARK: Grouping
 
-  var groups: [Group] {
+  private static func groups(of visibleFiles: [SidebarFile]) -> [Group] {
     var groups: [Group] = []
     var indexOfDirectory: [String: Int] = [:]
     for file in visibleFiles {
@@ -173,7 +190,7 @@ final class SidebarModel {
 
   /// The visible files as a full-depth tree of folders, in the files' order: a folder appears where its first
   /// file does.
-  var tree: [Node] {
+  private static func tree(of visibleFiles: [SidebarFile]) -> [Node] {
     final class Folder {
       var name: String
       var path: String
@@ -216,8 +233,7 @@ final class SidebarModel {
     return root.node().children ?? []
   }
 
-  /// Every folder's id in the tree, for expanding them all.
-  var folderIDs: Set<String> {
+  private static func folderIDs(in tree: [Node]) -> Set<String> {
     var ids = Set<String>()
     func visit(_ nodes: [Node]) {
       for node in nodes where node.file == nil {
