@@ -57,6 +57,8 @@ public final class DiffViewModel {
   public internal(set) var searchIsTruncated = false
   /// How many matches each file has, by file index.
   public internal(set) var matchCountsByFile: [Int: Int] = [:]
+  /// How many matches each collapsed row hides, by row.
+  public internal(set) var hiddenMatches: [Int: Int] = [:]
   /// Called when the reader presses `/` in the diff, to put the keys in the search field.
   @ObservationIgnored public var searchRequested: (() -> Void)?
   @ObservationIgnored var searchTask: Task<Void, Never>?
@@ -216,6 +218,7 @@ public final class DiffViewModel {
   /// Makes `document` current: stops loads for the old one, releases text and colours no file uses any
   /// more, and rebuilds the per-file state from what is kept.
   private func swapDocument(_ document: DiffDocument, fallbacks: [SideIndex: Fallback] = [:]) {
+    let previous = self.document
     self.document = document
     let used = usedBlobs()
     // Loads for blobs the new document still shows keep going; the rest stop.
@@ -229,7 +232,8 @@ public final class DiffViewModel {
     priorityOfFile = [:]
     pruneCaches(keeping: used)
     prepare(fallbacks: fallbacks)
-    searchDocumentChanged()
+    // Before the view draws the new document, so no match is drawn on another row.
+    searchDocumentChanged(from: previous)
   }
 
   private func usedBlobs() -> Set<ObjectID> {
@@ -643,14 +647,15 @@ public final class DiffViewModel {
       moved.head.row = head
       return moved
     }
+    let previous = document
     document = revealed
     changeStarts = DiffNavigation.changeStarts(in: document.rows)
     cursor = newCursor
     selection = newSelection
     if newSelection == nil { isExtendingLines = false }
+    searchDocumentChanged(from: previous)
     view?.modelDidRevealLines(previousCursor: previousCursor, row: rowMap)
     if revealCursor, let newCursor { view?.modelRequestsReveal(.row(newCursor.row)) }
-    searchDocumentChanged()
     documentChangedOnScreen?()
   }
 
@@ -678,15 +683,16 @@ public final class DiffViewModel {
       moved.head.row = head
       return moved.isEmpty ? nil : moved
     }
+    let previous = document
     document = laidOut
     changeStarts = DiffNavigation.changeStarts(in: document.rows)
     displacedCursor = nil
     cursor = newCursor
     selection = newSelection
     if newSelection == nil { isExtendingLines = false }
+    searchDocumentChanged(from: previous)
     let side = previousCursor?.side ?? .new
     view?.modelDidReplaceDocument(previousCursor: previousCursor) { map.row($0, side: side) }
-    searchDocumentChanged()
     documentChangedOnScreen?()
   }
 

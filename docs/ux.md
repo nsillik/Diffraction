@@ -89,9 +89,11 @@ One search covers the whole diff, every file at once.
 - Return goes to the next match and gives the keys back to the diff. There, `n` and `N` step forward and back, as do **Edit › Find Next** (⌘G) and **Find Previous** (⇧⌘G) anywhere. Stepping wraps around.
 - The sidebar shows each file's match count, and its footer says where you are, such as "3 of 120 in 8 files". The toolbar has no room for that without pushing Send to Agent into its overflow menu.
 - Clearing the field, or Escape in it, ends the search.
-- The search covers every line the diff shows: removed and added lines, and unchanged lines once. An unchanged line's match is marked on both sides. Lines hidden in collapsed rows are not searched; showing them makes them searchable.
+- The search covers every line the diff shows: removed and added lines, and unchanged lines once. An unchanged line's match is marked on both sides.
+- Lines hidden in collapsed rows are not matches, but each collapsed row says how many it hides, such as "141 unchanged lines · 3 matches", and the status counts them: "3 of 120, 3 hidden", or "No matches in shown lines, 3 hidden". Return on the row shows them.
+- VoiceOver announces the status when the current match changes.
 - A search stops at 50,000 matches, and the count then says "50,000+".
-- The search follows the diff: after a live refresh, a reveal, or a layout switch, it runs again, and the current match stays current if it is still there.
+- The search follows the diff: after a live refresh, a reveal, or a layout switch, its matches move with their lines at once, and the search runs again. A match in a file whose text changed waits for the new search. The current match stays current if it is still there.
 - It searches whichever diff is shown, the review's or the changes since a round.
 
 ## Expanding context

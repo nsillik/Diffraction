@@ -38,6 +38,8 @@ final class DiffDocumentView: NSView {
   /// The `+` shown in the gutter of the line under the pointer.
   let gutterButton = GutterCommentButton()
   private var themeGeneration = 0
+  /// The current search match VoiceOver last heard about.
+  private var announcedMatch: Int?
   let accessibility = DiffAccessibility()
 
   /// Rows beyond the viewport kept tiled, so a small scroll shows rows that are already drawn.
@@ -460,7 +462,9 @@ final class DiffDocumentView: NSView {
       case let (nil, new?): " (\(span(new)))"
       case (nil, nil): ""
       }
-    return "\u{22EF}  \(count.formatted()) \(noun)\(where_)"
+    // A search counts what each collapsed row hides, so a match is never only out of sight.
+    let matches = model.hiddenMatches[index].map { "  \u{00B7}  \($0 == 1 ? "1 match" : "\($0.formatted()) matches")" } ?? ""
+    return "\u{22EF}  \(count.formatted()) \(noun)\(where_)\(matches)"
   }
 
   func noticeLabel(_ file: DiffFile) -> String {
@@ -631,6 +635,15 @@ extension DiffDocumentView: DiffModelView {
 
   func modelDidChangeSearch() {
     updateVisibleRows()
+    // VoiceOver hears where the search is when the current match changes.
+    if model.currentMatch != announcedMatch {
+      announcedMatch = model.currentMatch
+      if model.currentMatch != nil, let window {
+        NSAccessibility.post(
+          element: window, notification: .announcementRequested,
+          userInfo: [.announcement: model.searchStatus, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+      }
+    }
   }
 
   func modelDidLoadText(fileIndex: Int) {

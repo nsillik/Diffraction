@@ -29,10 +29,53 @@ extension DiffViewModel {
     search("")
   }
 
-  /// The document changed: search it again at once, keeping the current match where it can.
-  func searchDocumentChanged() {
+  /// The document changed: the matches move to the rows that now show their lines, then the document is
+  /// searched again at once, keeping the current match where it can.
+  ///
+  /// The matches move before the view draws the new document, so none is drawn on a row that now shows
+  /// something else. A match whose side's text changed is dropped until the new search finds it again, and
+  /// the counts of hidden matches wait for it too.
+  func searchDocumentChanged(from previous: DiffDocument) {
     guard !searchQuery.isEmpty else { return }
+    carryMatches(from: previous)
     runSearch(delay: nil, selectFirst: false)
+  }
+
+  private func carryMatches(from previous: DiffDocument) {
+    let filesByPath = Dictionary(
+      document.files.enumerated().map { ($0.element.path, $0.offset) }, uniquingKeysWith: { first, _ in first })
+    // Each file side's rows by line, built only for sides with matches.
+    var rowsByLine: [Int: [Int: Int]] = [:]
+    func row(file: Int, side: DiffSide, line: Int) -> Int? {
+      let key = file * 2 + (side == .old ? 0 : 1)
+      if rowsByLine[key] == nil {
+        var map: [Int: Int] = [:]
+        for index in document.files[file].rows {
+          let row = document.rows[index]
+          if row.kind == .context || row.kind == .change, let shown = row.line(on: side) { map[shown] = index }
+        }
+        rowsByLine[key] = map
+      }
+      return rowsByLine[key]?[line]
+    }
+    var carried: [SearchMatch] = []
+    carried.reserveCapacity(searchMatches.count)
+    for match in searchMatches where previous.rows.indices.contains(match.row) {
+      let before = previous.rows[match.row]
+      let file = previous.files[before.fileIndex]
+      guard let target = filesByPath[file.path], let line = before.line(on: match.side),
+        document.files[target].side(match.side)?.blob == file.side(match.side)?.blob,
+        let now = row(file: target, side: match.side, line: line)
+      else { continue }
+      carried.append(SearchMatch(row: now, side: match.side, range: match.range))
+    }
+    carried.sort { ($0.row, $0.side.rawValue, $0.range.lowerBound) < ($1.row, $1.side.rawValue, $1.range.lowerBound) }
+    searchMatches = carried
+    hiddenMatches = [:]
+    var counts: [Int: Int] = [:]
+    for match in carried { counts[document.rows[match.row].fileIndex, default: 0] += 1 }
+    matchCountsByFile = counts
+    currentMatch = currentMatchKey.flatMap { key in carried.firstIndex { self.key(of: $0) == key } }
   }
 
   private func runSearch(delay: Duration?, selectFirst: Bool) {
@@ -53,27 +96,37 @@ extension DiffViewModel {
       if let delay {
         do { try await clock.sleep(for: delay) } catch { return }
       }
-      let result = await Self.searchOffMainActor(query, document, loaded, load)
-      guard !Task.isCancelled, let self, self.searchQuery == query, self.document.generation == document.generation,
-        self.document.rows.count == document.rows.count
-      else { return }
+      let result = await Self.searchOffMainActor(query, document, loaded, .shown, load)
+      guard !Task.isCancelled, let self, self.isCurrent(query, document) else { return }
       self.isSearching = false
-      self.searchTask = nil
       self.setSearchResult(result, selectFirst: selectFirst)
+      // Then the lines collapsed rows hide, which can take several times as long.
+      let hidden = await Self.searchOffMainActor(query, document, self.loadedContents, .hidden, load)
+      guard !Task.isCancelled, self.isCurrent(query, document) else { return }
+      self.searchTask = nil
+      self.hiddenMatches = hidden.hiddenMatches
+      self.view?.modelDidChangeSearch()
     }
+  }
+
+  /// Whether a search's results still describe the search and the document on screen.
+  private func isCurrent(_ query: String, _ document: DiffDocument) -> Bool {
+    searchQuery == query && self.document.generation == document.generation
+      && self.document.rows.count == document.rows.count
   }
 
   @concurrent
   nonisolated private static func searchOffMainActor(
-    _ query: String, _ document: DiffDocument, _ loaded: [ObjectID: FileContent],
+    _ query: String, _ document: DiffDocument, _ loaded: [ObjectID: FileContent], _ pass: DiffSearch.Pass,
     _ load: @escaping @Sendable (DiffFile, DiffSide) async -> FileContent?
   ) async -> DiffSearch.Result {
-    await DiffSearch.search(query, in: document, loaded: loaded, load: load)
+    await DiffSearch.search(query, in: document, loaded: loaded, pass: pass, load: load)
   }
 
   private func setSearchResult(_ result: DiffSearch.Result, selectFirst: Bool) {
     searchMatches = result.matches
     searchIsTruncated = result.isTruncated
+    hiddenMatches = [:]
     var counts: [Int: Int] = [:]
     for match in result.matches { counts[document.rows[match.row].fileIndex, default: 0] += 1 }
     matchCountsByFile = counts
@@ -138,10 +191,15 @@ extension DiffViewModel {
   public var searchStatus: String {
     if searchQuery.isEmpty { return "" }
     if isSearching && searchMatches.isEmpty { return "Searching\u{2026}" }
-    if searchMatches.isEmpty { return "No matches" }
+    let hidden = hiddenMatches.values.reduce(0, +)
+    if searchMatches.isEmpty {
+      return hidden == 0 ? "No matches" : "No matches in shown lines, \(hidden.formatted()) hidden"
+    }
     let total = searchMatches.count.formatted() + (searchIsTruncated ? "+" : "")
-    guard let currentMatch else { return "\(total) \(searchMatches.count == 1 ? "match" : "matches")" }
-    return "\((currentMatch + 1).formatted()) of \(total)"
+    let place =
+      currentMatch.map { "\(($0 + 1).formatted()) of \(total)" }
+      ?? "\(total) \(searchMatches.count == 1 ? "match" : "matches")"
+    return hidden == 0 ? place : "\(place), \(hidden.formatted()) hidden"
   }
 
   /// The search marks on one side of a row. A context row shows its line on both sides, so its matches

@@ -117,7 +117,8 @@ import Testing
     // The first match at or after the cursor's row.
     #expect(model.currentMatch == 2)
     #expect(model.cursor == DiffCursor(row: 5, side: .new))
-    #expect(model.searchStatus == "3 of 4")
+    // Lines 1–4 and new lines 9–19 are hidden, and say "new" too.
+    #expect(model.searchStatus == "3 of 4, 15 hidden")
     #expect(view.searchChanges > 0)
     #expect(view.reveals.last == .row(5))
   }
@@ -200,5 +201,110 @@ import Testing
     #expect(model.currentMatch == first.map { $0 + 1 })
     view.insertText("N")
     #expect(model.currentMatch == first)
+  }
+
+  /// Every side the model's marks fall on reads the query, right after the document changes and before the
+  /// new search lands.
+  func marksAreOnMatchingText(_ model: DiffViewModel, _ query: String) -> Bool {
+    for index in model.document.rows.indices {
+      let row = model.document.rows[index]
+      for side in DiffSide.allCases {
+        for mark in model.searchMarks(row: index, side: side) {
+          let shownSide = row.kind == .context ? DiffSide.new : side
+          guard let line = row.line(on: shownSide), let blob = model.document.files[row.fileIndex].side(shownSide)?.blob,
+            let text = Fixture.content(for: blob)?.line(line)
+          else { return false }
+          let units = Array(text.utf16)
+          guard mark.range.upperBound <= units.count,
+            String(decoding: units[mark.range], as: UTF16.self).lowercased() == query.lowercased()
+          else { return false }
+        }
+      }
+    }
+    return true
+  }
+
+  /// The review of #31: after a reveal, old row indices drew marks on revealed "old" lines until the new
+  /// search landed.
+  @Test func matchesMoveWithTheirLinesBeforeTheNewSearchLands() async {
+    let clock = TestClock()
+    let (model, _) = makeModel(clock: clock)
+    model.search("new")
+    await finish(model, clock)
+    model.nextMatch()
+    let current = model.searchMatches[model.currentMatch!]
+    let currentLine = model.document.rows[current.row].newLine
+
+    model.expand(collapsedRow: 1, .all)
+    // The new search has not run yet.
+    #expect(model.isSearching)
+    #expect(model.searchMatches.count == 4)
+    #expect(marksAreOnMatchingText(model, "new"))
+    #expect(model.document.rows[model.searchMatches[model.currentMatch!].row].newLine == currentLine)
+
+    model.setLayout(.unified)
+    #expect(marksAreOnMatchingText(model, "new"))
+    #expect(model.matchCountsByFile == [0: 4])
+    await model.searchTask?.value
+    #expect(marksAreOnMatchingText(model, "new"))
+    #expect(model.document.rows[model.searchMatches[model.currentMatch!].row].newLine == currentLine)
+  }
+
+  @Test func aSideWhoseTextChangedLosesItsMatchesUntilTheNewSearch() async {
+    let clock = TestClock()
+    let (model, _) = makeModel(clock: clock)
+    model.search("new")
+    await finish(model, clock)
+    // The same document, with a.swift's new side at another version.
+    var changed = Fixture.document
+    changed.generation = 1
+    changed.nextRowID = RowID(500)
+    changed.files[0].new?.blob = ObjectID(String(repeating: "8", count: 40))
+    model.replaceDocument(changed)
+    #expect(model.searchMatches.isEmpty)
+    #expect(model.currentMatch == nil)
+  }
+
+  @Test func hiddenMatchesAreCountedOnTheirCollapsedRow() async {
+    let clock = TestClock()
+    let (model, _) = makeModel(clock: clock)
+    // "new 1" is on new lines 1, and 10 to 19; lines 1 to 4 and 9 to 19 are hidden. None is shown.
+    model.search("new 1")
+    await finish(model, clock)
+    #expect(model.searchMatches.isEmpty)
+    #expect(model.hiddenMatches == [1: 1, 7: 10])
+    #expect(model.searchStatus == "No matches in shown lines, 11 hidden")
+    let scrollView = DiffScrollView(model: model)
+    #expect(scrollView.diffView.collapsedLabel(7).hasSuffix("10 matches"))
+    #expect(scrollView.diffView.collapsedLabel(1).hasSuffix("1 match"))
+    // Showing the lines makes them matches.
+    model.expand(collapsedRow: 7, .all)
+    await model.searchTask?.value
+    #expect(model.searchMatches.count == 10)
+    #expect(model.searchStatus.hasSuffix("1 hidden"))
+  }
+
+  /// A search loads a few files ahead and lets each go once searched, rather than holding them all.
+  @Test func aSearchLoadsAFewFilesAtATime() async {
+    var builder = DiffDocumentBuilder(comparison: Fixture.comparison)
+    for index in 0..<40 {
+      let blob = ObjectID(String(format: "%040x", index + 1))
+      builder.appendTextFile(
+        status: .added, old: nil, new: FileSide(path: "f\(index).txt", mode: .regular, blob: blob, lineCount: 1),
+        hunks: [.init(oldStart: 0, oldCount: 0, newStart: 1, newCount: 1, lines: [.added])])
+    }
+    let document = builder.build()
+    let inFlight = LockIsolated(0)
+    let mostInFlight = LockIsolated(0)
+    let result = await DiffSearch.search("x", in: document, loaded: [:]) { file, _ in
+      inFlight.withValue { $0 += 1 }
+      mostInFlight.withValue { $0 = max($0, inFlight.value) }
+      await Task.yield()
+      inFlight.withValue { $0 -= 1 }
+      return FileContent(id: file.new!.blob!, utf8: Array("x\n".utf8))
+    }
+    #expect(result.matches.count == 40)
+    #expect(result.matches.map(\.row) == result.matches.map(\.row).sorted())
+    #expect(mostInFlight.value <= DiffSearch.concurrentLoads)
   }
 }

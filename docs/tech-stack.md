@@ -227,13 +227,14 @@ Benchmark runs on 2026-11-16 measured both layouts on the `edits` sample at 100,
 
 The code is `DiffSearch` and `DiffViewModel+Search.swift`.
 
-- A search reads every text side a line row shows: the sides already loaded, and the rest through `DiffClient`, four at a time, off the main actor. It does not add them to the model's loaded text.
-- It scans each line row in order with `NSString` case-insensitive search, so ranges are UTF-16 offsets, as the view draws them: a change row on each of its sides, and a context row once, on its new side.
+- A search goes through the files in order, off the main actor, with up to four loading ahead: the sides already loaded, and the rest through `DiffClient`. It drops each file's text once its rows are searched, and never adds it to the model's loaded text.
+- It scans each line row with `NSString` case-insensitive search, on a string made straight from the line's bytes inside an autorelease pool, so ranges are UTF-16 offsets, as the view draws them: a change row on each of its sides, and a context row once, on its new side. A second pass, in the same task, counts the matches each collapsed row hides, after the matches on screen are shown, because hidden lines are most of a typical file and counting them took four times as long.
+- On 100 files of 3.9 MB of random text with one line changed in each, in Debug, the footprint went from 247 MB to a peak of 546 MB over both passes, against 949 MB when a search held every side at once. Afterwards it stayed near 520 MB: the content cache, bounded at 128 MB, grew by 57 MB, and the rest was freed large allocations that malloc keeps for reuse and returns under memory pressure. `malloc_zone_pressure_relief` did not return them, so the search does not call it.
 - Matches are a sorted array of row, side, and range. The view finds a row's matches by binary search, and they join the row's text marks, so a row redraws only when its marks change.
 - Typing waits 120 ms on the injected clock before searching. A new query cancels the search running.
-- Every document change that keeps the query searches again at once. The current match is kept by file path, side, line, and position, since its row moves.
+- When the document changes, the matches move to the rows that now show their lines before the view draws, so none is drawn on another row. A match in a file side whose blob changed is dropped, and hidden counts are cleared, until the new search, which starts at once. The current match is kept by file path, side, line, and position.
 - Matches are outlined in an amber colour with 3:1 contrast against every line background, and the current match is also filled. The fills are in the highlighter's theme, so every syntax colour is checked against them.
-- Searching 100,020 diff lines (`edits:100000`) took 43 to 59 ms, and a query stopping at the 50,000-match cap 49 to 62 ms, in Release at a load average of 24. Fast scrolling with every match marked missed 9 to 19 frames of 600, against 7 to 10 with no search in the same runs, p95 7.5 to 8.1 ms.
+- On 100,020 diff lines (`edits:100000`), in Release at a load average of 10 to 14, the matches on screen arrived 60 to 61 ms after the typing pause, and the hidden counts by 230 to 238 ms. A query stopping at the 50,000-match cap showed its matches in 27 to 35 ms, and counted hidden ones by 300 to 305 ms. Fast scrolling with every match marked missed 4 to 10 frames of 600, p95 6.9 to 7.1 ms, against 3 to 24 with no search in the same runs.
 
 The colours are four fixed palettes: light, dark, and an increased-contrast variant of each.
 

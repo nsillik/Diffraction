@@ -112,10 +112,13 @@ public enum DiffViewBenchmark {
     for query in ["value", "e"] {
       let began = now()
       model.search(query)
-      while model.isSearching { await model.searchTask?.value }
+      // Until the matches on screen arrive, less the pause that typing waits for, then until the hidden
+      // lines are counted too.
+      while model.isSearching { await Task.yield() }
       let label = query == "e" ? "searchManyMatches" : "search"
-      // Less the pause that typing waits for.
       results[label + "Ms"] = round(now() - began - 120)
+      await model.searchTask?.value
+      results[label + "HiddenCountedMs"] = round(now() - began - 120)
       results[label + "Matches"] = model.searchMatches.count
       scrollView.scroll(toVisibleTop: 0, forCommand: true)
       frame(window)
