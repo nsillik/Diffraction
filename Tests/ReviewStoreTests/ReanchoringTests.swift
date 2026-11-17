@@ -239,6 +239,26 @@ import Testing
     #expect(result.status == .outdated)
   }
 
+  /// A comment follows its file through a rename: on the new side by git's pairing, and on the old side by
+  /// the base path. A copy's source is not a rename.
+  @Test func aCommentsFileIsFoundThroughARename() {
+    let blob = ObjectID(String(repeating: "a", count: 40))
+    var builder = DiffDocumentBuilder(
+      comparison: ResolvedComparison(comparison: .workingTree, base: .commit(blob), head: .workingTree))
+    builder.appendTextFile(
+      status: .renamed(from: "Old.swift", similarity: 90), old: FileSide(path: "Old.swift", mode: .regular, blob: blob),
+      new: FileSide(path: "New.swift", mode: .regular, blob: blob), hunks: [])
+    builder.appendTextFile(
+      status: .copied(from: "Source.swift", similarity: 90), old: FileSide(path: "Source.swift", mode: .regular, blob: blob),
+      new: FileSide(path: "Copy.swift", mode: .regular, blob: blob), hunks: [])
+    let document = builder.build()
+    #expect(document.fileIndex(following: "New.swift", side: .new) == 0)
+    #expect(document.fileIndex(following: "Old.swift", side: .new) == 0)
+    #expect(document.fileIndex(following: "Old.swift", side: .old) == 0)
+    #expect(document.fileIndex(following: "Source.swift", side: .new) == nil)
+    #expect(document.fileIndex(following: "Missing.swift", side: .new) == nil)
+  }
+
   @Test func guardsCountIdentifierCharactersAndUniqueness() {
     let text = content("}\n}\nlet value = 1\n")
     #expect(!Reanchoring.isSignificant(1, in: text))
