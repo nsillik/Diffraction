@@ -176,7 +176,8 @@ The code is `WordDiff` and the word changes in `DiffViewModel`.
 - The view keeps the top of the viewport in place, and scrolls only if the cursor was on the expanded row and leaves the screen.
 - A collapsed row's label and buttons are one bitmap. Drawing and hit-testing share one layout function, so a click lands on the button that is drawn.
 - A cursor on a row that spans both sides has its bar at the row's leading edge, clear of the buttons.
-- A refresh job that started before a reveal returns a mapping from the generation before it. The window refuses it, as it refuses any stale mapping, and then reloads, because the job's changes are on disk and the refresher has counted them as shown. Before milestone 4 a refused update was dropped until the next change.
+- A reveal ends the refresh loop's wait, so the loop asks the refresher again after the revealed document. Pending changes stay pending, and a job cancelled part way runs again, so the next change applies with no refusal or reload.
+- A refresh job that finishes just before a reveal still returns a mapping from the generation before it. The window refuses it, as it refuses any stale mapping, and then reloads, because the job's changes are on disk and the refresher has counted them as shown. Before milestone 4 a refused update was dropped until the next change.
 - That reload marks the files it changed in the sidebar, by blob and status, as the refresh would have. It does not prefetch, so an edited file can show placeholders for a moment.
 - Replacing the refresher, for the whitespace toggle or a pinned base, ends the loop's wait on the old one and reloads. The loop waits for that reload, then asks the new refresher, so the old one's next job is never run and refused.
 

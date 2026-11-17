@@ -12,7 +12,8 @@ import Foundation
 /// equal once spaces, tabs, carriage returns, vertical tabs, and form feeds are dropped are paired as a
 /// longest common subsequence, and become unchanged. Hunks are then formed again with three lines of
 /// context, as git forms them. This matches `git diff -w` except where git would pair lines across two
-/// change blocks, which needs lines that moved as well as changed whitespace.
+/// change blocks, which needs lines that moved as well as changed whitespace, or picks a different one of
+/// two lines that are equal without whitespace.
 nonisolated enum IgnoringWhitespace {
   /// Lines of context around a change, as git prints them.
   static let context = 3
@@ -41,19 +42,38 @@ nonisolated enum IgnoringWhitespace {
   }
 
   /// Each hunk line's text without whitespace, in order, or nil when the patch text does not match its hunks.
+  ///
+  /// Each body is walked by its hunk's line count, as `PatchParser` walks it. With `diff.suppressBlankEmpty`,
+  /// git prints a blank context line as an empty line, which is context with empty text.
   static func lineTexts(_ patch: FilePatch) -> [[UInt8]]? {
     var texts: [[UInt8]] = []
-    for line in patch.hunkBytes.split(separator: 0x0A, omittingEmptySubsequences: false) {
-      guard let first = line.first else { continue }
-      switch first {
-      case UInt8(ascii: " "), UInt8(ascii: "-"), UInt8(ascii: "+"):
-        texts.append(line.dropFirst().filter { !isWhitespace($0) })
-      default:
-        // Hunk headers and "\ No newline at end of file".
-        continue
+    var lines = patch.hunkBytes.split(separator: 0x0A, omittingEmptySubsequences: false)[...]
+    for hunk in patch.hunks {
+      // The header.
+      guard let header = lines.popFirst(), header.first == UInt8(ascii: "@") else { return nil }
+      var remaining = hunk.lines.count
+      while remaining > 0 {
+        guard let line = lines.popFirst() else { return nil }
+        guard let first = line.first else {
+          texts.append([])
+          remaining -= 1
+          continue
+        }
+        switch first {
+        case UInt8(ascii: " "), UInt8(ascii: "-"), UInt8(ascii: "+"):
+          texts.append(line.dropFirst().filter { !isWhitespace($0) })
+          remaining -= 1
+        case UInt8(ascii: "\\"):
+          // "\ No newline at end of file".
+          continue
+        default:
+          return nil
+        }
       }
+      // A marker after the hunk's last line.
+      while let next = lines.first, next.first == UInt8(ascii: "\\") { lines.removeFirst() }
     }
-    return texts.count == patch.hunks.reduce(0, { $0 + $1.lines.count }) ? texts : nil
+    return texts
   }
 
   static func isWhitespace(_ byte: UInt8) -> Bool {

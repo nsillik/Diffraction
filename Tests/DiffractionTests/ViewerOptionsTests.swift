@@ -134,4 +134,34 @@ extension LiveRefreshTests {
       await task.value
     }
   }
+
+  /// A reveal while the refresher waits for a change asks it again after the revealed document, so the
+  /// next change applies without a refusal or a reload.
+  @Test func aRevealRestartsTheWaitWithoutAReload() async {
+    let refresher = ScriptedRefresher([
+      { _ in
+        try await Task.sleep(for: .seconds(1_000))
+        throw CancellationError()
+      },
+      // The next document keeps every row of the revealed one.
+      { document in
+        var next = document
+        next.generation += 1
+        return Self.mapping(document, next, document.rows.indices.map { .same($0) })
+      },
+    ])
+    let calls = LockIsolated<[String]>([])
+    await run([refresher], calls: calls) { model in
+      await eventually("the refresher is waited on") { await refresher.askedAfter == [0] }
+      let diff = model.diff!
+      let row = diff.document.rows.indices.first {
+        diff.document.rows[$0].kind == .collapsed && diff.expansions(forCollapsedRow: $0).count == 3
+      }!
+      diff.expand(collapsedRow: row, .first(20))
+      await eventually("the change after the reveal is applied") { await refresher.askedAfter == [0, 1, 2] }
+      #expect(diff.document.generation == 2)
+      #expect(diff.document.revealedLines.isEmpty == false)
+    }
+    #expect(calls.value == ["refresher", "document"])
+  }
 }

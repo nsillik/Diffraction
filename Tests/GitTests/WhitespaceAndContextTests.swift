@@ -81,6 +81,30 @@ struct SeededRandom {
     #expect(hunks[0].oldCount == 7 && hunks[0].newCount == 7)
   }
 
+  /// With `diff.suppressBlankEmpty`, git prints a blank context line as an empty line.
+  @Test func anEmptyLineInAHunkIsBlankContext() throws {
+    let hunks = IgnoringWhitespace.hunks(of: try patch("@@ -1,4 +1,4 @@\n one\n\n-two\n+  two\n three\n"))
+    #expect(hunks.isEmpty)
+    let real = IgnoringWhitespace.hunks(of: try patch("@@ -1,4 +1,4 @@\n one\n\n-two\n+TWO\n three\n"))
+    #expect(real.first?.lines == [.context, .context, .removed, .added, .context])
+  }
+
+  @Test func blankLinesPrintedEmptyStillHideWhitespaceChanges() async throws {
+    let repo = try await TestRepository()
+    let base = ["func a() {", "  one", "", "  two", "}", "", "func b() {", "  three", "}"]
+    try repo.write("f.txt", base.joined(separator: "\n") + "\n")
+    try await repo.commitAll()
+    var edited = base
+    edited[3] = "    two"
+    try repo.write("f.txt", edited.joined(separator: "\n") + "\n")
+    try await repo.run("config", "diff.suppressBlankEmpty", "true")
+    var repository = try await repo.locate()
+    repository.ignoresWhitespace = true
+    let document = try await repo.git.loadDocument(.workingTree, in: repository)
+    #expect(!document.rows.contains { $0.kind == .change })
+    #expect(document.file("f.txt")?.hunks == [])
+  }
+
   @Test func aHunkOfOnlyWhitespaceChangesIsDropped() throws {
     let hunks = IgnoringWhitespace.hunks(of: try patch("@@ -1,3 +1,3 @@\n one\n-two\n+  two\n three\n"))
     #expect(hunks.isEmpty)

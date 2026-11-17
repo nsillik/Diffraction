@@ -66,6 +66,8 @@ final class ComparisonWindowModel {
   @ObservationIgnored private var refreshWait: Task<DocumentUpdate, any Error>?
   /// Counts replaced refreshers, so the loop can tell a cancelled wait from its own cancellation.
   @ObservationIgnored private var refreshersReplaced = 0
+  /// Counts restarted waits, such as after the reader reveals lines.
+  @ObservationIgnored private var waitsRestarted = 0
   /// The reload that follows replacing the refresher. The loop waits for it, so it asks the new refresher
   /// after the new document.
   @ObservationIgnored private var replacementReload: Task<Void, Never>?
@@ -270,6 +272,7 @@ final class ComparisonWindowModel {
         changesSinceMayHaveChanged()
       } else {
         diff = DiffViewModel(document: document, repository: repository)
+        diff?.linesRevealed = { [weak self] in self?.restartRefreshWait() }
       }
       if let diff { review?.attach(to: diff) }
       sidebar.repositoryName = repository.name
@@ -306,6 +309,7 @@ final class ComparisonWindowModel {
       }
       let previous = diff.document
       let replaced = refreshersReplaced
+      let restarted = waitsRestarted
       do {
         let wait = Task { try await Self.next(refresher, after: previous) }
         refreshWait = wait
@@ -346,6 +350,8 @@ final class ComparisonWindowModel {
           await replacementReload?.value
           continue
         }
+        // The document on screen changed without a change on disk: ask again after it.
+        if !Task.isCancelled, waitsRestarted != restarted { continue }
         return
       } catch let error as RefreshError {
         logger.error("Live updates stopped: \(String(describing: error), privacy: .public)")
@@ -388,6 +394,15 @@ final class ComparisonWindowModel {
   /// Starts live updates again after they stopped, by reloading, which also catches up on changes.
   func liveUpdatesRetryTapped() async {
     await load()
+  }
+
+  /// Ends the refresh loop's wait, so it asks the refresher again after the document on screen. Pending
+  /// changes stay pending, and a job cancelled part way runs again (see ``DocumentRefresher``).
+  private func restartRefreshWait() {
+    guard let refreshWait else { return }
+    waitsRestarted += 1
+    refreshWait.cancel()
+    self.refreshWait = nil
   }
 
   /// Uses a new refresher from now on, ends the refresh loop's wait on the old one, and reloads. The loop

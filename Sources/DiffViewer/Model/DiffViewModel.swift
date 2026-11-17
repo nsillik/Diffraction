@@ -37,6 +37,9 @@ public final class DiffViewModel {
   /// A diff that is not a review's, such as the changes since a round, offers none. Set it before the view
   /// appears.
   @ObservationIgnored public var allowsComments = true
+  /// Called after unchanged lines are revealed, which makes a new document of the same files. The window
+  /// asks its refresher again, after this document, so the next change is not mapped from the one before.
+  @ObservationIgnored public var linesRevealed: (() -> Void)?
 
   /// The view that shows this model. It is told about changes it must draw or scroll to.
   @ObservationIgnored weak var view: (any DiffModelView)?
@@ -585,6 +588,7 @@ public final class DiffViewModel {
     if newSelection == nil { isExtendingLines = false }
     view?.modelDidRevealLines(previousCursor: previousCursor, row: rowMap)
     if revealCursor, let newCursor { view?.modelRequestsReveal(.row(newCursor.row)) }
+    linesRevealed?()
   }
 
   /// Applies a live refresh, keeping the reader's place (see docs/ux.md, "Live updates").
