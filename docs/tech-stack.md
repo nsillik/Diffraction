@@ -612,6 +612,7 @@ The CLI proves to the app that the user ran it, so a repo opened from the termin
 - Any process running as the user could forge a token, but such a process can already run git itself.
 - A forged or reused token falls back to the confirmation prompt.
 - A token covers a repository, not a comparison. That is acceptable, because tokens are single-use, expire after two minutes, and only the user's own CLI issues them.
+- Run inside a Claude Code session, the CLI also writes that session's id, socket, and configuration folder into the token file. The app takes a session only from a redeemed token, so a link cannot choose where a review is pushed (see [agentic features](agentic-features.md#choosing-the-session)).
 - Checking the URL event's sender process was set aside. It relies on how Launch Services relays events, and ad hoc signed development builds have no stable signature to check.
 
 ## Open questions

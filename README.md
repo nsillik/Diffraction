@@ -3,7 +3,8 @@
 Diffraction is a native macOS git diff viewer for reviewing agent-written code.
 See [PLAN.md](PLAN.md) for the plan and [docs/](docs/) for the design.
 
-Milestone 2 is done: comment in the diff, then Send to Agent copies a prompt that points your agent at the review.
+Milestone 2 is done: comment in the diff, then send the review to your agent.
+Milestone 3 is under way: Send to Agent pushes the prompt into the Claude Code session that opened the window, or copies it.
 
 ## Requirements
 
@@ -94,6 +95,20 @@ DIFFRACTION_STORE="$PWD/nsillik-tmp/store" \
 ```
 
 Only the app creates and migrates the database, so launch the app once with the variable before using the CLI with it.
+
+## Develop live push safely
+
+Send to Agent writes into running Claude Code sessions, and `claude agents --json` lists every session you have open.
+While developing, open the app only on a throwaway repository, and set `DIFFRACTION_PUSH_ROOT` to the folder that holds it.
+The app then refuses to push to any session working outside that folder, and copies the prompt instead:
+
+```sh
+DIFFRACTION_STORE="$PWD/nsillik-tmp/store" DIFFRACTION_PUSH_ROOT="$PWD/nsillik-tmp/push" \
+  build/DerivedData/Build/Products/Debug/Diffraction.app/Contents/MacOS/Diffraction
+```
+
+Launch the app this way before running `diffraction`, so the URL reaches this instance and its variables apply.
+Run the CLI with `CLAUDE_CODE_SESSION_ID` and `CLAUDE_CODE_MESSAGING_SOCKET` unset, unless it runs inside a throwaway session, or the review is tied to the session you run it from.
 
 ## Run against a sample document
 
