@@ -47,10 +47,14 @@ public struct AgentReviews: Sendable {
   }
 
   /// The latest round's number if it approved the changes and the approval still stands: every open thread
-  /// is a note sent with it. A thread the user reopened since, by replying, asks for more.
+  /// is a note sent with it, not yet answered. A thread the user reopened since, by replying, asks for more,
+  /// and so does a note the user replied to after the agent did.
   static func standingApproval(_ round: Round?, threads: [ReviewThread]) -> Int? {
     guard let round, round.approved else { return nil }
-    let reopened = threads.contains { $0.comment.status == .open && $0.comment.roundID != round.id }
+    let reopened = threads.contains { thread in
+      thread.comment.status == .open
+        && (thread.comment.roundID != round.id || thread.replies.last?.author == .user)
+    }
     return reopened ? nil : round.number
   }
 

@@ -93,4 +93,19 @@ extension AgentReviewsTests {
 
     #expect(try await reviews().showReview(review.id).approvedRound == 1)
   }
+
+  /// A note the agent answered and the user then reopened, by replying, asks for more.
+  @Test func anApprovalEndsWhenTheUserReopensItsNote() async throws {
+    let repository = try await git.locateRepository(at: repositoryPath)
+    let review = try await store.startReview(
+      for: ReviewKey(repository: repository, comparison: .workingTree), base: ObjectID(try #require(repository.head.commit)))
+    let note = try await store.addComment(.review, body: "Commit it.", to: review)
+    _ = try await store.approve(review.id, headCommit: nil)
+    _ = try await reviews().reply(to: note.id, body: "Committed.", addressed: true)
+    #expect(try await reviews().showReview(review.id).approvedRound == 1)
+
+    _ = try await store.reply(to: note.id, body: "Also push it.", by: .user)
+
+    #expect(try await reviews().showReview(review.id).approvedRound == nil)
+  }
 }

@@ -83,7 +83,10 @@ public struct ReviewInspector: View {
     // Rounds are newest first. An approval stands until the next round, or until the user reopens a thread
     // from before it; the approval's own notes are open by design.
     if let latest = rounds.first, latest.approved,
-      !threads.contains(where: { $0.comment.status == .open && !$0.comment.isDraft && $0.comment.roundID != latest.roundID })
+      !threads.contains(where: { thread in
+        thread.comment.status == .open && !thread.comment.isDraft
+          && (thread.comment.roundID != latest.roundID || thread.thread.replies.last?.author == .user)
+      })
     {
       parts.append("approved in round \(latest.number)")
     }

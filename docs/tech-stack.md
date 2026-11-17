@@ -286,7 +286,7 @@ Benchmark runs on 2026-11-17 measured three sizes on `edits:100000` (100,020 dif
 ### The toolbar's search field
 
 - The search field is `DiffSearchField`, an `NSSearchField` in a toolbar item of the window's own, not `.searchable`. The system always places a `.searchable` item last among the trailing items, ignoring `DefaultToolbarItem` order, so with the inspector open it sat over the inspector, apart from the diff (issue #34). Moving `.searchable` to the window root, and giving the inspector its own toolbar item, were tried and changed nothing or made it worse.
-- Typing sets the window's search text, Return goes to the next match and gives the keys back to the diff, and Escape or the clear button ends the search. ⌘F and `/` make it first responder through `isSearchFieldFocused`.
+- Typing sets the window's search text, Return goes to the next match and gives the keys back to the diff, and Escape or the clear button ends the search. ⌘F and `/` count a request in `searchFocusRequests`, and the field answers each new one by becoming first responder, one turn of the main queue after it joins a window, since the find bar's field is made by the request itself. Counting, rather than setting a flag, answers a request even when the window still thinks the field has the keys. A field that cannot take them clears `isSearchFieldFocused`.
 - The window measures its width. Below 1,250 points the toolbar item is a magnifying glass, and the field is in the find bar, which shows while the field is asked for even before anything is typed. 1,250 points fits the field beside "Any Session Here" and Send to Agent with the sidebar shown.
 
 ## Inline threads
