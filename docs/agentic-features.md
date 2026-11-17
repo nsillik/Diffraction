@@ -340,14 +340,29 @@ The full findings are in `nsillik-tmp/spikes/live-push/FINDINGS.md`.
 - The pushed text is a short pointer to the review, not the review itself.
 - The agent replies through the CLI or MCP tools, not through the socket.
 
+#### Choosing the session
+
+A review is tied to one agent session, so Send reaches the right session even with many open in the same repo.
+Claude Code exports `CLAUDE_CODE_SESSION_ID` and `CLAUDE_CODE_MESSAGING_SOCKET` to its shell commands, so the CLI knows which session ran it.
+
+The app picks the target in this order.
+
+1. **The launching session.** When an agent runs `diffraction`, the CLI hands the session id and socket path to the app with the comparison. The window's review is tied to that session.
+2. **The first reader.** When no session is tied, the session that first reads the review, through MCP or the CLI, becomes its target for later rounds.
+3. **Matching by directory.** Otherwise the app lists sessions with `claude agents --json` and keeps those whose directory is inside the diff's worktree. With one match it pushes, with several it shows a picker, and with none it copies the prompt. The picker shows enough to tell sessions apart, such as the session's name, directory, and last activity.
+
+- The toolbar shows the tied session and lets the user change it.
+- A session id is trusted only from the CLI handoff, which carries a trust token. A `diffraction://` link from elsewhere cannot choose the target.
+- A tied session must still be live in `claude agents --json`, with its directory inside the worktree. Otherwise Send falls back to rule 3.
+- To verify in milestone 3: whether `!diffraction .` typed into Claude Code passes the session id, and whether a resumed session keeps its id.
+
 Sending works as follows.
 
-1. The app lists sessions with `claude agents --json` and keeps those whose directory is inside the diff's worktree.
-2. It reads each session's socket path from `~/.claude/sessions/<pid>.json`.
-3. If that file is missing or changed, it uses the socket path that `diffraction mcp` recorded from `CLAUDE_CODE_MESSAGING_SOCKET` at startup.
-4. With one match it pushes, with several it shows a picker, and with none it copies the prompt.
-5. The app shows delivery state: sent, waiting on a permission prompt, or picked up.
-6. Any failure falls back to copy as prompt.
+1. The app finds the target session as above.
+2. It reads the session's socket path from `~/.claude/sessions/<pid>.json`.
+3. If that file is missing or changed, it uses the socket path from the CLI handoff, or the one `diffraction mcp` recorded from `CLAUDE_CODE_MESSAGING_SOCKET` at startup.
+4. The app shows delivery state: sent, waiting on a permission prompt, or picked up.
+5. Any failure falls back to copy as prompt.
 
 Delivery state works as follows.
 
