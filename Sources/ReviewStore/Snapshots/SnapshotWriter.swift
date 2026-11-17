@@ -14,7 +14,8 @@ public enum SnapshotChange: Hashable, Sendable {
   public enum Content: Hashable, Sendable {
     /// The bytes on screen, written into the review's folder. They must hash to the entry's id.
     case bytes([UInt8])
-    /// An object the review need not keep: one the base already has, or a submodule's commit.
+    /// An object the review need not write now: one the base already has, one already in the review's
+    /// folder, or a submodule's commit.
     case existing
     /// Content the round cannot keep, such as a binary file that changed between display and Send. The entry
     /// keeps the id that was shown, and the round lists the path.

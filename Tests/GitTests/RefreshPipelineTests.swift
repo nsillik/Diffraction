@@ -251,17 +251,17 @@ final class ScriptedJobs: Sendable {
     changes.yield(RepositoryChange(time: .now, paths: ["b.txt", ".git/index", "a.txt"]))
     await eventually("the change is pending") { await refresher.hasPendingChange }
     // Git's own files are not changes the user reads.
-    #expect(await refresher.unseenChanges() == ["a.txt", "b.txt"])
+    #expect(await refresher.unseenChanges().paths == ["a.txt", "b.txt"])
 
     // While the job runs, its document is not on screen, so its paths are still unseen.
     let running = Task { try await refresher.next(after: document) }
     await eventually("the job runs") { jobs.count == 1 }
     changes.yield(RepositoryChange(time: .now, paths: ["c.txt"]))
     await eventually("the later change is pending") { await refresher.hasPendingChange }
-    #expect(await refresher.unseenChanges() == ["a.txt", "b.txt", "c.txt"])
+    #expect(await refresher.unseenChanges().paths == ["a.txt", "b.txt", "c.txt"])
     gate.open()
     let update = try await running.value
-    #expect(await refresher.unseenChanges() == ["a.txt", "b.txt", "c.txt"])
+    #expect(await refresher.unseenChanges().paths == ["a.txt", "b.txt", "c.txt"])
 
     // Once the window shows that document and asks again, only the later change is unseen.
     let next = Task { try await refresher.next(after: update.document) }
@@ -269,8 +269,31 @@ final class ScriptedJobs: Sendable {
     let second = try await next.value
     let last = Task { try await refresher.next(after: second.document) }
     await eventually("the refresher waits") { await refresher.isWaitingForChange }
-    #expect(await refresher.unseenChanges() == [])
+    #expect(await refresher.unseenChanges().paths == [])
     last.cancel()
+  }
+
+  /// A rescan names no paths, so the unseen changes say others may have changed, until a document made
+  /// after it is on screen.
+  @Test func aRescanMayHideOtherChanges() async throws {
+    let gate = Gate()
+    let jobs = ScriptedJobs([.block(gate)])
+    let (refresher, changes) = refresher(jobs)
+    changes.yield(RepositoryChange(time: .now, paths: ["a.txt"]))
+    changes.yield(RepositoryChange(time: .now, paths: [], kind: .rescan))
+    await eventually("the change is pending") { await refresher.hasPendingChange }
+    await eventually("the rescan is recorded") { await refresher.unseenChanges().mayIncludeOthers }
+    #expect(await refresher.unseenChanges() == UnseenChanges(paths: ["a.txt"], mayIncludeOthers: true))
+
+    let running = Task { try await refresher.next(after: document) }
+    await eventually("the job runs") { jobs.count == 1 }
+    #expect(await refresher.unseenChanges().mayIncludeOthers)
+    gate.open()
+    let update = try await running.value
+    let waiting = Task { try await refresher.next(after: update.document) }
+    await eventually("the refresher waits") { await refresher.isWaitingForChange }
+    #expect(await refresher.unseenChanges() == UnseenChanges())
+    waiting.cancel()
   }
 
   /// A job whose document is never shown leaves its paths unseen.
@@ -279,7 +302,7 @@ final class ScriptedJobs: Sendable {
     let (refresher, changes) = refresher(jobs)
     changes.yield(RepositoryChange(time: .now, paths: ["a.txt"]))
     await #expect(throws: Failure.self) { try await refresher.next(after: document) }
-    #expect(await refresher.unseenChanges() == ["a.txt"])
+    #expect(await refresher.unseenChanges().paths == ["a.txt"])
   }
 
   /// A transient failure, such as git reading a file mid-write, is retried before the window sees it.

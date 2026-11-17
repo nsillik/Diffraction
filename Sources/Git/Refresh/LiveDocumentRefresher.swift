@@ -21,6 +21,9 @@ public actor LiveDocumentRefresher: DocumentRefresher {
   private var pendingPaths: Set<String> = []
   /// Paths the latest job covered, until its document is the one on screen.
   private var jobPaths: Set<String> = []
+  /// Whether a rescan, which names no paths, is pending or covered by the latest job.
+  private var pendingRescan = false
+  private var jobRescan = false
   private var streamEnded = false
   private var repositoryMoved = false
   private var waiter: Waiter?
@@ -62,6 +65,7 @@ public actor LiveDocumentRefresher: DocumentRefresher {
     remember?(document)
     // The document given is on screen, so the job that built it covered changes the user can now see.
     jobPaths = []
+    jobRescan = false
     // The document passed in is the one on screen: what it shows stays, and what the window showed before
     // and no longer does can leave the caches.
     if let retention, let holder { retention.hold(document.blobs, by: holder) }
@@ -82,6 +86,8 @@ public actor LiveDocumentRefresher: DocumentRefresher {
       firstPending = nil
       jobPaths.formUnion(pendingPaths)
       pendingPaths = []
+      jobRescan = jobRescan || pendingRescan
+      pendingRescan = false
       do {
         return try await update(document)
       } catch {
@@ -112,14 +118,16 @@ public actor LiveDocumentRefresher: DocumentRefresher {
   }
 
   // Async, so that it, not the protocol's default, answers callers and the protocol alike.
-  public func unseenChanges() async -> [String] {
-    pendingPaths.union(jobPaths).sorted()
+  public func unseenChanges() async -> UnseenChanges {
+    UnseenChanges(paths: pendingPaths.union(jobPaths).sorted(), mayIncludeOthers: pendingRescan || jobRescan)
   }
 
   /// A job whose document will not be shown leaves its paths unseen.
   private func returnJobPaths() {
     pendingPaths.formUnion(jobPaths)
     jobPaths = []
+    pendingRescan = pendingRescan || jobRescan
+    jobRescan = false
   }
 
   /// Changes the delay for later jobs. For tests.
@@ -141,6 +149,7 @@ public actor LiveDocumentRefresher: DocumentRefresher {
     if change.kind == .rootChanged { repositoryMoved = true }
     // Git's own state, such as the index, is not a file the user reads.
     pendingPaths.formUnion(change.paths.filter { !$0.hasPrefix(".git/") && $0 != ".git" })
+    if change.kind == .rescan { pendingRescan = true }
     if firstPending == nil { firstPending = change.time }
     waiter?.continuation.resume()
     waiter = nil

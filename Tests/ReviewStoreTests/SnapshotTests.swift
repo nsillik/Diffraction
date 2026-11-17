@@ -192,6 +192,33 @@ import Testing
     #expect(result.tree.rawValue == (try await run("rev-parse", "HEAD^{tree}")))
   }
 
+  /// A file that becomes a folder, and a folder that becomes a file, give git's own tree. The new folder's
+  /// file is added to the index as intent-to-add, because git does not list an untracked folder that
+  /// replaces a tracked file (issue #24).
+  @Test func filesAndFoldersCanSwap() async throws {
+    _ = try await run("init", "-q", "-b", "main")
+    try write("swap1", "a file\n")
+    try write("swap2/a.txt", "in a folder\n")
+    try write("a.b", "dot\n")
+    try write("a0", "zero\n")
+    _ = try await run("add", "-A")
+    _ = try await run("commit", "-q", "-m", "base")
+
+    try remove("swap1")
+    try write("swap1/inner.txt", "now a folder\n")
+    try remove("swap2")
+    try write("swap2", "now a file\n")
+    // A new folder named "a" sorts between "a.b" and "a0" in git's order.
+    try write("a/new.txt", "sorted\n")
+    _ = try await run("add", "-N", "swap1/inner.txt")
+
+    let before = try repositoryObjects()
+    let result = try await RoundSnapshot.capture(try await request(), git: git)
+    #expect(try repositoryObjects() == before)
+    #expect(result.contentNotKept.isEmpty)
+    #expect(result.tree.rawValue == (try await gitsTree()))
+  }
+
   @Test func aSecondSnapshotWritesOnlyWhatChanged() async throws {
     try await editedRepository()
     let first = try await RoundSnapshot.capture(try await request(), git: git)

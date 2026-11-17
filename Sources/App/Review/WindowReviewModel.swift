@@ -261,7 +261,7 @@ final class WindowReviewModel {
   /// several, the user chooses first, and nothing is sent until they do. Anything else copies the prompt.
   func sendToAgent(
     headCommit: @escaping @Sendable () async -> String?,
-    unseenChanges: @escaping @Sendable () async -> [String] = { [] }
+    unseenChanges: @escaping @Sendable () async -> UnseenChanges = { UnseenChanges() }
   ) async {
     guard let review, canSend else { return }
     isSending = true
@@ -293,8 +293,8 @@ final class WindowReviewModel {
     var headCommit: @Sendable () async -> String?
     /// The document on screen when the user sent the review.
     var document: DiffDocument?
-    /// Paths that changed after that document was computed.
-    var unseenChanges: [String]
+    /// What changed after that document was computed.
+    var unseenChanges: UnseenChanges
   }
 
   /// Closes the round with a snapshot of the diff on screen, then pushes the prompt or copies it. A failed
@@ -304,7 +304,8 @@ final class WindowReviewModel {
       let head = await context.headCommit()
       let store = try await connection.store()
       var roundRecord = await snapshot(of: context.document, for: review, in: store)
-      roundRecord.changedAfterViewing = context.unseenChanges
+      roundRecord.changedAfterViewing = context.unseenChanges.paths
+      roundRecord.changedAfterViewingUnknown = context.unseenChanges.mayIncludeOthers
       if case let .push(session, _) = target { roundRecord.agentBusy = session.status.map { $0 == "busy" } }
       let round = try await store.send(review.id, headCommit: head, record: roundRecord)
       let open = try await store.threads(in: review.id, includingDrafts: false).count { $0.comment.status == .open }
@@ -414,7 +415,12 @@ final class WindowReviewModel {
     var notes: [String] = []
     if round.agentBusy == true { notes.append(busyNote) }
     let unseen = round.changedAfterViewing.count
-    if unseen > 0 {
+    if round.changedAfterViewingUnknown {
+      notes.append(
+        unseen > 0
+          ? "\(unseen) or more files changed after you last looked, before you sent."
+          : "Files may have changed after you last looked, before you sent.")
+    } else if unseen > 0 {
       notes.append("\(unseen == 1 ? "1 file" : "\(unseen) files") changed after you last looked, before you sent.")
     }
     if !round.contentNotKept.isEmpty {

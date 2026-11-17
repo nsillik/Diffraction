@@ -16,7 +16,7 @@ extension WindowReviewModelTests {
     let (review, observer) = try await reviewWithADraft()
     defer { observer.cancel() }
 
-    await review.sendToAgent(headCommit: { "abc" }, unseenChanges: { ["later.swift"] })
+    await review.sendToAgent(headCommit: { "abc" }, unseenChanges: { UnseenChanges(paths: ["later.swift"]) })
     let saved = try #require(review.review)
     let round = try #require(try await store.rounds(of: saved.id).first)
     #expect(round.snapshotTree == Self.snapshotTree.rawValue)
@@ -89,6 +89,16 @@ extension WindowReviewModelTests {
     #expect(summaries[1].pickedUp?.hasPrefix("Picked up by fix auth at ") == true)
     #expect(summaries[1].commentCount == 1)
     #expect(summaries[0].commentCount == 0)
+  }
+
+  /// After a rescan, the round cannot list every unseen file, and says so.
+  @Test func aRescanSaysFilesMayHaveChanged() {
+    var round = Round(
+      id: RoundID(1), reviewID: ReviewID(1), number: 1, sentAt: Date(), snapshotTree: "t",
+      changedAfterViewingUnknown: true)
+    #expect(WindowReviewModel.notes(for: round) == ["Files may have changed after you last looked, before you sent."])
+    round.changedAfterViewing = ["a", "b"]
+    #expect(WindowReviewModel.notes(for: round) == ["2 or more files changed after you last looked, before you sent."])
   }
 
   /// Rounds sent before milestone 3 have no snapshot, and say so.

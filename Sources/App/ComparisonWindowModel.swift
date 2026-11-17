@@ -152,7 +152,7 @@ final class ComparisonWindowModel {
     let refresher = refresher
     await review?.sendToAgent(
       headCommit: { try? await Self.locateRepository(git, path).head.commit },
-      unseenChanges: { await refresher?.unseenChanges() ?? [] })
+      unseenChanges: { await refresher?.unseenChanges() ?? UnseenChanges() })
   }
 
   /// The sidebar's selection: the file the reader is in.

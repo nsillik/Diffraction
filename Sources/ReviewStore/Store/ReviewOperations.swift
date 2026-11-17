@@ -356,15 +356,18 @@ extension ReviewStore {
     /// Why there is no snapshot, if there is none.
     public var snapshotProblem: String?
     public var changedAfterViewing: [String]
+    /// Whether other files may also have changed unseen, after a rescan.
+    public var changedAfterViewingUnknown: Bool
     public var agentBusy: Bool?
 
     public init(
       snapshot: SnapshotResult? = nil, snapshotProblem: String? = nil, changedAfterViewing: [String] = [],
-      agentBusy: Bool? = nil
+      changedAfterViewingUnknown: Bool = false, agentBusy: Bool? = nil
     ) {
       self.snapshot = snapshot
       self.snapshotProblem = snapshotProblem
       self.changedAfterViewing = changedAfterViewing
+      self.changedAfterViewingUnknown = changedAfterViewingUnknown
       self.agentBusy = agentBusy
     }
   }
@@ -387,7 +390,7 @@ extension ReviewStore {
           reviewID: reviewID, number: (last ?? 0) + 1, sentAt: now, headCommit: headCommit,
           snapshotTree: record.snapshot?.tree.rawValue, agentBusy: record.agentBusy,
           contentNotKept: record.snapshot?.contentNotKept ?? [], changedAfterViewing: record.changedAfterViewing,
-          snapshotProblem: record.snapshotProblem)
+          changedAfterViewingUnknown: record.changedAfterViewingUnknown, snapshotProblem: record.snapshotProblem)
       }
       .returning(\.self)
       .fetchOne(db)!

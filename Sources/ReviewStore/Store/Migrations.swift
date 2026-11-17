@@ -8,7 +8,7 @@ import SQLiteData
 /// in one statement. Migrations that may have reached a user's database are never edited.
 enum Schema {
   /// The schema this build reads and writes.
-  static let version = 3
+  static let version = 4
 
   static func migrator() -> DatabaseMigrator {
     var migrator = DatabaseMigrator()
@@ -150,6 +150,15 @@ enum Schema {
       try #sql(#"ALTER TABLE "rounds" ADD COLUMN "changedAfterViewing" TEXT NOT NULL DEFAULT '[]'"#).execute(db)
       try #sql(#"ALTER TABLE "rounds" ADD COLUMN "snapshotProblem" TEXT"#).execute(db)
       try #sql("PRAGMA user_version = 3").execute(db)
+    }
+
+    // A rescan from the file watcher names no paths, so a round records that files may have changed unseen.
+    migrator.registerMigration("4: unseen rescans") { db in
+      try #sql(
+        #"ALTER TABLE "rounds" ADD COLUMN "changedAfterViewingUnknown" INTEGER NOT NULL DEFAULT 0 CHECK ("changedAfterViewingUnknown" IN (0, 1))"#
+      )
+      .execute(db)
+      try #sql("PRAGMA user_version = 4").execute(db)
     }
     return migrator
   }
