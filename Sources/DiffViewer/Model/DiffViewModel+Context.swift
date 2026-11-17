@@ -31,7 +31,35 @@ nonisolated public enum ContextExpansion: Hashable, Sendable {
   }
 }
 
+/// A button drawn on a row that spans both sides: a way to show a collapsed row's lines, or Show Diff on a
+/// collapsed generated file.
+nonisolated public enum RowButton: Hashable, Sendable {
+  case expand(ContextExpansion)
+  case showDiff
+
+  var shortTitle: String {
+    switch self {
+    case let .expand(expansion): expansion.shortTitle
+    case .showDiff: "Show Diff"
+    }
+  }
+}
+
 extension DiffViewModel {
+  /// Whether a row is a generated file's notice, which Show Diff opens.
+  public func isGeneratedNotice(_ index: Int) -> Bool {
+    guard document.rows.indices.contains(index), document.rows[index].kind == .notice else { return false }
+    if case .generated = document.files[document.rows[index].fileIndex].content { return true }
+    return false
+  }
+
+  /// Asks the window to show a generated file's diff, as its Show Diff button does. The window reloads with
+  /// the file shown, and it stays shown across refreshes.
+  public func showGeneratedFile(row index: Int) {
+    guard isGeneratedNotice(index) else { return }
+    generatedFileShowRequested?(document.files[document.rows[index].fileIndex].path)
+  }
+
   /// The collapsed row under the cursor, if the cursor is on one.
   public var collapsedRowAtCursor: Int? {
     guard let cursor, document.rows.indices.contains(cursor.row), document.rows[cursor.row].kind == .collapsed else {

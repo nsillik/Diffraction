@@ -75,6 +75,8 @@ final class ComparisonWindowModel {
 
   /// Side by side or unified, for the review's diff and the changes since a round alike.
   private(set) var layout: DiffDocument.Layout
+  /// Generated files and lockfiles the reader chose to see in this window, by path.
+  private(set) var shownGeneratedPaths: Set<String> = []
 
   /// Where the last layout chosen is remembered, so new windows open with it. Only views write it, so tests
   /// that drive the model never change the app's preference.
@@ -231,6 +233,10 @@ final class ComparisonWindowModel {
     model.layout = layout
     model.searchText = searchText
     model.searchRequested = { [weak self] in self?.findRequested() }
+    model.generatedFileShowRequested = { [weak self] path in
+      guard let self else { return }
+      Task { await self.generatedFileShown(path) }
+    }
     changesSince = model
     model.reload(review: review)
   }
@@ -318,6 +324,7 @@ final class ComparisonWindowModel {
         }
       }
       repository.ignoresWhitespace = ignoresWhitespace
+      repository.shownGeneratedPaths = shownGeneratedPaths
       self.repository = repository
       if refresher == nil {
         refresher = refreshClient.refresher(repository, comparison)
@@ -336,6 +343,10 @@ final class ComparisonWindowModel {
         diff = DiffViewModel(document: document.laidOut(layout).document, repository: repository)
         diff?.documentChangedOnScreen = { [weak self] in self?.restartRefreshWait() }
         diff?.searchRequested = { [weak self] in self?.findRequested() }
+        diff?.generatedFileShowRequested = { [weak self] path in
+          guard let self else { return }
+          Task { await self.generatedFileShown(path) }
+        }
         diff?.search(searchText)
       }
       if let diff { review?.attach(to: diff) }
@@ -518,6 +529,17 @@ final class ComparisonWindowModel {
     diff?.setLayout(layout)
     changesSince?.layout = layout
     changesSince?.diff?.setLayout(layout)
+  }
+
+  /// Shows a collapsed generated file's diff, from its Show Diff button. The refresher is replaced so its
+  /// jobs show it too, and the window reloads, keeping the reader's place.
+  func generatedFileShown(_ path: String) async {
+    guard !shownGeneratedPaths.contains(path) else { return }
+    shownGeneratedPaths.insert(path)
+    guard var repository else { return }
+    repository.shownGeneratedPaths = shownGeneratedPaths
+    self.repository = repository
+    await replaceRefresherAndReload(refreshClient.refresher(repository, comparison))
   }
 
   /// Shows or hides whitespace changes. The refresher is replaced so that its jobs agree, and the window

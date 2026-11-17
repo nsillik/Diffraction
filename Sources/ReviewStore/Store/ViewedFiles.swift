@@ -33,6 +33,7 @@ extension ViewedFile {
       case .unmerged: "unmerged"
       case .submodule: "submodule"
       case .unavailable: "unavailable"
+      case .generated: "generated"
       }
     return "\(side(file.old))|\(side(file.new))|\(content)"
   }

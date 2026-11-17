@@ -59,6 +59,8 @@ public final class DiffViewModel {
   public internal(set) var matchCountsByFile: [Int: Int] = [:]
   /// How many matches each collapsed row hides, by row.
   public internal(set) var hiddenMatches: [Int: Int] = [:]
+  /// Called when the reader asks to see a collapsed generated file's diff, with its path.
+  @ObservationIgnored public var generatedFileShowRequested: ((String) -> Void)?
   /// Called when the reader presses `/` in the diff, to put the keys in the search field.
   @ObservationIgnored public var searchRequested: (() -> Void)?
   @ObservationIgnored var searchTask: Task<Void, Never>?

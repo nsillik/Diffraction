@@ -272,13 +272,27 @@ extension Git {
     async let rawOutput = output(rawArguments, in: repository)
     async let untrackedOutput = isWorkingTree ? untrackedPaths(in: repository) : UntrackedPaths()
     let rawData: Data
-    let untracked: UntrackedPaths
+    var untracked: UntrackedPaths
     do {
       (rawData, untracked) = try await (rawOutput, untrackedOutput)
     } catch {
       throw Git.typed(error)
     }
     let rawEntries = try Git.parseRaw(rawData, arguments: rawArguments)
+    // An untracked folder that took the place of a deleted tracked file is left out of the listing above,
+    // because the index still names the file (issue #24). List each such folder on its own.
+    if isWorkingTree {
+      let replaced = rawEntries.filter { $0.destinationMode == "000000" && Git.isDirectory(repository.topLevel + "/" + $0.file.path) }
+      for entry in replaced {
+        do {
+          let under = try await untrackedFiles(under: entry.file.path, in: repository)
+          untracked.files += under.files
+          untracked.directories += under.directories
+        } catch {
+          throw Git.typed(error)
+        }
+      }
+    }
     for entry in rawEntries {
       guard ObjectID(validating: entry.sourceID) != nil, ObjectID(validating: entry.destinationID) != nil else {
         throw .unexpectedOutput(arguments: rawArguments)
@@ -390,6 +404,19 @@ extension Git {
     }
     entries += await untrackedFiles(untracked.files, in: repository, like: resolved.base.id, cache: cache)
     timings.contents += untrackedStart.duration(to: clock.now)
+
+    // Generated files and lockfiles collapse to their counts, unless the reader asked to see them.
+    let candidates = entries.filter { $0.hunks != nil && !repository.shownGeneratedPaths.contains($0.path) }.map(\.path)
+    if !candidates.isEmpty {
+      let generated = await generatedPaths(candidates, in: repository)
+      for index in entries.indices where generated.contains(entries[index].path) {
+        guard let hunks = entries[index].hunks else { continue }
+        let lines = hunks.flatMap(\.lines)
+        entries[index].content = .generated(
+          added: lines.count { $0 == .added }, removed: lines.count { $0 == .removed })
+        entries[index].hunks = nil
+      }
+    }
 
     let buildStart = clock.now
     entries.sort { PathOrder.areInIncreasingOrder($0.path, $1.path) }
@@ -627,6 +654,31 @@ extension Git {
       }
     }
     return result
+  }
+
+  /// The untracked files under a folder that the first listing leaves out, because the index names a file
+  /// at the folder's path. A folder over the limits is collapsed, as any other is, and named with a trailing
+  /// slash so its path differs from the deleted file's.
+  func untrackedFiles(under folder: String, in repository: Repository) async throws(GitError) -> UntrackedPaths {
+    let counter = DirectoryCounter(topLevel: repository.topLevel)
+    let output = try await run(
+      ["ls-files", "-z", "--others", "--exclude-standard", "--", ":(top,literal)\(folder)/"], in: repository,
+      stopWhen: { counter.consume($0) })
+    guard output.status == 0 else {
+      throw .commandFailed(arguments: ["ls-files"], status: output.status, message: output.standardErrorText)
+    }
+    var result = UntrackedPaths()
+    if counter.isOverLimit {
+      result.directories.append(CollapsedDirectory(path: folder + "/", fileCount: counter.count, byteCount: counter.bytes))
+    } else {
+      result.files = counter.files
+    }
+    return result
+  }
+
+  static func isDirectory(_ path: String) -> Bool {
+    var info = stat()
+    return lstat(path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFDIR
   }
 
   /// Counts and measures a streamed `ls-files -z` listing until it passes a directory limit. Used only on the

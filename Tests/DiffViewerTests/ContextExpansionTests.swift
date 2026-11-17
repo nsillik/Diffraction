@@ -189,12 +189,12 @@ import Testing
     let (model, scrollView, window) = makeView()
     let view = scrollView.diffView
     let content = view.content(forRow: Self.lastRegion)
-    #expect(content.expansions == [.all, .first(20), .last(20)])
+    #expect(content.buttons == [.expand(.all), .expand(.first(20)), .expand(.last(20))])
 
     let layout = view.renderer.collapsedLayout(
-      label: view.collapsedLabel(Self.lastRegion), expansions: content.expansions,
+      label: view.collapsedLabel(Self.lastRegion), buttons: content.buttons,
       height: view.layout.height(of: Self.lastRegion))
-    let button = layout.buttons.first { $0.expansion == .last(20) }!.frame
+    let button = layout.buttons.first { $0.button == .expand(.last(20)) }!.frame
     let point = CGPoint(
       x: view.columns.gutterWidth + view.metrics.textInset + button.midX, y: view.layout.top(of: Self.lastRegion) + button.midY)
     #expect(view.collapsedButton(at: point, row: Self.lastRegion) == .last(20))

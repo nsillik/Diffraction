@@ -400,7 +400,8 @@ struct FileRow: View {
           .font(.caption.monospacedDigit())
           .foregroundStyle(.secondary)
           .accessibilityLabel("\(counts.added) added, \(counts.removed) removed")
-      } else if let kind = file.kind {
+      }
+      if let kind = file.kind {
         Text(kind)
           .font(.caption2)
           .foregroundStyle(.secondary)
