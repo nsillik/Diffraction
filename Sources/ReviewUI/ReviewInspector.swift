@@ -80,6 +80,8 @@ public struct ReviewInspector: View {
     var parts = ["\(threads.count) \(threads.count == 1 ? "thread" : "threads")", "\(open) open"]
     if drafts > 0 { parts.append("\(drafts) \(drafts == 1 ? "draft" : "drafts")") }
     if outdated > 0 { parts.append("\(outdated) outdated") }
+    // Rounds are newest first. An approval stands until the next round.
+    if let latest = rounds.first, latest.approved { parts.append("approved in round \(latest.number)") }
     return parts.joined(separator: ", ")
   }
 

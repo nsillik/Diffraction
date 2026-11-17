@@ -256,6 +256,8 @@ extension ReviewStore {
   /// Adds a reply to a thread, and optionally changes the thread's status in the same transaction.
   ///
   /// An agent may only mark a thread addressed. A resolved thread stays resolved when an agent replies.
+  /// The user's reply to a sent thread that is addressed or resolved reopens it, as on GitHub, so the next
+  /// send points the agent at it (issue #36).
   @concurrent public func reply(
     to id: CommentID, body: String, by participant: Participant, setting status: CommentStatus? = nil
   ) async throws -> Reply {
@@ -272,7 +274,10 @@ extension ReviewStore {
       }
       .returning(\.self)
       .fetchOne(db)!
-      if let status, let next = Self.nextStatus(of: comment, to: status, by: participant), next != comment.status {
+      let reopens = status == nil && participant.author == .user && !comment.isDraft && comment.status != .open
+      if let status = status ?? (reopens ? .open : nil),
+        let next = Self.nextStatus(of: comment, to: status, by: participant), next != comment.status
+      {
         try Comment.find(id).update { $0.status = next }.execute(db)
       }
       return reply
@@ -380,25 +385,55 @@ extension ReviewStore {
   @concurrent public func send(
     _ reviewID: ReviewID, headCommit: String?, record: RoundRecord = RoundRecord()
   ) async throws -> Round {
-    @Dependency(\.date.now) var now
-    return try await write { db in
-      guard let review = try Review.find(reviewID).fetchOne(db) else { throw StoreError.reviewNotFound(reviewID) }
-      guard review.closedAt == nil else { throw StoreError.notAllowed("Review \(reviewID) is closed.") }
-      let last = try Round.where { $0.reviewID.eq(reviewID) }.select { $0.number.max() }.fetchOne(db) ?? nil
-      let round = try Round.insert {
-        Round.Draft(
-          reviewID: reviewID, number: (last ?? 0) + 1, sentAt: now, headCommit: headCommit,
-          snapshotTree: record.snapshot?.tree.rawValue, agentBusy: record.agentBusy,
-          contentNotKept: record.snapshot?.contentNotKept ?? [], changedAfterViewing: record.changedAfterViewing,
-          changedAfterViewingUnknown: record.changedAfterViewingUnknown, snapshotProblem: record.snapshotProblem)
+    try await write { db in try Self.closeRound(reviewID, headCommit: headCommit, record: record, approved: false, db) }
+  }
+
+  /// Approves the changes: closes a round that asks for nothing more, with the snapshot of the diff on screen,
+  /// so "changes since" starts from what was approved (issue #37).
+  ///
+  /// Threads the agent addressed are resolved. A draft review comment goes with the approval as its note.
+  /// Nothing else may be waiting: an open thread, or a draft on a line or file, is feedback to send instead.
+  @concurrent public func approve(
+    _ reviewID: ReviewID, headCommit: String?, record: RoundRecord = RoundRecord()
+  ) async throws -> Round {
+    try await write { db in
+      let comments = try Comment.where { $0.reviewID.eq(reviewID) }.fetchAll(db)
+      if comments.contains(where: { !$0.isDraft && $0.status == .open }) {
+        throw StoreError.notAllowed("Review \(reviewID) has open comments. Send them, or resolve them, before approving.")
       }
-      .returning(\.self)
-      .fetchOne(db)!
-      try Comment.where { $0.reviewID.eq(reviewID) && $0.roundID.is(nil) }
-        .update { $0.roundID = #bind(round.id) }
+      if comments.contains(where: { $0.isDraft && $0.scope != .review }) {
+        throw StoreError.notAllowed("Review \(reviewID) has draft comments on the code. Send them instead of approving.")
+      }
+      let round = try Self.closeRound(reviewID, headCommit: headCommit, record: record, approved: true, db)
+      try Comment.where { $0.reviewID.eq(reviewID) && $0.status.eq(CommentStatus.addressed) }
+        .update { $0.status = #bind(CommentStatus.resolved) }
         .execute(db)
       return round
     }
+  }
+
+  /// Closes the review's next round, which the draft comments join.
+  private static func closeRound(
+    _ reviewID: ReviewID, headCommit: String?, record: RoundRecord, approved: Bool, _ db: Database
+  ) throws -> Round {
+    @Dependency(\.date.now) var now
+    guard let review = try Review.find(reviewID).fetchOne(db) else { throw StoreError.reviewNotFound(reviewID) }
+    guard review.closedAt == nil else { throw StoreError.notAllowed("Review \(reviewID) is closed.") }
+    let last = try Round.where { $0.reviewID.eq(reviewID) }.select { $0.number.max() }.fetchOne(db) ?? nil
+    let round = try Round.insert {
+      Round.Draft(
+        reviewID: reviewID, number: (last ?? 0) + 1, sentAt: now, headCommit: headCommit,
+        snapshotTree: record.snapshot?.tree.rawValue, agentBusy: record.agentBusy,
+        contentNotKept: record.snapshot?.contentNotKept ?? [], changedAfterViewing: record.changedAfterViewing,
+        changedAfterViewingUnknown: record.changedAfterViewingUnknown, snapshotProblem: record.snapshotProblem,
+        approved: approved)
+    }
+    .returning(\.self)
+    .fetchOne(db)!
+    try Comment.where { $0.reviewID.eq(reviewID) && $0.roundID.is(nil) }
+      .update { $0.roundID = #bind(round.id) }
+      .execute(db)
+    return round
   }
 
   /// The review's rounds, oldest first.

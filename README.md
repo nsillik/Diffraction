@@ -109,6 +109,7 @@ DIFFRACTION_STORE="$PWD/nsillik-tmp/store" DIFFRACTION_PUSH_ROOT="$PWD/nsillik-t
 ```
 
 Launch the app this way before running `diffraction`, so the URL reaches this instance and its variables apply.
+If another copy of the app is running, such as one you use every day, a URL can reach that copy instead. Add `-DiffractionOpen <path>` to open a repository at launch without a URL.
 Run the CLI with `CLAUDE_CODE_SESSION_ID` and `CLAUDE_CODE_MESSAGING_SOCKET` unset, unless it runs inside a throwaway session, or the review is tied to the session you run it from.
 
 ## Run against a sample document

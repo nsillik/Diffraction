@@ -13,10 +13,14 @@ public struct RoundSummary: Identifiable, Hashable, Sendable {
   public var commentCount: Int
   /// What the user should know about the round's snapshot, each a sentence.
   public var notes: [String]
+  /// Whether the user approved the changes with this round. Its one comment, if any, is the approval's note.
+  public var approved: Bool
 
   public init(
-    number: Int, sentAt: Date, delivery: String, pickedUp: String? = nil, commentCount: Int = 0, notes: [String] = []
+    number: Int, sentAt: Date, delivery: String, pickedUp: String? = nil, commentCount: Int = 0, notes: [String] = [],
+    approved: Bool = false
   ) {
+    self.approved = approved
     self.number = number
     self.sentAt = sentAt
     self.delivery = delivery
@@ -35,8 +39,13 @@ struct RoundRow: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 3) {
       HStack(alignment: .firstTextBaseline) {
-        Text("Round \(round.number)")
-          .font(.callout.weight(.semibold))
+        if round.approved {
+          Label("Round \(round.number), Approved", systemImage: "checkmark.seal")
+            .font(.callout.weight(.semibold))
+        } else {
+          Text("Round \(round.number)")
+            .font(.callout.weight(.semibold))
+        }
         Spacer(minLength: 4)
         Text(round.sentAt, format: .dateTime.hour().minute())
           .font(.caption)
@@ -58,9 +67,11 @@ struct RoundRow: View {
 
   private var details: String {
     let comments =
-      switch round.commentCount {
-      case 0: "No new comments"
-      case 1: "1 new comment"
+      switch (round.commentCount, round.approved) {
+      case (0, true): "No changes requested"
+      case (_, true): "With a note"
+      case (0, false): "No new comments"
+      case (1, false): "1 new comment"
       default: "\(round.commentCount) new comments"
       }
     var parts = [comments, round.delivery]

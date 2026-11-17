@@ -297,10 +297,35 @@ final class ComparisonWindowModel {
   /// "Send to agent", from the toolbar or the Review menu. The round records HEAD as it is now, since the
   /// agent may have committed since the window last loaded.
   func sendToAgentTapped() async {
+    await closeRound(.feedback)
+  }
+
+  /// Approve: closes a round that asks for nothing more and tells the agent, or with `notifies` false, only
+  /// records it (issue #37).
+  func approveTapped(notifies: Bool = true) async {
+    await closeRound(.approval, notifies: notifies)
+  }
+
+  /// Whether Approve can be chosen: the review allows it, and its diff has loaded. With no review yet, the diff
+  /// must have changes to approve. A started review can be approved with no changes left, such as after the
+  /// agent reverts what was asked, since the user is the judge. The diff is observed here, so the toolbar
+  /// follows it as it loads and refreshes.
+  var canApprove: Bool {
+    guard let review, review.canApprove, let diff else { return false }
+    return review.review != nil || !diff.document.files.isEmpty
+  }
+
+  /// The toolbar's prominent action, and ⌥⌘S: Send to Agent when there is feedback, and Approve otherwise.
+  func primaryReviewActionTapped() async {
+    if review?.hasFeedback == true { await sendToAgentTapped() } else { await approveTapped() }
+  }
+
+  private func closeRound(_ kind: WindowReviewModel.RoundKind, notifies: Bool = true) async {
     let git = git
     let path = repositoryPath
     let refresher = refresher
     await review?.sendToAgent(
+      kind, notifies: notifies,
       headCommit: { try? await Self.locateRepository(git, path).head.commit },
       unseenChanges: { await refresher?.unseenChanges() ?? UnseenChanges() })
     // A new round is what changes are now compared with.

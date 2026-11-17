@@ -61,6 +61,16 @@ nonisolated enum SampleLaunch: Equatable, Sendable {
     return arguments[index + 1]
   }()
 
+  /// A repository to open at a bare launch, from `-DiffractionOpen <path>`, so development runs never send a
+  /// URL that another running copy of the app could receive.
+  static let repositoryToOpen: String? = {
+    let arguments = ProcessInfo.processInfo.arguments
+    guard let index = arguments.firstIndex(of: "-DiffractionOpen"), arguments.indices.contains(index + 1) else {
+      return nil
+    }
+    return arguments[index + 1]
+  }()
+
   @MainActor
   static func runBenchmark(writingTo path: String) async {
     @Dependency(\.diff) var diff

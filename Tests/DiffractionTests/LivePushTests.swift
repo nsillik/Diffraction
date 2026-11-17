@@ -130,7 +130,7 @@ extension WindowReviewModelTests {
     _ = try await store.setStatus(.open, of: [review.threads[0].id], by: .user)
     await review.sendToAgent { nil }
     #expect(sessions.pushes.value.count == 1)
-    guard case .copied(_, _, .userChoseCopy)? = review.lastSend else {
+    guard case .copied(_, _, .userChoseCopy, _)? = review.lastSend else {
       Issue.record("Expected a copy by choice, got \(String(describing: review.lastSend))")
       return
     }
@@ -219,7 +219,7 @@ extension WindowReviewModelTests {
 
     await review.sendToAgent { nil }
     #expect(sessions.pushes.value.isEmpty)
-    guard case .copied(_, _, .outsidePushRoot("/project"))? = review.lastSend else {
+    guard case .copied(_, _, .outsidePushRoot("/project"), _)? = review.lastSend else {
       Issue.record("Expected a copy outside the push root, got \(String(describing: review.lastSend))")
       return
     }
@@ -240,7 +240,7 @@ extension WindowReviewModelTests {
 
     await review.sendToAgent { nil }
     #expect(sessions.pushes.value.isEmpty)
-    guard case .copied(_, _, .userChoseCopy)? = review.lastSend else {
+    guard case .copied(_, _, .userChoseCopy, _)? = review.lastSend else {
       Issue.record("Expected a copy by choice, got \(String(describing: review.lastSend))")
       return
     }

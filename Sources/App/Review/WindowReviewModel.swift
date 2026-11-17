@@ -43,11 +43,19 @@ final class WindowReviewModel {
   var sessionChoice: SessionChoice?
 
   enum SendOutcome: Equatable {
-    /// The prompt was written to a session's inbox socket.
-    case pushed(round: Int, session: String)
+    /// The prompt was written to a session's inbox socket. `approval` says the round approved the changes.
+    case pushed(round: Int, session: String, approval: Bool = false)
     /// The prompt was copied, because of `reason`.
-    case copied(round: Int, prompt: String, reason: CopyReason)
+    case copied(round: Int, prompt: String, reason: CopyReason, approval: Bool = false)
+    /// The round approved the changes, and the agent was not told, as Approve Without Notifying does.
+    case approvedQuietly(round: Int)
     case failed(String)
+  }
+
+  /// What a round tells the agent: feedback to act on, or that the user approved the changes (issue #37).
+  enum RoundKind: Equatable, Sendable {
+    case feedback
+    case approval
   }
 
   /// Sessions offered to the user: when Send finds several in the worktree, or when the user changes the
@@ -262,9 +270,24 @@ final class WindowReviewModel {
   /// True while a send is in flight, so a second press cannot make an empty round.
   private(set) var isSending = false
 
-  /// Whether there is anything for an agent to do: a draft to send, or an open thread to point it at.
-  var canSend: Bool {
-    !isSending && review != nil && threads.contains { $0.comment.isDraft || $0.comment.status == .open }
+  /// Whether the user has feedback for the agent: a draft to send, or an open thread to point it at. A reply
+  /// to an addressed or resolved thread reopens it, so it counts (issue #36). Without feedback, the toolbar's
+  /// Send to Agent becomes Approve.
+  var hasFeedback: Bool {
+    review != nil && threads.contains { $0.comment.isDraft || $0.comment.status == .open }
+  }
+
+  /// Whether Send to Agent can send now.
+  var canSend: Bool { !isSending && hasFeedback }
+
+  /// Whether the review lets the user approve now: no sent thread is open, and no draft is on a line or file.
+  /// A draft review comment goes with the approval as its note. With no review yet, approving starts one, as
+  /// a first comment does. The window also needs a diff with changes (``ComparisonWindowModel/canApprove``).
+  var canApprove: Bool {
+    guard !isSending, problem == nil else { return false }
+    return !threads.contains { thread in
+      thread.comment.isDraft ? thread.comment.scope != .review : thread.comment.status == .open
+    }
   }
 
   /// "Send to agent": closes a round, which takes the draft comments, and delivers the prompt that points the
@@ -272,15 +295,28 @@ final class WindowReviewModel {
   ///
   /// The prompt is pushed to the review's session, or to the one session working in the worktree. With
   /// several, the user chooses first, and nothing is sent until they do. Anything else copies the prompt.
+  ///
+  /// An approval closes the round the same way, with the approval's own prompt, and with `notifies` false it
+  /// only records the round.
   func sendToAgent(
+    _ kind: RoundKind = .feedback, notifies: Bool = true,
     headCommit: @escaping @Sendable () async -> String?,
     unseenChanges: @escaping @Sendable () async -> UnseenChanges = { UnseenChanges() }
   ) async {
-    guard let review, canSend else { return }
+    guard kind == .feedback ? canSend : canApprove && Self.hasSomethingToApprove(review: review, diff: diff) else {
+      return
+    }
     isSending = true
     defer { isSending = false }
+    // Approving with no comments yet starts the review, pinning the base on screen, as a first comment does.
+    guard let review = await reviewForRound(kind) else { return }
     // The diff the user sent is the one on screen now, and so are the changes it does not show yet.
-    let context = SendContext(headCommit: headCommit, document: diff?.document, unseenChanges: await unseenChanges())
+    let context = SendContext(
+      kind: kind, headCommit: headCommit, document: diff?.document, unseenChanges: await unseenChanges())
+    guard notifies else {
+      await deliver(review, to: nil, context: context)
+      return
+    }
     let listing = await Self.plan(
       agentSessions, review: review, known: tiedSession, worktree: key.worktree)
     if let live = listing.live { liveSessions = live }
@@ -300,8 +336,28 @@ final class WindowReviewModel {
     case copy(CopyReason)
   }
 
+  /// Whether an approval has something to close: a started review, or a diff with changes to start one on.
+  private static func hasSomethingToApprove(review: Review?, diff: DiffViewModel?) -> Bool {
+    guard let diff else { return false }
+    return review != nil || !diff.document.files.isEmpty
+  }
+
+  /// The review a round closes: the open one, or for an approval with none yet, a new one.
+  private func reviewForRound(_ kind: RoundKind) async -> Review? {
+    if let review { return review }
+    guard kind == .approval, let diff else { return nil }
+    do {
+      return try await connection.store().startReview(
+        for: key, base: diff.document.comparison.base.id, launchedBy: launchSession)
+    } catch {
+      lastSend = .failed("Could not approve. \(Self.message(error))")
+      return nil
+    }
+  }
+
   /// What a send reads at the moment it closes the round.
   struct SendContext: Sendable {
+    var kind: RoundKind = .feedback
     /// HEAD at the moment the round closes, since the agent may have committed since the window loaded.
     var headCommit: @Sendable () async -> String?
     /// The document on screen when the user sent the review.
@@ -311,18 +367,35 @@ final class WindowReviewModel {
   }
 
   /// Closes the round with a snapshot of the diff on screen, then pushes the prompt or copies it. A failed
-  /// push copies it.
-  private func deliver(_ review: Review, to target: Target, context: SendContext) async {
+  /// push copies it. With no target, the round is only recorded.
+  private func deliver(_ review: Review, to target: Target?, context: SendContext) async {
+    let approval = context.kind == .approval
     do {
       let head = await context.headCommit()
       let store = try await connection.store()
       var roundRecord = await snapshot(of: context.document, for: review, in: store)
       roundRecord.changedAfterViewing = context.unseenChanges.paths
       roundRecord.changedAfterViewingUnknown = context.unseenChanges.mayIncludeOthers
-      if case let .push(session, _) = target { roundRecord.agentBusy = session.status.map { $0 == "busy" } }
-      let round = try await store.send(review.id, headCommit: head, record: roundRecord)
-      let open = try await store.threads(in: review.id, includingDrafts: false).count { $0.comment.status == .open }
-      let prompt = AgentPrompt.text(review: review.id, openComments: open)
+      if case let .push(session, _)? = target { roundRecord.agentBusy = session.status.map { $0 == "busy" } }
+      let round =
+        approval
+        ? try await store.approve(review.id, headCommit: head, record: roundRecord)
+        : try await store.send(review.id, headCommit: head, record: roundRecord)
+      let sent = try await store.threads(in: review.id, includingDrafts: false)
+      let prompt: String
+      if approval {
+        // A review comment sent with the approval is its note.
+        let note = sent.first { $0.comment.roundID == round.id && $0.comment.scope == .review }?.id
+        prompt = AgentPrompt.approval(
+          review: review.id, headCommit: head, includesUncommitted: key.comparison.includesUncommitted, note: note)
+      } else {
+        prompt = AgentPrompt.text(review: review.id, openComments: sent.count { $0.comment.status == .open })
+      }
+      guard let target else {
+        logger.info("Approved round \(round.number) of \(review.id, privacy: .public) without notifying the agent")
+        lastSend = .approvedQuietly(round: round.number)
+        return
+      }
       let reason: CopyReason
       switch target {
       case let .copy(copyReason):
@@ -335,7 +408,7 @@ final class WindowReviewModel {
         case .success:
           logger.info("Pushed round \(round.number) of \(review.id, privacy: .public) to session \(session.id, privacy: .public)")
           await record(.pushed, of: round, to: session.id, in: store)
-          lastSend = .pushed(round: round.number, session: Self.displayName(session))
+          lastSend = .pushed(round: round.number, session: Self.displayName(session), approval: approval)
           watchDelivery(configDirectory: configDirectory)
           return
         case let .failure(copyReason):
@@ -345,9 +418,9 @@ final class WindowReviewModel {
       }
       copyPrompt(prompt)
       await record(.copied, of: round, to: nil, in: store)
-      lastSend = .copied(round: round.number, prompt: prompt, reason: reason)
+      lastSend = .copied(round: round.number, prompt: prompt, reason: reason, approval: approval)
     } catch {
-      lastSend = .failed("Could not send the review. \(Self.message(error))")
+      lastSend = .failed("Could not \(approval ? "approve" : "send the review"). \(Self.message(error))")
     }
   }
 
@@ -434,7 +507,8 @@ final class WindowReviewModel {
       switch round.delivery {
       case .pushed?: delivery = "Pushed to \(round.deliveredTo.map(displayName(forSession:)) ?? "a session")"
       case .copied?: delivery = "Prompt copied"
-      case nil: delivery = "Sent"
+      // Approve Without Notifying records the round and tells no one.
+      case nil: delivery = round.approved ? "Agent not told" : "Sent"
       }
       let pickedUp = round.pickedUpAt.map { time in
         let who = round.pickedUpBy.map(displayName(forSession:)) ?? "an agent"
@@ -443,7 +517,7 @@ final class WindowReviewModel {
       let comments = threads.count { $0.comment.roundID == round.id }
       return RoundSummary(
         number: round.number, sentAt: round.sentAt, delivery: delivery, pickedUp: pickedUp, commentCount: comments,
-        notes: Self.notes(for: round))
+        notes: Self.notes(for: round), approved: round.approved)
     }
   }
 
@@ -555,7 +629,7 @@ final class WindowReviewModel {
       SessionEnvironment(id: $0.id, socketPath: $0.socketPath, configDirectory: choice.configDirectory)
     }
     await tie(to: environment, by: .user)
-    guard let context, canSend else { return }
+    guard let context, context.kind == .feedback ? canSend : canApprove else { return }
     isSending = true
     defer { isSending = false }
     let target: Target = session.map { .push($0, configDirectory: choice.configDirectory) } ?? .copy(.userChoseCopy)
@@ -1021,4 +1095,9 @@ enum CommentError: Error, LocalizedError {
     case let .contentUnavailable(path): "The text of \(path) is not available, so the comment cannot keep it."
     }
   }
+}
+
+extension Comparison {
+  /// Whether the comparison covers changes beyond HEAD: the working tree or the index.
+  fileprivate var includesUncommitted: Bool { self == .workingTree || self == .staged }
 }
