@@ -5,8 +5,15 @@ import SwiftUI
 
 struct ComparisonWindowView: View {
   @Bindable var model: ComparisonWindowModel
-  @FocusState private var searchFocused: Bool
   @AppStorage(DiffFont.sizeKey) private var diffTextSize = Double(DiffFont.defaultSize)
+  /// The window's width, which decides whether the search field fits beside Send to Agent.
+  @State private var windowWidth: CGFloat = 0
+  /// The narrowest window that shows the whole search field with every trailing item, measured with the
+  /// session button's longest usual name, "Any Session Here".
+  static let searchFieldMinimumWindowWidth: CGFloat = 1_250
+
+  /// Whether the window is too narrow for the search field in the toolbar, so it goes in the find bar.
+  private var searchInFindBar: Bool { windowWidth > 0 && windowWidth < Self.searchFieldMinimumWindowWidth }
 
   var body: some View {
     NavigationSplitView {
@@ -26,14 +33,8 @@ struct ComparisonWindowView: View {
       )
       .navigationSplitViewColumnWidth(min: 200, ideal: 260, max: 420)
     } detail: {
-      DiffDetailView(model: model)
-        // One search across the whole diff (see docs/ux.md, "Search").
-        .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search Diff")
-        .searchFocused($searchFocused)
-        .onSubmit(of: .search) { model.searchSubmitted() }
+      DiffDetailView(model: model, searchInFindBar: searchInFindBar)
     }
-    .onChange(of: model.isSearchFieldFocused) { if model.isSearchFieldFocused { searchFocused = true } }
-    .onChange(of: searchFocused) { model.isSearchFieldFocused = searchFocused }
     .inspector(isPresented: $model.isInspectorPresented) {
       Group {
         if let review = model.review {
@@ -53,6 +54,7 @@ struct ComparisonWindowView: View {
       }
       .inspectorColumnWidth(min: 240, ideal: 300, max: 420)
     }
+    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
     .navigationTitle(model.title)
     .navigationSubtitle(model.subtitle)
     .toolbar {
@@ -109,13 +111,25 @@ struct ComparisonWindowView: View {
         }
         .help("Reload the diff")
       }
+      // One search across the whole diff (see docs/ux.md, "Search"). It leads the trailing items, so it stays
+      // beside the diff's controls when the inspector shows (issue #34).
       ToolbarItem(placement: .primaryAction) {
-        Button {
-          model.inspectorButtonTapped()
-        } label: {
-          Label(model.isInspectorPresented ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.trailing")
+        // In a narrow window the field is in the find bar, under the toolbar, and this is a button that opens
+        // it, so the toolbar keeps its width and Send to Agent its place.
+        if !searchInFindBar {
+          DiffSearchField(model: model)
+            .frame(width: 140)
+        } else {
+          Button {
+            model.findRequested()
+          } label: {
+            Label("Search Diff", systemImage: "magnifyingglass")
+          }
+          .help("Search the diff (\u{2318}F)")
         }
-        .help(model.isInspectorPresented ? "Hide the inspector" : "Show the inspector")
+      }
+      ToolbarItem(placement: .primaryAction) {
+        InspectorToggle(model: model)
       }
       // Where Send goes (see docs/agentic-features.md, "Choosing the session").
       ToolbarItem(placement: .primaryAction) {
@@ -544,14 +558,23 @@ extension FileMatchCount: CustomStringConvertible {
 /// is on.
 struct DiffDetailView: View {
   let model: ComparisonWindowModel
+  /// Whether the search field is in the find bar, in a window too narrow for it in the toolbar. The bar then
+  /// also shows while the field is asked for and nothing is typed yet.
+  var searchInFindBar = false
 
   var body: some View {
     VStack(spacing: 0) {
-      if let summary = model.searchSummary {
+      if model.searchSummary != nil || (searchInFindBar && model.isSearchFieldFocused) {
         FindBar(
-          status: summary, canStep: model.activeDiff?.canStepThroughMatches == true,
+          status: model.searchSummary, canStep: model.activeDiff?.canStepThroughMatches == true,
           previous: { model.activeDiff?.previousMatch() }, next: { model.activeDiff?.nextMatch() },
-          done: { model.searchDone() })
+          done: { model.searchDone() }, hasField: searchInFindBar
+        ) {
+          if searchInFindBar {
+            DiffSearchField(model: model)
+              .frame(minWidth: 120, maxWidth: 220)
+          }
+        }
         Divider()
       }
       content
@@ -734,19 +757,27 @@ struct ChangesSinceView: View {
 
 /// A slim bar under the toolbar while a search is on: where the search is, previous and next, and Done
 /// (see docs/ux.md, "Search").
-struct FindBar: View {
-  let status: String
+struct FindBar<Field: View>: View {
+  /// Where the search is, or nil before anything is typed.
+  let status: String?
   let canStep: Bool
   let previous: () -> Void
   let next: () -> Void
   let done: () -> Void
+  /// Whether the bar holds the search field, which has its own magnifying glass.
+  var hasField = false
+  /// The search field, in a window too narrow for it in the toolbar.
+  @ViewBuilder let field: () -> Field
 
   var body: some View {
     HStack(spacing: 8) {
-      Image(systemName: "magnifyingglass")
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
-      Text(status)
+      if !hasField {
+        Image(systemName: "magnifyingglass")
+          .foregroundStyle(.secondary)
+          .accessibilityHidden(true)
+      }
+      field()
+      Text(status ?? "")
         .font(.callout.monospacedDigit())
         .lineLimit(1)
         .truncationMode(.middle)
@@ -799,5 +830,19 @@ struct PrimaryReviewButton: View {
     } else {
       button.buttonStyle(.bordered)
     }
+  }
+}
+
+/// Shows or hides the inspector.
+struct InspectorToggle: View {
+  let model: ComparisonWindowModel
+
+  var body: some View {
+    Button {
+      model.inspectorButtonTapped()
+    } label: {
+      Label(model.isInspectorPresented ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.trailing")
+    }
+    .help(model.isInspectorPresented ? "Hide the inspector" : "Show the inspector")
   }
 }
