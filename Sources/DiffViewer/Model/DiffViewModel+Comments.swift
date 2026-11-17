@@ -38,46 +38,71 @@ extension DiffViewModel {
 
   // MARK: Requests
 
-  /// What `c` comments on: the selected lines, or the cursor's line. Nil when the cursor is on no line.
+  /// What a comment on some lines comes to under the diff's ``CommentPolicy``.
+  public enum LineCommentTarget: Equatable {
+    case request(CommentRequest)
+    /// The lines cannot take a comment, for this reason.
+    case unavailable(String)
+  }
+
+  /// What `c` would comment on: the selected lines, or the cursor's line, or why they cannot take a comment.
+  /// Nil when the cursor is on no line.
   ///
   /// A selection stays on one side. One that crosses into another file is cut at the end of the file its
   /// head is in.
-  public var commentRequestAtCursor: CommentRequest? {
+  public var commentTargetAtCursor: LineCommentTarget? {
     let rows = document.rows
     if let selection, !selection.isEmpty {
       let file = rows[min(selection.head.row, rows.count - 1)].fileIndex
-      let lines = selection.rows.compactMap { index -> Int? in
-        guard index < rows.count, rows[index].fileIndex == file else { return nil }
-        return rows[index].cell(on: selection.side)?.line
-      }
-      if let first = lines.min(), let last = lines.max() {
-        return lineRequest(file: file, side: selection.side, lines: first...last)
+      let selected = selection.rows.filter { $0 < rows.count && rows[$0].fileIndex == file }
+      if selected.contains(where: { rows[$0].cell(on: selection.side) != nil }) {
+        return lineTarget(file: file, side: selection.side, rows: selected)
       }
     }
-    guard let cursor, cursor.row < rows.count, let line = rows[cursor.row].cell(on: cursor.side)?.line else { return nil }
-    return lineRequest(file: rows[cursor.row].fileIndex, side: cursor.side, lines: line...line)
+    guard let cursor, cursor.row < rows.count, rows[cursor.row].cell(on: cursor.side) != nil else { return nil }
+    return lineTarget(file: rows[cursor.row].fileIndex, side: cursor.side, rows: [cursor.row])
   }
 
-  /// Asks to comment on the selected lines or the cursor's line, as `c` does. Returns false if there is
-  /// no line to comment on.
+  /// What `c` comments on, when the lines can take a comment.
+  public var commentRequestAtCursor: CommentRequest? {
+    guard case let .request(request) = commentTargetAtCursor else { return nil }
+    return request
+  }
+
+  /// Asks to comment on the selected lines or the cursor's line, as `c` does. Lines that cannot take a
+  /// comment are explained at the line instead. Returns false if there is no line to comment on.
   @discardableResult
   public func commentAtCursor() -> Bool {
-    guard let request = commentRequestAtCursor else { return false }
+    guard let target = commentTargetAtCursor, let cursor else { return false }
     isExtendingLines = false
-    commentRequested?(request)
+    switch target {
+    case let .request(request): commentRequested?(request)
+    case let .unavailable(reason): view?.modelExplainsNoComment(reason, row: cursor.row, side: cursor.side)
+    }
     return true
   }
 
   /// Asks to comment on one line, as a click on its number or the gutter's `+` does. The cursor moves to it.
   func commentOnLine(row: Int, side: DiffSide) {
-    guard document.rows.indices.contains(row), let line = document.rows[row].cell(on: side)?.line else { return }
+    guard document.rows.indices.contains(row), document.rows[row].cell(on: side) != nil else { return }
     click(row: row, side: side)
-    commentRequested?(lineRequest(file: document.rows[row].fileIndex, side: side, lines: line...line))
+    switch lineTarget(file: document.rows[row].fileIndex, side: side, rows: [row]) {
+    case let .request(request): commentRequested?(request)
+    case let .unavailable(reason): view?.modelExplainsNoComment(reason, row: row, side: side)
+    }
+  }
+
+  /// Why a line cannot take a comment, for the gutter's hover, or nil if it can.
+  func commentRestriction(row: Int, side: DiffSide) -> String? {
+    guard document.rows.indices.contains(row), document.rows[row].cell(on: side) != nil else { return nil }
+    guard case let .unavailable(reason) = lineTarget(file: document.rows[row].fileIndex, side: side, rows: [row])
+    else { return nil }
+    return reason
   }
 
   /// Asks to comment on a whole file, as a file header's comment button does.
   public func commentOnFile(_ fileIndex: Int) {
-    guard document.files.indices.contains(fileIndex) else { return }
+    guard allowsComments, document.files.indices.contains(fileIndex) else { return }
     commentRequested?(CommentRequest(target: .file(path: document.files[fileIndex].path), fileIndex: fileIndex))
   }
 
@@ -87,7 +112,27 @@ extension DiffViewModel {
     return currentFileIndex
   }
 
-  private func lineRequest(file: Int, side: DiffSide, lines: ClosedRange<Int>) -> CommentRequest {
-    CommentRequest(target: .lines(path: document.files[file].path, side: side, lines: lines), fileIndex: file)
+  /// A comment on rows of one file and side, under the policy. On the new side only, the old side of
+  /// unchanged lines comments on their new side; a removed line among them makes the comment unavailable.
+  private func lineTarget(file: Int, side: DiffSide, rows: [Int]) -> LineCommentTarget {
+    let all = document.rows
+    // Rows where the side is filler are not part of the comment.
+    let rows = rows.filter { all[$0].cell(on: side) != nil }
+    var commentSide = side
+    switch commentPolicy {
+    case .everything:
+      break
+    case let .nothing(reason):
+      return .unavailable(reason)
+    case let .newSide(reason):
+      if side == .old {
+        guard rows.allSatisfy({ all[$0].kind == .context }) else { return .unavailable(reason) }
+        commentSide = .new
+      }
+    }
+    let lines = rows.compactMap { all[$0].cell(on: commentSide)?.line }
+    guard let first = lines.min(), let last = lines.max() else { return .unavailable("These lines cannot take a comment.") }
+    return .request(
+      CommentRequest(target: .lines(path: document.files[file].path, side: commentSide, lines: first...last), fileIndex: file))
   }
 }

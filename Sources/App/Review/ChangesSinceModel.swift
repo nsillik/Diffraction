@@ -71,11 +71,13 @@ final class ChangesSinceModel {
       notCompared = since.notCompared
       problem = nil
       if let diff, diff.repository.topLevel == since.repository.topLevel {
+        diff.commentPolicy = Self.commentPolicy(round: latest)
         diff.replaceDocument(since.document, repository: since.repository)
       } else {
         let model = DiffViewModel(document: since.document.laidOut(layout).document, repository: since.repository)
-        // Comments belong to the review's diff.
-        model.allowsComments = false
+        model.commentPolicy = Self.commentPolicy(round: latest)
+        // The new side is the review's, so its threads show here and comments started here join it.
+        review.attachChangesSince(model)
         model.search(searchText)
         model.searchRequested = { [weak self] in self?.searchRequested?() }
         model.generatedFileShowRequested = { [weak self] path in self?.generatedFileShowRequested?(path) }
@@ -89,6 +91,14 @@ final class ChangesSinceModel {
       logger.error("Could not compare with round \(latest.number): \(WindowReviewModel.message(error), privacy: .public)")
       problem = WindowReviewModel.message(error)
     }
+  }
+
+  /// Comments here go on the new side, the code now, which the review's diff shows too (issue #38). A line
+  /// removed since the round is only in the round's snapshot, so it cannot take one.
+  static func commentPolicy(round: Round) -> CommentPolicy {
+    .newSide(
+      removedLineReason:
+        "Removed since round \(round.number), so it cannot be commented on. Comment on the lines that replaced it.")
   }
 
   /// What the banner says about the round: when it was sent, and what to keep in mind when reading the changes.

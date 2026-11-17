@@ -69,6 +69,7 @@ import Testing
     func modelDidChangeAttachments() {}
     func modelRequestsFocus() {}
     func modelDidChangeSearch() {}
+    func modelExplainsNoComment(_ reason: String, row: Int, side: DiffSide) {}
   }
 
   func makeModel(document: DiffDocument = Fixture.document, requests: LockIsolated<[String]> = LockIsolated([]))

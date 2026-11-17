@@ -19,6 +19,8 @@ import Testing
     var loadedFiles: [Int] = []
     var cursorMoves = 0
     var replaced = 0
+    /// Why lines could not take a comment, with the row and side asked about.
+    var explanations: [(reason: String, row: Int, side: DiffSide)] = []
 
     func modelDidReplaceDocument(previousCursor: DiffCursor?, row: (Int) -> Int?) { replaced += 1 }
     func modelDidRevealLines(previousCursor: DiffCursor?, row: (Int) -> Int?) { replaced += 1 }
@@ -30,6 +32,7 @@ import Testing
     func modelDidChangeAttachments() {}
     func modelRequestsFocus() {}
     func modelDidChangeSearch() {}
+    func modelExplainsNoComment(_ reason: String, row: Int, side: DiffSide) { explanations.append((reason, row, side)) }
   }
 
   /// A model with clients that serve the fixture and record what is asked of them.

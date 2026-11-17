@@ -31,6 +31,7 @@ import Testing
     func modelDidChangeAttachments() {}
     func modelRequestsFocus() {}
     func modelDidChangeSearch() { searchChanges += 1 }
+    func modelExplainsNoComment(_ reason: String, row: Int, side: DiffSide) {}
   }
 
   nonisolated static func load(_ file: DiffFile, _ side: DiffSide) async -> FileContent? {

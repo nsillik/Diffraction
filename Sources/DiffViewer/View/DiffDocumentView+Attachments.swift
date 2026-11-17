@@ -148,9 +148,10 @@ extension DiffDocumentView {
   }
 
   /// Shows the `+` in the gutter of the line under the pointer, on the side under it. Nothing depends on
-  /// it: a click on the line number and `c` do the same.
+  /// it: a click on the line number and `c` do the same. A line that cannot take a comment shows a dimmed
+  /// button instead, whose tooltip says why, and a click on it says so at the line.
   func updateGutterButton() {
-    guard let window, window.isKeyWindow, model.allowsComments else {
+    guard let window, window.isKeyWindow else {
       gutterButton.isHidden = true
       return
     }
@@ -172,6 +173,7 @@ extension DiffDocumentView {
       x: column.minX + columns.markX, y: layout.top(of: row) + (layout.height(of: row) - size) / 2, width: size,
       height: size)
     gutterButton.line = (row, side, model.document.generation)
+    gutterButton.restriction = model.commentRestriction(row: row, side: side)
     if gutterButton.frame != frame { gutterButton.frame = frame }
     gutterButton.isHidden = false
   }
@@ -202,6 +204,23 @@ private struct AttachmentFileSide: Hashable {
 final class GutterCommentButton: NSButton {
   /// The line it comments on, in the document of that generation.
   var line: (row: Int, side: DiffSide, generation: Int)?
+  /// Why the line cannot take a comment, if it cannot. The button is then dimmed, and its tooltip says why.
+  var restriction: String? {
+    didSet {
+      guard restriction != oldValue else { return }
+      if let restriction {
+        image = NSImage(systemSymbolName: "nosign", accessibilityDescription: restriction)
+        contentTintColor = .tertiaryLabelColor
+        setAccessibilityLabel(restriction)
+        toolTip = restriction
+      } else {
+        image = NSImage(systemSymbolName: "plus.square.fill", accessibilityDescription: "Comment on this line")
+        contentTintColor = .controlAccentColor
+        setAccessibilityLabel("Comment on this line")
+        toolTip = "Comment on this line"
+      }
+    }
+  }
 
   init() {
     super.init(frame: .zero)

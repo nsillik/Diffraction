@@ -41,6 +41,18 @@ public protocol InlineAttachmentView: NSView {
 }
 
 /// What the reader asked to comment on: a line range on one side, a whole file, or the review.
+/// What a diff lets the reader comment on (see docs/ux.md, "Adding a comment").
+public enum CommentPolicy: Equatable, Sendable {
+  /// Lines on either side, files, and the review.
+  case everything
+  /// Lines on the new side, files, and the review, as in the changes since a round, whose new side is the
+  /// review's. The old side of an unchanged line is the same text, so a comment there goes to its new side. A
+  /// removed line cannot take one, for `removedLineReason`.
+  case newSide(removedLineReason: String)
+  /// No comments, for `reason`, as in a commit's diff.
+  case nothing(reason: String)
+}
+
 public struct CommentRequest: Hashable, Sendable {
   public enum Target: Hashable, Sendable {
     case review
