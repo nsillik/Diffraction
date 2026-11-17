@@ -64,6 +64,18 @@ A window has three panes.
 - Within a removed line and the added line beside it, the words that changed have a stronger tint and an underline in the colour of the gutter's `+` or `−`. A pair with little in common gets none, because the whole line changed.
 - **View › Hide Whitespace Changes**, and its toolbar toggle, leave out whitespace changes, as `git diff -w` does. Lines that differ only in whitespace then show as unchanged, and a file whose only changes are whitespace stays listed with no changed lines. The window reloads and keeps the reader's file and line.
 
+## Text size
+
+The user found the diff hard to read at its fixed size, so its font and size can be chosen (issue #17).
+
+- **Settings › General › Diff** chooses the font and the size. The font list holds the installed fixed-pitch families, after the system's monospaced font, SF Mono, which is the default. The default size is 12 points.
+- **View › Bigger** (⌘+, or ⌘=), **Smaller** (⌘−), and **Actual Size** (⌘0) step the size through 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, and 32 points, and save it as the setting. At either end, and at 12 points for Actual Size, they beep.
+- A change applies at once to every open window. The line being read stays where it was on screen: the cursor's line if it is on screen, and otherwise the line just below the sticky header.
+- Everything in the diff scales with the size: the text, line numbers, row heights, the gutter and its `+` and `−` marks, file headers and the sticky header, collapsed rows and their buttons, notices, and word and search highlights.
+- Comment threads and the composer follow the diff's size, inline and in the inspector. Their buttons become regular-sized from 18 points.
+- The sidebar, the toolbar, the find bar, the banners, and the inspector's list follow the system's text size.
+- Only fixed-pitch fonts are offered, because the diff places ASCII text by the width of one character. A chosen font that is later uninstalled falls back to SF Mono, and Settings says it is not installed.
+
 ## Layouts
 
 The diff is side by side, or unified in one column.

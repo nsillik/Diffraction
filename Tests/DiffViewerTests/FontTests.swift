@@ -29,6 +29,9 @@ import Testing
     #expect(metrics.rows.headerHeight == 34)
     #expect(metrics.markWidth == 16)
     #expect(metrics.headerFontSize == 12)
+    let numbers = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular) as CTFont
+    #expect(CTFontCopyPostScriptName(metrics.gutterFont) as String == CTFontCopyPostScriptName(numbers) as String)
+    #expect(CTFontGetSize(metrics.gutterFont) == 11)
   }
 
   @Test func everythingScalesWithTheSize() {

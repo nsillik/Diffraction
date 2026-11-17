@@ -132,7 +132,7 @@ A bare launch then opens one window for the sample, and highlighting uses the pr
 Two more arguments work with a sample:
 
 - `-DiffractionBenchmark <file.json>` measures the diff view in a floating window, writes the results, and quits. Use a Release build and an otherwise idle machine.
-  Add `-DiffractionLayout unified` to measure the unified layout.
+  Add `-DiffractionLayout unified` to measure the unified layout, and `-DiffFontSize 24` to measure another text size. Values on the command line are read but never saved.
 - `-DiffractionDrive "<steps>"` sends real key and mouse events to the window and captures screenshots. The steps are listed in `Sources/App/Development/DevelopmentDriver.swift`. `snap:` renders the window in process, which works while the screen is locked.
 
 Comments made on a sample go to a store in the temporary folder, unless `DIFFRACTION_STORE` names one.

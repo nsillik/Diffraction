@@ -31,7 +31,11 @@ struct DiffMetrics {
     let font = faces.regular
     self.font = font
     boldFont = faces.bold
-    gutterFont = diffFont.faces(size: size - 1).regular
+    // Line numbers are a point smaller: in the chosen family, or the system font's monospaced digits.
+    gutterFont =
+      diffFont.family == nil
+      ? NSFont.monospacedDigitSystemFont(ofSize: size - 1, weight: .regular) as CTFont
+      : diffFont.faces(size: size - 1).regular
     ascent = CTFontGetAscent(font)
     descent = CTFontGetDescent(font)
     advance = Self.advance(of: "0", in: font)

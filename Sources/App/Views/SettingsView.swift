@@ -121,8 +121,6 @@ struct CommandLineSettingsView: View {
             .font(.caption.monospaced())
             .textSelection(.enabled)
         }
-      } header: {
-        Text("Diff")
       } footer: {
         VStack(alignment: .leading, spacing: 8) {
           if let message = model.installMessage {

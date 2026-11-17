@@ -30,6 +30,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `snap-sheet:/path.png` | Renders the window's sheet, such as the session sheet, in process. |
 /// | `views:/path.txt` | Writes the window's view tree with frames. |
 /// | `snap-inspector:/path.png` | Renders the inspector alone, in a window of its own. |
+/// | `snap-settings:/path.png` | Renders Settings › General alone, in a window of its own. |
 /// | `snap-sidebar:/path.png` | Renders the sidebar alone, in a window of its own, since the window's own sidebar does not render in process. |
 /// | `next-commit`, `previous-commit` | Steps through a range's commits, as ⌃⌘] and ⌃⌘[ do. |
 /// | `search:text`, `find-next`, `find-previous` | Searches the diff, as typing in the search field does, and steps through the matches. |
@@ -97,6 +98,7 @@ enum DevelopmentDriver {
       case "views": writeViewTree(of: window, to: argument)
       case "snap-inspector": await snapshotInspector(of: model, to: argument)
       case "snap-sidebar": await snapshotSidebar(of: model, to: argument)
+      case "snap-settings": await snapshotSettings(to: argument)
       case "filter": model.activeSidebar.filterText = argument
       case "search": model.searchText = argument
       case "find-next": model.activeDiff?.nextMatch()
@@ -405,9 +407,23 @@ enum DevelopmentDriver {
       rootView: ReviewInspector(
         threads: review.threads, rounds: review.roundSummaries, problem: review.problem, select: { _ in },
         commentOnReview: {}
-      ).frame(width: 300, height: 700))
+      )
+      .followsDiffTextSize()
+      .frame(width: 300, height: 700))
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 300, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+    window.contentView = view
+    window.orderFront(nil)
+    try? await Task.sleep(for: .seconds(1))
+    snapshot(window, to: path)
+    window.orderOut(nil)
+  }
+
+  /// Renders Settings › General, where the diff's font is chosen.
+  private static func snapshotSettings(to path: String) async {
+    let view = NSHostingView(rootView: GeneralSettingsView().frame(width: 560, height: 420))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 560, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
     window.contentView = view
     window.orderFront(nil)
     try? await Task.sleep(for: .seconds(1))

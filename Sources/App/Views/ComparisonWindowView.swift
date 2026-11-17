@@ -48,6 +48,8 @@ struct ComparisonWindowView: View {
           InspectorPlaceholderView()
         }
       }
+      // A thread opened in the inspector follows the diff's text size; the list follows the system's.
+      .followsDiffTextSize()
       .inspectorColumnWidth(min: 240, ideal: 300, max: 420)
     }
     .navigationTitle(model.title)
