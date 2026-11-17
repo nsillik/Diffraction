@@ -305,15 +305,16 @@ extension ReviewStore {
 
   // MARK: Agent sessions
 
-  /// Ties a review to an agent session, or with `nil`, to copying the prompt. The session's socket and
+  /// Ties a review to an agent session, or with `nil` and a user tie, to copying the prompt. With no tie at all,
+  /// the review is untied, and the next send matches sessions by directory. The session's socket and
   /// configuration folder are recorded, so a later send can reach it.
-  @concurrent public func tie(_ reviewID: ReviewID, to session: SessionEnvironment?, by tie: AgentTie) async throws {
+  @concurrent public func tie(_ reviewID: ReviewID, to session: SessionEnvironment?, by tie: AgentTie?) async throws {
     @Dependency(\.date.now) var now
     try await write { db in
       guard try Review.find(reviewID).fetchOne(db) != nil else { throw StoreError.reviewNotFound(reviewID) }
       if let session { try Self.record(session, at: now, db) }
       try Review.find(reviewID).update {
-        $0.agentSession = #bind(session?.id)
+        $0.agentSession = #bind(tie == nil ? nil : session?.id)
         $0.agentTie = #bind(tie)
       }
       .execute(db)

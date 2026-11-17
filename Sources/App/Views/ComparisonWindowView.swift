@@ -12,6 +12,7 @@ struct ComparisonWindowView: View {
         model: model.sidebar, content: model.content, liveUpdatesProblem: model.liveUpdatesProblem,
         reviewSummary: model.review?.summary,
         lastSend: model.review?.lastSend,
+        deliveryState: model.review?.deliveryState,
         retryLiveUpdates: { Task { await model.liveUpdatesRetryTapped() } },
         selection: Binding(get: { model.selectedFilePath }, set: { model.sidebarFileSelected($0) })
       )
@@ -66,6 +67,17 @@ struct ComparisonWindowView: View {
         }
         .help(model.isInspectorPresented ? "Hide the inspector" : "Show the inspector")
       }
+      // Where Send goes (see docs/agentic-features.md, "Choosing the session").
+      ToolbarItem(placement: .primaryAction) {
+        Button {
+          Task { await model.review?.chooseSessionTapped() }
+        } label: {
+          Label(model.review?.targetDescription ?? "Agent Session", systemImage: "terminal")
+            .labelStyle(.titleAndIcon)
+        }
+        .disabled(model.review?.review == nil)
+        .help("Choose the Claude Code session Send to Agent pushes the review to")
+      }
       // The single prominent, tinted action (see docs/ux.md, "Toolbar").
       ToolbarItem(placement: .primaryAction) {
         Button {
@@ -76,10 +88,27 @@ struct ComparisonWindowView: View {
         }
         .buttonStyle(.borderedProminent)
         .disabled(model.review?.canSend != true)
-        .help("Send the review: copies a prompt that points your agent at it")
+        .help("Send the review: pushes a prompt that points your agent at it, or copies it")
+      }
+    }
+    .sheet(item: sessionChoice) { choice in
+      if let review = model.review {
+        SessionPickerView(
+          choice: choice, worktree: review.key.worktree, tiedSession: review.review?.agentSession,
+          choose: { session in Task { await review.sessionChosen(session) } },
+          automatic: { Task { await review.automaticSessionChosen() } },
+          cancel: { review.sessionChoiceCancelled() })
       }
     }
     .task { await model.task() }
+  }
+
+  private var sessionChoice: Binding<WindowReviewModel.SessionChoice?> {
+    Binding(
+      get: { model.review?.sessionChoice },
+      set: { value in
+        if value == nil { model.review?.sessionChoiceCancelled() }
+      })
   }
 }
 
@@ -91,6 +120,8 @@ struct SidebarView: View {
   var reviewSummary: WindowReviewModel.Summary?
   /// What the last send did.
   var lastSend: WindowReviewModel.SendOutcome?
+  /// Whether the last pushed round has reached the agent.
+  var deliveryState: WindowReviewModel.DeliveryState?
   let retryLiveUpdates: () -> Void
   @Binding var selection: String?
 
@@ -116,8 +147,12 @@ struct SidebarView: View {
           case nil: EmptyView()
           }
           switch lastSend {
-          case let .copied(round, _)?:
-            Label("Round \(round) sent. The prompt is on the clipboard: paste it into your agent's session.", systemImage: "paperplane")
+          case let .pushed(round, session)?:
+            Label(Self.pushedText(round: round, session: session, state: deliveryState), systemImage: "paperplane")
+          case let .copied(round, _, reason)?:
+            Label(
+              "Round \(round) sent. The prompt is on the clipboard: paste it into your agent's session. \(reason.explanation)",
+              systemImage: "doc.on.clipboard")
           case let .failed(message)?:
             Label(message, systemImage: "exclamationmark.triangle")
           case nil: EmptyView()
@@ -140,6 +175,17 @@ struct SidebarView: View {
         // Rows scroll under the footer, so it needs its own background.
         .background(.bar)
       }
+    }
+  }
+}
+
+extension SidebarView {
+  static func pushedText(round: Int, session: String, state: WindowReviewModel.DeliveryState?) -> String {
+    switch state {
+    case .pickedUp?: "Round \(round) was picked up by \(session)."
+    case .waitingOnPermission?:
+      "Round \(round) sent to \(session). The session is waiting on a permission prompt, and reads the review once you answer it."
+    case .sent?, nil: "Round \(round) sent to \(session)."
     }
   }
 }

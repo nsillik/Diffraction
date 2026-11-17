@@ -10,7 +10,9 @@ import ReviewStore
 nonisolated struct RepositoryTrust: Sendable {
   var isTrusted: @Sendable (_ path: String) -> Bool
   var trust: @Sendable (_ paths: [String]) -> Void
-  var redeemHandoff: @Sendable (_ token: String, _ repositoryPath: String) -> Bool
+  /// Uses up a CLI handoff token. A valid one returns what it carries, such as the Claude Code session that
+  /// ran the CLI.
+  var redeemHandoff: @Sendable (_ token: String, _ repositoryPath: String) -> Handoff.Grant?
 }
 
 nonisolated extension RepositoryTrust: DependencyKey {
@@ -30,13 +32,13 @@ nonisolated extension RepositoryTrust: DependencyKey {
         UserDefaults.standard.set(trusted, forKey: key)
       },
       redeemHandoff: { token, path in
-        handoff.redeem(token, for: path)
+        handoff.redeemGrant(token, for: path)
       }
     )
   }
 
   static var testValue: RepositoryTrust {
-    RepositoryTrust(isTrusted: { _ in false }, trust: { _ in }, redeemHandoff: { _, _ in false })
+    RepositoryTrust(isTrusted: { _ in false }, trust: { _ in }, redeemHandoff: { _, _ in nil })
   }
 }
 
