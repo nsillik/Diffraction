@@ -48,6 +48,10 @@ public enum DiffViewBenchmark {
     await model.settle()
     frame(window)
     results["visibleTextReadyMs"] = round(now() - textStart + firstFrame)
+    // Rows on the first screen whose text is drawn with changed words marked.
+    results["wordMarkedSidesOnFirstScreen"] = view.tiledRowViews.reduce(0) { total, row in
+      total + DiffSide.allCases.filter { row.drawnTextKey($0)?.marks.isEmpty == false }.count
+    }
     _ = await clock.next()
 
     // Vertical scrolling at two speeds, bouncing at the ends.
@@ -83,6 +87,26 @@ public enum DiffViewBenchmark {
       jumps.append(clock.takeBusy())
     }
     results["jumpsBusy3FramesMs"] = stats(jumps)
+
+    // Showing every hidden line of a collapsed row, as a click or Return does: building the new document,
+    // laying it out, and drawing the frame.
+    var expansions: [Double] = []
+    var revealedRows = 0
+    for _ in 0..<20 {
+      let start = Int.random(in: 0..<model.document.rows.count, using: &random)
+      guard let row = model.document.rows[start...].firstIndex(where: { $0.kind == .collapsed }) else { continue }
+      scrollView.scroll(toVisibleTop: view.layout.scrollTarget(revealingAtTop: row), forCommand: true)
+      frame(window)
+      _ = await clock.next()
+      let before = model.document.rows.count
+      let began = now()
+      model.expand(collapsedRow: row, .all)
+      frame(window)
+      expansions.append(now() - began)
+      revealedRows += model.document.rows.count - before
+    }
+    results["expandAllMs"] = stats(expansions)
+    results["expandedRows"] = revealedRows
     memory["endMB"] = round(footprintMB())
     // Where the memory is: bitmaps held by tiled rows, and lines held by the typesetting cache.
     memory["rowBitmapsMB"] = round(Double(view.tiledRowViews.reduce(0) { $0 + $1.bitmapBytes }) / 1_048_576)

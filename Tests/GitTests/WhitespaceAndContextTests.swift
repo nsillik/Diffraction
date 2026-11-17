@@ -48,6 +48,28 @@ import Testing
     #expect(full.file("spaces.txt")?.hunks.count == 1)
   }
 
+  /// Rename detection runs before `-w` compares lines, so a renamed file pairs the same way in both patches
+  /// and keeps its real changes.
+  @Test func aRenamedReindentedFileKeepsItsRealChanges() async throws {
+    let repo = try await TestRepository()
+    let base = (1...30).map { "line \($0)" }
+    try repo.write("before.txt", base.joined(separator: "\n") + "\n")
+    try await repo.commitAll()
+    try await repo.run("mv", "before.txt", "after.txt")
+    // A third of the lines reindented, so the file stays similar enough to be a rename.
+    var edited = base.enumerated().map { $0.offset < 10 ? "  " + $0.element : $0.element }
+    edited[9] = "  line ten"
+    try repo.write("after.txt", edited.joined(separator: "\n") + "\n")
+    try await repo.run("add", "-A")
+
+    var repository = try await repo.locate()
+    repository.ignoresWhitespace = true
+    let document = try await repo.git.loadDocument(.staged, in: repository)
+    let renamed = try #require(document.file("after.txt"))
+    #expect(renamed.sourcePath == "before.txt")
+    #expect(document.rows[renamed.rows].filter { $0.kind == .change }.map(\.oldLine) == [10])
+  }
+
   @Test func revealedLinesSurviveARefresh() async throws {
     let repo = try await TestRepository()
     let base = (1...80).map { "line \($0)" }

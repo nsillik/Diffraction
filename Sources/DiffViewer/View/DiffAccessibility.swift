@@ -200,11 +200,11 @@ nonisolated final class DiffCellElement: NSAccessibilityElement {
     }
   }
 
-  @objc private func showAllHiddenLines() -> Bool { expand(.all) }
-  @objc private func showFirstHiddenLines() -> Bool { expand(.first(ContextExpansion.step)) }
-  @objc private func showLastHiddenLines() -> Bool { expand(.last(ContextExpansion.step)) }
+  @objc private func showAllHiddenLines() -> Bool { showHiddenLines(.all) }
+  @objc private func showFirstHiddenLines() -> Bool { showHiddenLines(.first(ContextExpansion.step)) }
+  @objc private func showLastHiddenLines() -> Bool { showHiddenLines(.last(ContextExpansion.step)) }
 
-  private func expand(_ expansion: ContextExpansion) -> Bool {
+  func showHiddenLines(_ expansion: ContextExpansion) -> Bool {
     let (owner, row) = (owner, row)
     return MainActor.assumeIsolated {
       guard let owner, row < owner.model.document.rows.count, owner.model.document.rows[row].kind == .collapsed else {

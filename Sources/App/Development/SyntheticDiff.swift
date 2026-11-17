@@ -7,13 +7,18 @@ import Synchronization
 /// It follows the shape of the diff-view spike's synthetic diffs: files of 20 to 5,000 diff lines, hunks
 /// with three lines of context, collapsed gaps between them, and some added files. The text is Swift-like
 /// so the preview highlighter colours it. With `longLines`, it is one file of 2,000 to 20,000 character
-/// lines plus three lines of 200,000 characters. The same arguments always give the same diff.
+/// lines plus three lines of 200,000 characters. With `similarEdits`, each added line paired with a
+/// removed one is a small edit of it, so every pair has word-level highlights. The same arguments always
+/// give the same diff.
 nonisolated struct SyntheticDiff: Sendable {
   let lines: Int
   let longLines: Bool
+  var similarEdits = false
 
   var client: DiffClient {
-    let built: @Sendable () -> Built = { [lines, longLines] in Self.build(lines: lines, longLines: longLines) }
+    let built: @Sendable () -> Built = { [lines, longLines, similarEdits] in
+      Self.build(lines: lines, longLines: longLines, similarEdits: similarEdits)
+    }
     return DiffClient(
       document: { _, _, following in built().document(following: following) },
       content: { _, request in
@@ -52,15 +57,15 @@ nonisolated struct SyntheticDiff: Sendable {
 
   private static let cache = Mutex<[String: Built]>([:])
 
-  static func build(lines: Int, longLines: Bool) -> Built {
-    let key = "\(lines)-\(longLines)"
+  static func build(lines: Int, longLines: Bool, similarEdits: Bool = false) -> Built {
+    let key = "\(lines)-\(longLines)-\(similarEdits)"
     if let built = cache.withLock({ $0[key] }) { return built }
-    let built = generate(lines: lines, longLines: longLines)
+    let built = generate(lines: lines, longLines: longLines, similarEdits: similarEdits)
     cache.withLock { $0[key] = built }
     return built
   }
 
-  private static func generate(lines target: Int, longLines: Bool) -> Built {
+  private static func generate(lines target: Int, longLines: Bool, similarEdits: Bool) -> Built {
     var random = SplitMix64(seed: 7)
     var files: [Built.File] = []
     var contents: [ObjectID: FileContent] = [:]
@@ -82,7 +87,7 @@ nonisolated struct SyntheticDiff: Sendable {
       let isAdded = !longLines && fileNumber % 15 == 7
       let path =
         longLines ? "Sources/Generated/minified.swift" : "Sources/Module\(fileNumber / 10)/File\(fileNumber).swift"
-      var file = GeneratedFile(random: random, long: longLines)
+      var file = GeneratedFile(random: random, long: longLines, similarEdits: similarEdits)
       if isAdded {
         file.appendAdded(size)
       } else {
@@ -118,6 +123,7 @@ nonisolated struct SyntheticDiff: Sendable {
 private nonisolated struct GeneratedFile {
   var random: SplitMix64
   let long: Bool
+  var similarEdits = false
   var old: [String] = []
   var new: [String] = []
   var hunks: [DiffDocumentBuilder.PatchHunk] = []
@@ -125,9 +131,10 @@ private nonisolated struct GeneratedFile {
   var diffLines = 0
   private var serial = 0
 
-  init(random: SplitMix64, long: Bool) {
+  init(random: SplitMix64, long: Bool, similarEdits: Bool = false) {
     self.random = random
     self.long = long
+    self.similarEdits = similarEdits
   }
 
   mutating func appendGap(_ count: Int) {
@@ -165,12 +172,13 @@ private nonisolated struct GeneratedFile {
       var removed = Int(random.next() % 7)
       let added = Int(random.next() % 7)
       if removed == 0 && added == 0 { removed = 1 }
+      let firstRemoved = old.count
       for _ in 0..<removed {
         old.append(makeLine())
         kinds.append(.removed)
       }
-      for _ in 0..<added {
-        new.append(makeLine())
+      for index in 0..<added {
+        new.append(similarEdits && index < removed ? Self.edit(old[firstRemoved + index]) : makeLine())
         kinds.append(.added)
       }
       diffLines += max(removed, added)
@@ -180,6 +188,14 @@ private nonisolated struct GeneratedFile {
       DiffDocumentBuilder.PatchHunk(
         oldStart: oldStart, oldCount: old.count - oldStart + 1, newStart: newStart, newCount: new.count - newStart + 1,
         lines: kinds))
+  }
+
+  /// A small edit of a line: its last number changed, or a word added when it has none.
+  static func edit(_ line: String) -> String {
+    guard let digits = line.range(of: "[0-9]+", options: [.regularExpression, .backwards]) else {
+      return line.isEmpty ? "// added" : line + " // edited"
+    }
+    return line.replacingCharacters(in: digits, with: String(Int(line[digits]).map { $0 &* 7 &+ 3 } ?? 1))
   }
 
   private mutating func makeLine() -> String {

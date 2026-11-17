@@ -225,7 +225,22 @@ import Testing
     #expect(view.layout.rowCount == model.document.rows.count)
   }
 
-  @Test func wordChangesAreDrawnAsMarks() async {
+  @Test func voiceOverOffersTheButtonsAsActions() throws {
+    let (model, scrollView, _) = makeView()
+    let view = scrollView.diffView
+    let elements = view.accessibility.children().compactMap { $0 as? DiffCellElement }
+    let collapsed = try #require(elements.first { $0.row == Self.firstRegion })
+    #expect(collapsed.accessibilityCustomActions()?.map(\.name) == [
+      "Show All Hidden Lines", "Show First 20 Hidden Lines", "Show Last 20 Hidden Lines",
+    ])
+    #expect(elements.first { $0.row == Self.changedRow }?.accessibilityCustomActions() == nil)
+
+    #expect(collapsed.showHiddenLines(.last(20)))
+    #expect(model.document.hiddenLines(collapsedRow: Self.firstRegion).old == 1...26)
+    #expect(model.cursor?.row == Self.firstRegion)
+  }
+
+    @Test func wordChangesAreDrawnAsMarks() async {
     let (model, scrollView, _) = makeView()
     let view = scrollView.diffView
     await model.settle()
