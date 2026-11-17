@@ -46,6 +46,9 @@ public struct Repository: Hashable, Sendable {
   /// docs/agentic-features.md, "Snapshots"). Any object git wrote would land in the first, never in the
   /// repository. Empty reads only the repository.
   public var objectDirectories: [String] = []
+  /// Whether documents leave out whitespace changes, as `git diff -w` does. The window's whitespace toggle
+  /// sets it. Content and line maps are unaffected: only which lines count as changed.
+  public var ignoresWhitespace = false
 
   public init(
     topLevel: String,

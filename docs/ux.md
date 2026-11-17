@@ -41,6 +41,20 @@ A window has three panes.
 - A one-file-at-a-time mode may come later as a user preference.
 - Diff colours have light, dark, and increased-contrast variants.
 - Selection and sidebar icons follow the user's accent colour.
+- Within a removed line and the added line beside it, the words that changed have a stronger tint and an underline in the colour of the gutter's `+` or `−`. A pair with little in common gets none, because the whole line changed.
+- **View › Hide Whitespace Changes**, and its toolbar toggle, leave out whitespace changes, as `git diff -w` does. Lines that differ only in whitespace then show as unchanged, and a file whose only changes are whitespace stays listed with no changed lines. The window reloads and keeps the reader's file and line.
+
+## Expanding context
+
+Unchanged lines between changes are collapsed into one row, such as "47 unchanged lines (12–58)". Fewer than four unchanged lines are never collapsed.
+
+- A collapsed row always shows three buttons: Show All, Show First 20, and Show Last 20. A region too short for a step of 20 to leave four lines hidden shows only Show All.
+- Show First 20 shows the lines just below the change above, and Show Last 20 the lines just above the change below.
+- A click anywhere else on the row shows every hidden line.
+- Return on a collapsed row shows every hidden line. **View › Show All Hidden Lines**, **Show First 20 Hidden Lines**, and **Show Last 20 Hidden Lines** act on the collapsed row under the cursor, and VoiceOver offers them as actions.
+- After a step, the cursor stays on what is left of the region, so Return or the menu can show more. When nothing is left, it moves to the first line shown.
+- The top of the viewport stays where it was, so the lines push what is below them down.
+- Shown lines stay shown across live refresh, reloads, and the whitespace toggle.
 
 ## Live updates
 

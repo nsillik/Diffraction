@@ -152,6 +152,51 @@ The long-lines sample is one file of 1,000 lines of 2,000 to 20,000 characters, 
 - Fast scrolling got slower because a 23-million-unit file no longer fits the cache. Holding it all again took fast scrolling to 30 frames over budget, at 333 MB.
 - A fling redraws every long row's three-viewport window about every two frames, and committing those bitmaps dominates the main thread.
 
+### Word-level highlights
+
+The code is `WordDiff` and the word changes in `DiffViewModel`.
+
+- A line splits into tokens: runs of letters, digits, and underscores, runs of spaces and tabs, and single other characters. Letters outside ASCII and both halves of a surrogate pair count as letters.
+- A removed line and the added line paired with it are compared token by token: the common prefix and suffix first, then a longest common subsequence over the rest. Tokens outside it changed.
+- Changed tokens separated only by whitespace merge into one range, so a changed phrase reads as one highlight.
+- A pair whose non-whitespace text is less than 30% shared gets no word highlights, because the whole line changed.
+- Lines over 1,000 UTF-16 units get none, and a comparison table is limited to 160,000 token pairs.
+- With whitespace ignored, whitespace tokens are left out before comparing.
+- Each file is compared once both sides' text is loaded, in one task off the main actor that yields every 256 pairs, and the result is kept by the file's two blob ids and the whitespace setting. It is released with the text it came from.
+- A side's word changes are part of its text key, so a row redraws when they arrive. A previous version shown while new text loads gets none.
+- The renderer fills each range with a rounded tint and underlines it in the colour of the gutter's `+` or `−`.
+- The tints are part of the highlighter's theme, so every syntax colour is checked against them. Contrast with the dark syntax colours leaves the dark tints little room to differ from the line's, and the underline carries the change in every appearance. It also keeps colour from carrying meaning alone.
+- To make room for the tints, a few syntax colours moved slightly toward black in light appearances or white in dark ones, keeping their hue: 6 light colours by at most 13 levels in any channel, 5 dark colours by at most 18, and 12 and 10 increased-contrast colours by at most 11.
+
+### Expandable context
+
+- Revealed lines are part of the document (see [diff model](diff-model.md#expanded-context)), so navigation, selection, comments, and refresh treat them as ordinary context rows.
+- Expanding builds the new document on the main actor. It copies the row array once and moves the expanded file's hunks; other files keep their rows and ids.
+- The model swaps the document without touching loaded text, since the files are the same, and gives it the next generation. The cursor and selection move through a row map.
+- The view keeps the top of the viewport in place, and scrolls only if the cursor was on the expanded row and leaves the screen.
+- A collapsed row's label and buttons are one bitmap. Drawing and hit-testing share one layout function, so a click lands on the button that is drawn.
+- A cursor on a row that spans both sides has its bar at the row's leading edge, clear of the buttons.
+- A reveal ends the refresh loop's wait, so the loop asks the refresher again after the revealed document. Pending changes stay pending, and a job cancelled part way runs again, so the next change applies with no refusal or reload.
+- A refresh job that finishes just before a reveal still returns a mapping from the generation before it. The window refuses it, as it refuses any stale mapping, and then reloads, because the job's changes are on disk and the refresher has counted them as shown. Before milestone 4 a refused update was dropped until the next change.
+- That reload marks the files it changed in the sidebar, by blob and status, as the refresh would have. It does not prefetch, so an edited file can show placeholders for a moment.
+- Replacing the refresher, for the whitespace toggle or a pinned base, ends the loop's wait on the old one and reloads. The loop waits for that reload, then asks the new refresher, so the old one's next job is never run and refused.
+
+Benchmark runs on 2026-11-16 measured both features at 100,020 diff lines in 125 files (105,595 rows), in Release, on the M4 Max, at load averages of 5 to 23.
+
+| At 100,000 lines | Main | Milestone 4 | Every pair marked (`edits`) |
+|---|---|---|---|
+| Visible text and colours ready | 78 to 90 ms | 78 to 81 ms | 79 to 84 ms |
+| Slow scroll p50 / p95, frames over budget (of 600) | 1.8 to 2.3 / 4.2 to 5.3 ms, 1 to 16 | 2.4 to 2.5 / 4.1 to 4.4 ms, 1 to 2 | 2.0 to 2.2 / 3.9 to 4.2 ms, 1 to 2 |
+| Fast scroll p50 / p95, frames over budget | 4.6 to 5.0 / 6.4 to 7.3 ms, 5 to 20 | 4.9 / 6.7 to 6.8 ms, 4 to 11 | 4.6 to 4.9 / 6.5 to 6.6 ms, 4 to 8 |
+| Horizontal fling p50, frames over budget | 0.2 ms, 0 | 0.2 ms, 0 | 0.1 to 0.2 ms, 0 to 1 |
+| Jump, three frames, p50 | 15 to 19 ms | 17 to 19 ms | 16 to 19 ms |
+| Memory after scrolling | 131 to 132 MB | 131 to 133 MB | 148 to 150 MB |
+
+- The runs alternated main and this milestone, three of each, so load affected both alike. Every difference is within run-to-run noise.
+- The `edits` sample marks words on every changed pair: 14 marked sides on its first screen, against 2 for `synthetic`. Its extra memory is the larger typesetting and word-change state.
+- Showing every hidden line of a collapsed row took 10 to 12 ms median (p95 13 to 14 ms) on the main thread, for the new document, the layout, and the frame that draws it.
+- Word comparison runs off the main thread and was not timed on its own.
+
 The colours are four fixed palettes: light, dark, and an increased-contrast variant of each.
 
 - Text, syntax colours, and the added and removed line backgrounds come from the highlighter's theme, `HighlightTheme.standard`, which checks every syntax colour against those backgrounds.
@@ -366,7 +411,7 @@ It ran on 2026-11-15 on an Apple M4 Max under macOS 27, with load averages of 12
 - It has one palette each for light, dark, and both with Increase Contrast.
 - A palette maps a few base colours onto every `HighlightStyle`. Styles without a colour use the text colour.
 - Every colour reaches 4.5:1 contrast, or 7:1 with Increase Contrast, the WCAG AA and AAA targets. Each colour has a little margin above its target.
-- Contrast is checked against the text background and against the added and removed line backgrounds the palette names. A test checks every pair.
+- Contrast is checked against the text background, the added and removed line backgrounds, and the added and removed word backgrounds the palette names. A test checks every pair.
 - The diff view must keep its line tints at least as light as those backgrounds in light mode, or as dark in dark mode, or rerun the check.
 - Xcode's dark comment colour reached only 3.96:1 against `#1E1E1E`, so the dark comment is lighter.
 - Headings and strong text are also bold, and emphasis is italic, so colour never carries meaning alone.
@@ -623,7 +668,7 @@ The CLI proves to the app that the user ran it, so a repo opened from the termin
 - **Trackpad scrolling**: the spike scrolled programmatically; verify real trackpad scrolling early.
 - **Horizontal flings on very long lines**: lines over 4,096 points draw a window around the viewport, and a fast fling redraws every long row's window about every other frame, so the long-lines sample misses the budget on 167 of 600 frames. Drawing ahead off the main thread, or narrower tiles drawn as they enter, are the candidates. Lines under 4,096 points never redraw.
 - **Very long lines and vertical scrolling**: a file whose lines do not fit the typesetting cache retypesets each row that enters, so fast scrolling misses the budget on about 400 frames. Decide how much memory to spend on it.
-- **Refresh cases not yet covered**: expanded-context state and selection across a refresh are not built. A comparison whose base moves is mapped but not tested against real history.
+- **Refresh cases not yet covered**: a comparison whose base moves is mapped but not tested against real history.
 - **Files that leave the diff**: decide what is shown for a file that has comments but is reverted to its base.
 - **Unified selection**: the spike's selection model is per side; unified layout mixes old and new lines in one column and needs its own rule.
 - **Reply-arrival glitch**: a SwiftUI thread draws up to 6 ms late when a reply arrives; try removing text selection from messages first.

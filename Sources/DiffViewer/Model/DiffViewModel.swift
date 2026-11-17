@@ -37,6 +37,9 @@ public final class DiffViewModel {
   /// A diff that is not a review's, such as the changes since a round, offers none. Set it before the view
   /// appears.
   @ObservationIgnored public var allowsComments = true
+  /// Called after unchanged lines are revealed, which makes a new document of the same files. The window
+  /// asks its refresher again, after this document, so the next change is not mapped from the one before.
+  @ObservationIgnored public var linesRevealed: (() -> Void)?
 
   /// The view that shows this model. It is told about changes it must draw or scroll to.
   @ObservationIgnored weak var view: (any DiffModelView)?
@@ -87,6 +90,9 @@ public final class DiffViewModel {
   @ObservationIgnored private var highlightQueue: [HighlightRequest] = []
   @ObservationIgnored private var highlightTask: Task<Void, Never>?
   @ObservationIgnored private var priorityOfFile: [Int: Int] = [:]
+  /// Word-level changes of each file's paired lines, by the file's two blobs (see ``WordChanges``).
+  @ObservationIgnored private var wordChanges: [WordKey: WordChanges] = [:]
+  @ObservationIgnored private var wordTasks: [WordKey: Task<Void, Never>] = [:]
   /// Fallback text by blob, so the view can typeset a fallback line by its blob as it does any other.
   @ObservationIgnored private var fallbackSources: [ObjectID: (content: FileContent, highlight: HighlightedText?)] = [:]
   /// Where the cursor was before a refresh moved it to another file, such as when a file is caught empty
@@ -120,6 +126,7 @@ public final class DiffViewModel {
 
   isolated deinit {
     for task in loading.values { task.cancel() }
+    for task in wordTasks.values { task.cancel() }
     highlightTask?.cancel()
   }
 
@@ -138,6 +145,8 @@ public final class DiffViewModel {
 
   public func replaceDocument(_ document: DiffDocument) {
     let previous = self.document
+    // A reload has no line maps, so lines the reader revealed are carried by path and line number.
+    let document = document.carryingRevealedLines(from: previous)
     let previousCursor = cursor
     let locator = LineLocator(previous: previous, current: document)
     let newCursor = cursor.flatMap { carry($0, locator: locator) }
@@ -207,6 +216,11 @@ public final class DiffViewModel {
     highlights = highlights.filter { used.contains($0.key.content) }
     failedContent.formIntersection(used)
     attemptedHighlights = attemptedHighlights.filter { used.contains($0.content) }
+    wordChanges = wordChanges.filter { used.contains($0.key.old) && used.contains($0.key.new) }
+    for (key, task) in wordTasks where !used.contains(key.old) || !used.contains(key.new) {
+      task.cancel()
+      wordTasks[key] = nil
+    }
   }
 
   /// The number of blobs whose text and colours are held, for tests.
@@ -233,6 +247,7 @@ public final class DiffViewModel {
       }
     }
     if currentFileIndex == nil, !document.files.isEmpty { currentFileIndex = 0 }
+    for fileIndex in document.files.indices { requestWordChanges(fileIndex: fileIndex) }
   }
 
   /// The blob to load for a side, or nil when the side shows no text.
@@ -337,6 +352,7 @@ public final class DiffViewModel {
         sides[index.slot].version &+= 1
         queueHighlight(content, path: document.files[index.file].side(index.side)?.path ?? path, file: index.file)
         view?.modelDidLoadText(fileIndex: index.file)
+        requestWordChanges(fileIndex: index.file)
       }
     case let .failure(error):
       logger.error("Could not load \(path, privacy: .public): \(error.localizedDescription, privacy: .public)")
@@ -449,12 +465,14 @@ public final class DiffViewModel {
     highlighter.highlight(batch)
   }
 
-  /// Waits until nothing is loading or highlighting. For tests and measurements.
+  /// Waits until nothing is loading, highlighting, or comparing words. For tests and measurements.
   func settle() async {
     while true {
       if let task = loading.values.first {
         await task.value
       } else if let task = highlightTask {
+        await task.value
+      } else if let task = wordTasks.values.first {
         await task.value
       } else {
         return
@@ -462,7 +480,116 @@ public final class DiffViewModel {
     }
   }
 
+  // MARK: Word changes
+
+  /// Which words changed in one file's paired lines: a removed line and the added line beside it. Keyed by
+  /// line number on each side; lines without word highlights are missing.
+  struct WordChanges: Sendable {
+    var old: [Int: [Range<Int>]] = [:]
+    var new: [Int: [Range<Int>]] = [:]
+  }
+
+  /// A file's two versions decide its hunks, and so which lines are paired, as does whitespace.
+  struct WordKey: Hashable {
+    var old: ObjectID
+    var new: ObjectID
+    var ignoresWhitespace: Bool
+  }
+
+  private func wordKey(_ fileIndex: Int) -> WordKey? {
+    let file = document.files[fileIndex]
+    guard let old = needsText(file, .old), let new = needsText(file, .new) else { return nil }
+    return WordKey(old: old, new: new, ignoresWhitespace: document.ignoresWhitespace)
+  }
+
+  /// Compares a file's paired lines off the main actor, once both sides' text is loaded.
+  private func requestWordChanges(fileIndex: Int) {
+    guard let key = wordKey(fileIndex), wordChanges[key] == nil, wordTasks[key] == nil,
+      let old = contents[key.old], let new = contents[key.new]
+    else { return }
+    var pairs: [WordPair] = []
+    for index in document.files[fileIndex].rows {
+      let row = document.rows[index]
+      if row.kind == .change, let oldLine = row.oldLine, let newLine = row.newLine {
+        pairs.append(WordPair(old: oldLine, new: newLine))
+      }
+    }
+    guard !pairs.isEmpty else {
+      wordChanges[key] = WordChanges()
+      return
+    }
+    wordTasks[key] = Task { [weak self] in
+      let changes = await Self.compareWords(old, new, pairs, ignoringWhitespace: key.ignoresWhitespace)
+      guard !Task.isCancelled, let self else { return }
+      self.wordTasks[key] = nil
+      self.wordChanges[key] = changes
+      for index in self.sidesByBlob[key.new] ?? [] where index.side == .new && self.wordKey(index.file) == key {
+        self.view?.modelDidLoadText(fileIndex: index.file)
+      }
+    }
+  }
+
+  struct WordPair: Sendable {
+    var old: Int
+    var new: Int
+  }
+
+  @concurrent
+  nonisolated private static func compareWords(
+    _ old: FileContent, _ new: FileContent, _ pairs: [WordPair], ignoringWhitespace: Bool
+  ) async -> WordChanges {
+    var changes = WordChanges()
+    // A UTF-8 line has at least as many bytes as UTF-16 units, and at most three bytes per unit.
+    let byteLimit = WordDiff.maximumLineLength * 3
+    for (index, pair) in pairs.enumerated() {
+      // Long files take turns with other work on the cooperative pool, and stop when cancelled.
+      if index % 256 == 255 { await Task.yield() }
+      if Task.isCancelled { break }
+      guard pair.old <= old.lineCount, pair.new <= new.lineCount,
+        old.lineBytes(pair.old).count <= byteLimit, new.lineBytes(pair.new).count <= byteLimit,
+        let found = WordDiff.changes(old: old.line(pair.old), new: new.line(pair.new), ignoringWhitespace: ignoringWhitespace)
+      else { continue }
+      if !found.old.isEmpty { changes.old[pair.old] = found.old }
+      if !found.new.isEmpty { changes.new[pair.new] = found.new }
+    }
+    return changes
+  }
+
+  /// The words that changed on one side of a change row, as UTF-16 ranges of its line. Empty until the
+  /// file's pairs are compared, and for lines without a partner.
+  func wordChanges(_ row: DiffRow, side: DiffSide) -> [Range<Int>] {
+    guard row.kind == .change, row.oldLine != nil, row.newLine != nil, let line = row.line(on: side),
+      let key = wordKey(row.fileIndex), let changes = wordChanges[key]
+    else { return [] }
+    return (side == .old ? changes.old[line] : changes.new[line]) ?? []
+  }
+
   // MARK: Live refresh
+
+  /// Shows a document that differs from the one on screen only in the unchanged lines it reveals.
+  ///
+  /// The files are the same, so loaded text and colours stay. `rowMap` gives each previous row's new row;
+  /// the cursor and selection follow it, and the view keeps the top of the viewport where it was.
+  func showRevealedLines(
+    _ revealed: DiffDocument, cursor newCursor: DiffCursor?, rowMap: @escaping (Int) -> Int?, revealCursor: Bool
+  ) {
+    let previousCursor = cursor
+    let newSelection = selection.flatMap { selection -> DiffSelection? in
+      guard let anchor = rowMap(selection.anchor.row), let head = rowMap(selection.head.row) else { return nil }
+      var moved = selection
+      moved.anchor.row = anchor
+      moved.head.row = head
+      return moved
+    }
+    document = revealed
+    changeStarts = DiffNavigation.changeStarts(in: document.rows)
+    cursor = newCursor
+    selection = newSelection
+    if newSelection == nil { isExtendingLines = false }
+    view?.modelDidRevealLines(previousCursor: previousCursor, row: rowMap)
+    if revealCursor, let newCursor { view?.modelRequestsReveal(.row(newCursor.row)) }
+    linesRevealed?()
+  }
 
   /// Applies a live refresh, keeping the reader's place (see docs/ux.md, "Live updates").
   ///
@@ -930,6 +1057,9 @@ protocol DiffModelView: AnyObject {
   /// The document was replaced, such as by a reload. `row` gives the new row that shows what a previous
   /// row showed, so the view can keep the reader's place.
   func modelDidReplaceDocument(previousCursor: DiffCursor?, row: (Int) -> Int?)
+  /// Unchanged lines were revealed: the files are the same, and `row` gives each previous row's new row.
+  /// The top of the viewport stays where it was, so the revealed lines push what is below them down.
+  func modelDidRevealLines(previousCursor: DiffCursor?, row: (Int) -> Int?)
   /// Text or colours arrived for one side or both sides of a file.
   func modelDidLoadText(fileIndex: Int)
   func modelDidMoveCursor(from: DiffCursor?, to: DiffCursor?, selection: DiffSelection?, to: DiffSelection?)

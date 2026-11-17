@@ -1,5 +1,6 @@
 import AppKit
 import Dependencies
+import DiffViewer
 import Git
 import OSLog
 import SwiftUI
@@ -134,6 +135,24 @@ struct DiffractionCommands: Commands {
       }
       .keyboardShortcut("i", modifiers: [.command, .control])
       .disabled(coordinator.keyWindowModel == nil)
+      Divider()
+      Toggle(
+        "Hide Whitespace Changes",
+        isOn: Binding(
+          get: { coordinator.keyWindowModel?.ignoresWhitespace ?? false },
+          set: { _ in
+            guard let model = coordinator.keyWindowModel else { return }
+            Task { await model.whitespaceToggled() }
+          })
+      )
+      .disabled(coordinator.keyWindowModel == nil)
+      // Return does the first on a collapsed row (see docs/ux.md, "Expanding context").
+      let diff = coordinator.keyWindowModel?.activeDiff
+      let expansions = diff?.collapsedRowAtCursor.map { diff?.expansions(forCollapsedRow: $0) ?? [] } ?? []
+      ForEach([ContextExpansion.all, .first(ContextExpansion.step), .last(ContextExpansion.step)], id: \.self) { expansion in
+        Button(expansion.title) { diff?.expandAtCursor(expansion) }
+          .disabled(!expansions.contains(expansion))
+      }
       Divider()
     }
     SidebarCommands()

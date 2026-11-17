@@ -357,11 +357,22 @@ extension Git {
       let parseStart = clock.now
       patches = PatchParser.mergeTypeChanges(try PatchParser.parse(patchData))
       patchData = Data()
+      // Without whitespace changes, the hunks come from the same patch, so they describe the same version
+      // of each file as its line counts and rebuilt new side (see ``IgnoringWhitespace``).
+      var whitespaceHunks: [String: [DiffDocumentBuilder.PatchHunk]] = [:]
+      if repository.ignoresWhitespace {
+        for patch in patches { whitespaceHunks[patch.path] = IgnoringWhitespace.hunks(of: patch) }
+      }
       timings.parse = parseStart.duration(to: clock.now)
 
       let contentsStart = clock.now
       let files = patches.map { pendingFile($0, raw: raw[$0.path]) }
       entries = try await measureAndCount(files, sizes: sizes, catFile: catFile, cache: cache) + notices
+      if repository.ignoresWhitespace {
+        for index in entries.indices where entries[index].hunks != nil {
+          entries[index].hunks = whitespaceHunks[entries[index].path] ?? entries[index].hunks
+        }
+      }
       timings.contents = contentsStart.duration(to: clock.now)
     } catch {
       await catFile.close()
@@ -393,7 +404,8 @@ extension Git {
         builder.appendFile(status: entry.status, old: entry.old, new: entry.new, content: entry.content)
       }
     }
-    let document = builder.build()
+    var document = builder.build()
+    document.ignoresWhitespace = repository.ignoresWhitespace
     timings.build = buildStart.duration(to: clock.now)
     timings.total = start.duration(to: clock.now)
     return (document, timings)

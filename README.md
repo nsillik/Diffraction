@@ -123,6 +123,7 @@ build/DerivedData/Build/Products/Debug/Diffraction.app/Contents/MacOS/Diffractio
 |---|---|
 | `sample` | The small recorded diff in `Sources/Git/Diff/Sample`. |
 | `synthetic:<lines>` | A generated diff of about that many lines, such as `synthetic:100000`. |
+| `edits:<lines>` | Like `synthetic`, but every changed line is a small edit of the one it replaces, so each has word-level highlights. |
 | `long` | One generated file of very long lines. |
 
 A bare launch then opens one window for the sample, and highlighting uses the preview highlighter.

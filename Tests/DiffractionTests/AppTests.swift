@@ -406,15 +406,19 @@ actor ScriptedRefresher: DocumentRefresher {
     }
   }
 
-  @Test func aStaleUpdateIsRefusedAndTheLoopGoesOn() async {
+  /// A refused update's changes are on disk, so the window reloads rather than wait for the next change.
+  @Test func aStaleUpdateIsRefusedAndTheWindowReloads() async {
+    let calls = LockIsolated<[String]>([])
     let refresher = ScriptedRefresher([
       { Self.update(changing: 0, after: $0, fromGeneration: 9) },
       { Self.update(changing: 0, after: $0) },
     ])
-    await run([refresher]) { model in
-      await eventually("the second update is applied") { await refresher.askedAfter == [0, 0, 1] }
-      #expect(model.diff?.document.generation == 1)
+    await run([refresher], calls: calls) { model in
+      // Generation 1 is the reload, and 2 the second update, applied.
+      await eventually("the second update is applied") { await refresher.askedAfter == [0, 1, 2] }
+      #expect(model.diff?.document.generation == 2)
     }
+    #expect(calls.value == ["refresher", "document", "document"])
   }
 
   @Test func repeatedFailuresAreReportedUntilOneSucceeds() async {

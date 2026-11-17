@@ -15,6 +15,7 @@ import ReviewStore
 /// |---|---|
 /// | `sample` | ``SampleDiff``, a small real working-tree diff. |
 /// | `synthetic:<lines>` | A generated diff of about that many lines, such as `synthetic:100000`. |
+/// | `edits:<lines>` | Like `synthetic`, but each added line paired with a removed one is a small edit of it, so every pair has word-level highlights. |
 /// | `long` | One generated file of very long lines. |
 ///
 /// Every window shows the sample, whatever repository it opens, and a bare launch opens one window for it
@@ -22,6 +23,7 @@ import ReviewStore
 nonisolated enum SampleLaunch: Equatable, Sendable {
   case sample
   case synthetic(lines: Int)
+  case edits(lines: Int)
   case longLines
 
   static let current: SampleLaunch? = {
@@ -38,6 +40,10 @@ nonisolated enum SampleLaunch: Equatable, Sendable {
     case "sample", "1", "YES": self = .sample
     case "long": self = .longLines
     default:
+      if value.hasPrefix("edits:"), let lines = Int(value.dropFirst("edits:".count)), lines > 0 {
+        self = .edits(lines: lines)
+        return
+      }
       guard value.hasPrefix("synthetic:"), let lines = Int(value.dropFirst("synthetic:".count)), lines > 0 else {
         return nil
       }
@@ -76,6 +82,7 @@ nonisolated enum SampleLaunch: Equatable, Sendable {
     switch self {
     case .sample: "/Sample"
     case let .synthetic(lines): "/Synthetic \(lines.formatted()) lines"
+    case let .edits(lines): "/Edits \(lines.formatted()) lines"
     case .longLines: "/Long lines"
     }
   }
@@ -86,6 +93,8 @@ nonisolated enum SampleLaunch: Equatable, Sendable {
       dependencies.diff = .sample
     case let .synthetic(lines):
       dependencies.diff = SyntheticDiff(lines: lines, longLines: false).client
+    case let .edits(lines):
+      dependencies.diff = SyntheticDiff(lines: lines, longLines: false, similarEdits: true).client
     case .longLines:
       dependencies.diff = SyntheticDiff(lines: 1_000, longLines: true).client
     }

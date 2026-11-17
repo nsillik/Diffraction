@@ -75,7 +75,8 @@ import Testing
       status: .modified, old: side("a.txt", lines: 5), new: side("a.txt", lines: 7),
       hunks: [.init(oldStart: 3, oldCount: 3, newStart: 3, newCount: 5, lines: [.context, .context, .context, .added, .added])])
     let document = builder.build()
-    #expect(document.rows.map(\.kind) == [.fileHeader, .collapsed, .context, .context, .context, .change, .change])
+    // Lines 1 and 2 are too few to collapse, so they show.
+    #expect(document.rows.map(\.kind) == [.fileHeader, .context, .context, .context, .context, .context, .change, .change])
     #expect(document.consistencyProblems() == [])
   }
 

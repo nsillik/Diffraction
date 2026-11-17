@@ -71,6 +71,9 @@ nonisolated struct DiffPalette: Hashable, Sendable {
   var text: RGB { RGB(highlight.text) }
   var addedBackground: RGB { RGB(highlight.insertedBackground) }
   var removedBackground: RGB { RGB(highlight.deletedBackground) }
+  /// Behind the words that changed within a changed line.
+  var addedWordBackground: RGB { RGB(highlight.insertedWordBackground) }
+  var removedWordBackground: RGB { RGB(highlight.deletedWordBackground) }
 
   static func == (lhs: DiffPalette, rhs: DiffPalette) -> Bool { lhs.appearance == rhs.appearance }
   func hash(into hasher: inout Hasher) { hasher.combine(appearance) }

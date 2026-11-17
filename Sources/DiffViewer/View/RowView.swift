@@ -16,6 +16,8 @@ struct RowContent {
   var new: Side?
   /// For collapsed and notice rows.
   var label: String?
+  /// For collapsed rows: the ways to show the hidden lines, each drawn as a button.
+  var expansions: [ContextExpansion] = []
 
   struct Side {
     var line: Int
@@ -179,10 +181,17 @@ final class RowView: NSView {
       span.backgroundColor = theme.cg(background)
       let x = content.columns.gutterWidth + renderer.metrics.textInset
       let labelSize = CGSize(width: max(0, content.size.width - x), height: height)
-      let key = AnyHashable([AnyHashable(content.label ?? ""), AnyHashable(labelSize.width), AnyHashable(height), AnyHashable(theme.generation)])
+      let key = AnyHashable([
+        AnyHashable(content.label ?? ""), AnyHashable(content.expansions), AnyHashable(labelSize.width), AnyHashable(height),
+        AnyHashable(theme.generation),
+      ])
       if key != spanKey {
         spanKey = key
-        let image = content.label.flatMap { renderer.label($0, size: labelSize) }
+        let image = content.label.flatMap { label in
+          content.kind == .collapsed
+            ? renderer.collapsed(label, expansions: content.expansions, size: labelSize)
+            : renderer.label(label, size: labelSize)
+        }
         spanLabel.contents = image
         spanLabel.contentsScale = renderer.scale
         let width = image.map { CGFloat($0.width) / renderer.scale } ?? 0
@@ -198,7 +207,8 @@ final class RowView: NSView {
       let column = isLine ? content.columns.side(cursor) : CGRect(origin: .zero, size: content.size)
       cursorFill.frame = CGRect(x: column.minX, y: 0, width: column.width, height: height)
       cursorFill.backgroundColor = content.focused ? theme.cursorFill : theme.inactiveCursorFill
-      let barX = content.columns.side(cursor).minX
+      // A row that spans both sides, such as a collapsed row with its buttons, has its bar at its leading edge.
+      let barX = isLine ? content.columns.side(cursor).minX : 0
       cursorBar.frame = CGRect(x: barX, y: 0, width: 3, height: height)
       cursorBar.backgroundColor = content.focused ? theme.accent : theme.inactiveCursorBar
       cursorFill.isHidden = false

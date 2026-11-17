@@ -28,8 +28,8 @@ import Testing
     #expect(script.modeChanged)
     #expect(script.old?.mode == .regular && script.new?.mode == .executable)
     #expect(script.hunks.isEmpty)
-    // A mode-only change shows the whole unchanged file as one collapsed row.
-    #expect(script.rows.map { document.rows[$0].kind } == [.fileHeader, .collapsed])
+    // A mode-only change shows the whole unchanged file, here as context rows because it has three lines.
+    #expect(script.rows.map { document.rows[$0].kind } == [.fileHeader, .context, .context, .context])
   }
 
   @Test func longFileHasCollapsedGaps() throws {
@@ -38,8 +38,10 @@ import Testing
     #expect((catalog.old?.lineCount ?? 0) > 1_000)
     #expect(catalog.hunks.count == 3)
     let collapsed = catalog.rows.filter { document.rows[$0].kind == .collapsed }
-    #expect(collapsed.count == 4)
     let hidden = collapsed.map { document.hiddenLines(collapsedRow: $0).old?.count ?? 0 }
+    // The fourth region, of three lines, is shown rather than collapsed.
+    #expect(hidden.count == 3, "\(hidden)")
+    #expect(hidden.allSatisfy { $0 >= DiffDocument.shortestCollapsedRegion })
     #expect(hidden.reduce(0, +) > 1_000)
   }
 

@@ -18,17 +18,19 @@ import Testing
     let lineBackgrounds = [
       (palette.background, "background"), (palette.addedBackground, "added"), (palette.removedBackground, "removed"),
     ]
+    // Changed words sit behind text, never behind line numbers.
+    let wordBackgrounds = [(palette.addedWordBackground, "added word"), (palette.removedWordBackground, "removed word")]
     let allBackgrounds =
       lineBackgrounds + [
         (palette.addedGutter, "added gutter"), (palette.removedGutter, "removed gutter"), (palette.filler, "filler"),
         (palette.collapsedBackground, "collapsed"), (palette.headerBackground, "header"),
       ]
-    check(palette.text, "text", on: allBackgrounds)
+    check(palette.text, "text", on: allBackgrounds + wordBackgrounds)
     check(palette.secondaryText, "line numbers", on: allBackgrounds)
     check(palette.addedMark, "+", on: [(palette.addedGutter, "added gutter")])
     check(palette.removedMark, "\u{2212}", on: [(palette.removedGutter, "removed gutter")])
     for style in HighlightStyle.allCases {
-      if let color = palette.color(for: style) { check(color, "\(style)", on: lineBackgrounds) }
+      if let color = palette.color(for: style) { check(color, "\(style)", on: lineBackgrounds + wordBackgrounds) }
     }
     #expect(failures.isEmpty, "\(failures)")
   }

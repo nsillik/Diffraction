@@ -21,6 +21,7 @@ import Testing
     var replaced = 0
 
     func modelDidReplaceDocument(previousCursor: DiffCursor?, row: (Int) -> Int?) { replaced += 1 }
+    func modelDidRevealLines(previousCursor: DiffCursor?, row: (Int) -> Int?) { replaced += 1 }
     func modelDidLoadText(fileIndex: Int) { loadedFiles.append(fileIndex) }
     func modelDidMoveCursor(from: DiffCursor?, to: DiffCursor?, selection: DiffSelection?, to newSelection: DiffSelection?) {
       cursorMoves += 1

@@ -1,0 +1,167 @@
+import ConcurrencyExtras
+import Dependencies
+import DiffViewer
+import Foundation
+import Git
+import Testing
+
+@testable import Diffraction
+
+/// The window's whitespace toggle, and lines revealed while a refresh job runs.
+extension LiveRefreshTests {
+  @Test func hidingWhitespaceReloadsWithANewRefresher() async {
+    let documents = LockIsolated<[Bool]>([])
+    let refreshers = LockIsolated<[Bool]>([])
+    let repository = repository
+    await withDependencies {
+      $0.git = GitClient(locateRepository: { _ in repository }, changedFiles: { _, _ in [] })
+      $0.diff = DiffClient(
+        document: { repository, _, following in
+          documents.withValue { $0.append(repository.ignoresWhitespace) }
+          var document = SampleDiff.document(following: following)
+          document.ignoresWhitespace = repository.ignoresWhitespace
+          return document
+        },
+        content: { _, _ in throw CancellationError() })
+      $0.highlighter = .preview
+      $0.refresh = RefreshClient { repository, _ in
+        refreshers.withValue { $0.append(repository.ignoresWhitespace) }
+        return ScriptedRefresher([])
+      }
+      $0.continuousClock = TestClock()
+    } operation: {
+      let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
+      let task = Task { await model.task() }
+      await eventually("the first document loads") { model.diff != nil }
+      let diff = model.diff
+      #expect(!model.ignoresWhitespace)
+
+      await model.whitespaceToggled()
+      #expect(model.ignoresWhitespace)
+      #expect(model.repository?.ignoresWhitespace == true)
+      // The same diff shows the new document, so the reader keeps their place.
+      #expect(model.diff === diff)
+      #expect(model.diff?.document.ignoresWhitespace == true)
+      #expect(model.diff?.repository.ignoresWhitespace == true)
+
+      await model.whitespaceToggled()
+      #expect(model.diff?.document.ignoresWhitespace == false)
+      task.cancel()
+      await task.value
+    }
+    #expect(documents.value == [false, true, false])
+    #expect(refreshers.value == [false, true, false])
+  }
+
+  /// The reader shows hidden lines while a refresh job runs: the job's update is built from the document
+  /// before, so it is refused, and the reload that follows keeps the lines shown.
+  @Test func linesRevealedDuringARefreshStayRevealed() async {
+    let (opened, open) = AsyncStream.makeStream(of: Void.self)
+    let refresher = ScriptedRefresher([
+      { document in
+        for await _ in opened { break }
+        return Self.update(changing: 0, after: document)
+      }
+    ])
+    let calls = LockIsolated<[String]>([])
+    await run([refresher], calls: calls) { model in
+      await eventually("the job has started") { await refresher.askedAfter == [0] }
+      let diff = model.diff!
+      let row = diff.document.rows.indices.first {
+        diff.document.rows[$0].kind == .collapsed && diff.expansions(forCollapsedRow: $0).count == 3
+      }!
+      let path = diff.document.files[diff.document.rows[row].fileIndex].path
+      diff.expand(collapsedRow: row, .first(20))
+      #expect(diff.document.generation == 1)
+
+      open.yield()
+      await eventually("the window reloads") { await refresher.askedAfter == [0, 2] }
+      #expect(diff.document.generation == 2)
+      let file = diff.document.files.firstIndex { $0.path == path }!
+      #expect(diff.document.revealedLines[file]?.isEmpty == false)
+    }
+    #expect(calls.value == ["refresher", "document", "document"])
+  }
+
+  /// Replacing the refresher ends the wait on the old one, so its next job is never run and refused.
+  @Test func togglingWhitespaceEndsTheOldRefreshersWait() async {
+    let (opened, open) = AsyncStream.makeStream(of: Void.self)
+    let old = ScriptedRefresher([
+      { document in
+        for await _ in opened { break }
+        try Task.checkCancellation()
+        return Self.update(changing: 0, after: document)
+      }
+    ])
+    let new = ScriptedRefresher([])
+    let calls = LockIsolated<[String]>([])
+    await run([old, new], calls: calls) { model in
+      await eventually("the old refresher is waited on") { await old.askedAfter == [0] }
+      await model.whitespaceToggled()
+      await eventually("the new refresher is waited on") { await new.askedAfter == [1] }
+      open.yield()
+      #expect(model.diff?.document.generation == 1)
+    }
+    #expect(calls.value == ["refresher", "document", "refresher", "document"])
+  }
+
+  /// A reload that stands in for a refused refresh marks the files it changed, as the refresh would have.
+  @Test func aReloadAfterARefusedRefreshMarksChangedFiles() async {
+    let loads = LockIsolated(0)
+    let repository = repository
+    let refresher = ScriptedRefresher([{ Self.update(changing: 0, after: $0, fromGeneration: 9) }])
+    await withDependencies {
+      $0.git = GitClient(locateRepository: { _ in repository }, changedFiles: { _, _ in [] })
+      $0.diff = DiffClient(
+        document: { _, _, following in
+          var document = SampleDiff.document(following: following)
+          // The second load sees file 2 edited.
+          if loads.withValue({ $0 += 1; return $0 }) > 1 {
+            document.files[2].new?.blob = ObjectID(String(repeating: "e", count: 40))
+          }
+          return document
+        },
+        content: { _, _ in throw CancellationError() })
+      $0.highlighter = .preview
+      $0.refresh = RefreshClient { _, _ in refresher }
+      $0.continuousClock = TestClock()
+    } operation: {
+      let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
+      let task = Task { await model.task() }
+      await eventually("the window reloads") { await refresher.askedAfter == [0, 1] }
+      #expect(model.sidebar.updatedFiles.keys.sorted() == [SampleDiff.document.files[2].path])
+      task.cancel()
+      await task.value
+    }
+  }
+
+  /// A reveal while the refresher waits for a change asks it again after the revealed document, so the
+  /// next change applies without a refusal or a reload.
+  @Test func aRevealRestartsTheWaitWithoutAReload() async {
+    let refresher = ScriptedRefresher([
+      { _ in
+        try await Task.sleep(for: .seconds(1_000))
+        throw CancellationError()
+      },
+      // The next document keeps every row of the revealed one.
+      { document in
+        var next = document
+        next.generation += 1
+        return Self.mapping(document, next, document.rows.indices.map { .same($0) })
+      },
+    ])
+    let calls = LockIsolated<[String]>([])
+    await run([refresher], calls: calls) { model in
+      await eventually("the refresher is waited on") { await refresher.askedAfter == [0] }
+      let diff = model.diff!
+      let row = diff.document.rows.indices.first {
+        diff.document.rows[$0].kind == .collapsed && diff.expansions(forCollapsedRow: $0).count == 3
+      }!
+      diff.expand(collapsedRow: row, .first(20))
+      await eventually("the change after the reveal is applied") { await refresher.askedAfter == [0, 1, 2] }
+      #expect(diff.document.generation == 2)
+      #expect(diff.document.revealedLines.isEmpty == false)
+    }
+    #expect(calls.value == ["refresher", "document"])
+  }
+}

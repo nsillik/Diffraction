@@ -27,18 +27,39 @@ The code is in `Sources/Git/Diff` and `Sources/Highlighting`.
 
 - Every file starts with a header row.
 - A text file then has collapsed rows for unchanged regions, and line rows for each hunk.
+- A region of fewer than four unchanged lines (`DiffDocument.shortestCollapsedRegion`) is shown as context rows instead, because a collapsed row is about as tall as one and a half lines.
 - Any other file has one notice row after its header.
 - A line row shows at most one old-side line and one new-side line.
 - A context row shows the same line on both sides.
 - A change row shows a removed line, an added line, or both. A side without a line is filler.
 - A run of removed lines and the run of added lines after it are paired row by row.
-- A pure rename or mode change has no hunks, and shows the whole file as one collapsed row.
-- A collapsed row stores the first hidden line on each side. The count comes from the next hunk or the end of the file.
+- A pure rename or mode change has no hunks, and shows the whole file as one collapsed row, or as context rows if it has fewer than four lines.
+- A collapsed row stores the first hidden line on each side. The count runs to the next row that shows an old-side line, which is the next hunk or a revealed line, or else to the end of the file.
 - Line numbers are 1-based everywhere, as git prints them.
 
 A row is 20 bytes: an id, a file index, two line numbers, and a kind.
 A 100,000-line diff holds about 2 MB of rows.
 Text, colours, and hidden counts are derived, not stored.
+
+## Expanded context
+
+- A document records the unchanged lines the reader chose to show, in `revealedLines`: old-side line numbers per file, as sorted ranges.
+- `revealing(_:)` lays those lines out as context rows, splitting collapsed rows around them. A hidden part shorter than four lines is shown too.
+- Rows outside the split regions keep their ids, and the new rows get fresh ids from `nextRowID`. Hunks and files move with their rows.
+- Revealed lines sit outside every hunk, so a hunk's rows are still exactly git's.
+- A refresh carries revealed lines through the old side's line map, before rows are matched, so revealed rows that show the same lines keep their ids. A line that changed or left is no longer revealed.
+- A reload, which has no line maps, carries them by path and line number (`carryingRevealedLines(from:)`).
+- The window treats a reveal as a new document of its own generation. A refresh built before the reveal is refused, and the window reloads (see [tech stack](tech-stack.md#expandable-context)).
+
+## Ignoring whitespace
+
+- `Repository.ignoresWhitespace` makes a document leave out whitespace changes, as `git diff -w` does, and the document records it in `ignoresWhitespace`.
+- The hunks are worked out from the document's own patch (`IgnoringWhitespace`), not from a second `git diff -w`. A second command would read each working-tree file again, and an agent's write between the two reads would give hunks of one version with line counts of another. Git's `index` line cannot catch that, because git hashes a file and reads its content separately.
+- Within each change block, removed and added lines that are equal once spaces, tabs, carriage returns, vertical tabs, and form feeds are dropped are paired as a longest common subsequence and become unchanged. Hunks are then formed again with three lines of context.
+- This matches `git diff -w` except where git would pair lines across two change blocks, which needs lines that moved as well as changed whitespace, or where it picks a different one of two lines that are equal without whitespace. Both answers show the same number of changed lines. A test compares the two on seeded edits.
+- Each hunk body is read by its line counts, so a blank context line that `diff.suppressBlankEmpty` prints empty is still context.
+- A file whose only changes are whitespace keeps its place with no hunks, and shows as unchanged lines.
+- Context rows can then show lines that differ in whitespace, each side its own text.
 
 ## Identity
 

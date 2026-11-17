@@ -4,7 +4,8 @@ import Foundation
 ///
 /// Within a hunk, a run of removed lines followed by a run of added lines is paired row by row, and the
 /// shorter run gets filler. Unchanged lines between hunks, and after the last one, become one collapsed
-/// row each. Runs off the main actor.
+/// row each, unless there are fewer than ``DiffDocument/shortestCollapsedRegion`` of them, which are shown as
+/// context rows instead. Runs off the main actor.
 public struct DiffDocumentBuilder: Sendable {
   public var comparison: ResolvedComparison
   public var generation: Int
@@ -72,7 +73,7 @@ public struct DiffDocumentBuilder: Sendable {
       let oldLines = Hunk.lines(start: patchHunk.oldStart, count: patchHunk.oldCount)
       let newLines = Hunk.lines(start: patchHunk.newStart, count: patchHunk.newCount)
       if hasBothSides, oldLines.lowerBound > nextOld {
-        appendRow(.collapsed, fileIndex: fileIndex, oldLine: nextOld, newLine: nextNew)
+        appendUnchanged(fileIndex: fileIndex, old: nextOld, new: nextNew, count: oldLines.lowerBound - nextOld)
       }
 
       let hunkStart = rows.count
@@ -116,7 +117,7 @@ public struct DiffDocumentBuilder: Sendable {
     }
 
     if hasBothSides, let old, old.lineCount >= nextOld {
-      appendRow(.collapsed, fileIndex: fileIndex, oldLine: nextOld, newLine: nextNew)
+      appendUnchanged(fileIndex: fileIndex, old: nextOld, new: nextNew, count: old.lineCount + 1 - nextOld)
     }
 
     files.append(
@@ -138,6 +139,17 @@ public struct DiffDocumentBuilder: Sendable {
 
   public func build() -> DiffDocument {
     DiffDocument(comparison: comparison, generation: generation, files: files, rows: rows, nextRowID: nextRowID)
+  }
+
+  /// A region of unchanged lines outside the hunks: one collapsed row, or context rows when it is short.
+  private mutating func appendUnchanged(fileIndex: Int, old: Int, new: Int, count: Int) {
+    guard count < DiffDocument.shortestCollapsedRegion else {
+      appendRow(.collapsed, fileIndex: fileIndex, oldLine: old, newLine: new)
+      return
+    }
+    for offset in 0..<count {
+      appendRow(.context, fileIndex: fileIndex, oldLine: old + offset, newLine: new + offset)
+    }
   }
 
   private mutating func appendRow(_ kind: DiffRow.Kind, fileIndex: Int, oldLine: Int? = nil, newLine: Int? = nil) {
