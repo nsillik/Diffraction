@@ -162,7 +162,7 @@ The code is `WordDiff` and the word changes in `DiffViewModel`.
 - A pair whose non-whitespace text is less than 30% shared gets no word highlights, because the whole line changed.
 - Lines over 1,000 UTF-16 units get none, and a comparison table is limited to 160,000 token pairs.
 - With whitespace ignored, whitespace tokens are left out before comparing.
-- Each file is compared once both sides' text is loaded, in one task off the main actor, and the result is kept by the file's two blob ids and the whitespace setting. It is released with the text it came from.
+- Each file is compared once both sides' text is loaded, in one task off the main actor that yields every 256 pairs, and the result is kept by the file's two blob ids and the whitespace setting. It is released with the text it came from.
 - A side's word changes are part of its text key, so a row redraws when they arrive. A previous version shown while new text loads gets none.
 - The renderer fills each range with a rounded tint and underlines it in the colour of the gutter's `+` or `−`.
 - The tints are part of the highlighter's theme, so every syntax colour is checked against them. Contrast with the dark syntax colours leaves the dark tints little room to differ from the line's, and the underline carries the change in every appearance. It also keeps colour from carrying meaning alone.
@@ -177,6 +177,8 @@ The code is `WordDiff` and the word changes in `DiffViewModel`.
 - A collapsed row's label and buttons are one bitmap. Drawing and hit-testing share one layout function, so a click lands on the button that is drawn.
 - A cursor on a row that spans both sides has its bar at the row's leading edge, clear of the buttons.
 - A refresh job that started before a reveal returns a mapping from the generation before it. The window refuses it, as it refuses any stale mapping, and then reloads, because the job's changes are on disk and the refresher has counted them as shown. Before milestone 4 a refused update was dropped until the next change.
+- That reload marks the files it changed in the sidebar, by blob and status, as the refresh would have. It does not prefetch, so an edited file can show placeholders for a moment.
+- Replacing the refresher, for the whitespace toggle or a pinned base, ends the loop's wait on the old one and reloads. The loop waits for that reload, then asks the new refresher, so the old one's next job is never run and refused.
 
 Benchmark runs on 2026-11-16 measured both features at 100,020 diff lines in 125 files (105,595 rows), in Release, on the M4 Max, at load averages of 5 to 23.
 

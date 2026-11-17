@@ -147,7 +147,6 @@ Shift-arrow extends a range in standard mode.
 - A mouse selection also stays on the side where it started.
 - Copying skips filler, headers, collapsed rows, and notices. A line range copies whole lines.
 - Space and Shift-Space scroll by a page.
-- Return on a collapsed row shows its hidden lines.
 
 | Command | Shortcut |
 |---|---|

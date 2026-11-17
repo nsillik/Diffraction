@@ -61,6 +61,14 @@ final class ComparisonWindowModel {
   @ObservationIgnored @Dependency(\.continuousClock) var clock
   /// Created before the first document loads, so changes made during that load are not lost.
   @ObservationIgnored private var refresher: (any DocumentRefresher)?
+  /// The refresh loop's wait on the refresher, cancelled when the refresher is replaced, so the old one's
+  /// next job does not run and get refused.
+  @ObservationIgnored private var refreshWait: Task<DocumentUpdate, any Error>?
+  /// Counts replaced refreshers, so the loop can tell a cancelled wait from its own cancellation.
+  @ObservationIgnored private var refreshersReplaced = 0
+  /// The reload that follows replacing the refresher. The loop waits for it, so it asks the new refresher
+  /// after the new document.
+  @ObservationIgnored private var replacementReload: Task<Void, Never>?
   @ObservationIgnored private let documentLoaded: AsyncStream<Void>
   @ObservationIgnored private let documentLoadedContinuation: AsyncStream<Void>.Continuation
   @ObservationIgnored private let reviewCreated: AsyncStream<Void>
@@ -297,8 +305,20 @@ final class ComparisonWindowModel {
         continue
       }
       let previous = diff.document
+      let replaced = refreshersReplaced
       do {
-        let update = try await Self.next(refresher, after: previous)
+        let wait = Task { try await Self.next(refresher, after: previous) }
+        refreshWait = wait
+        let update = try await withTaskCancellationHandler {
+          try await wait.value
+        } onCancel: {
+          wait.cancel()
+        }
+        // A refresher replaced while its job ran built this from the old settings.
+        guard refreshersReplaced == replaced else {
+          await replacementReload?.value
+          continue
+        }
         let received = ContinuousClock.now
         await diff.prefetch(for: update)
         // A drag keeps its anchor as a row of the document on screen, so the swap waits for the mouse.
@@ -316,9 +336,16 @@ final class ComparisonWindowModel {
           // The document on screen changed during the job, such as when the reader showed hidden lines.
           // The job's changes are on disk, so a reload shows them rather than waiting for the next change.
           logger.info("Refused a refresh from generation \(update.mapping.fromGeneration); showing \(diff.document.generation), reloading")
+          let shown = diff.document
           await load()
+          documentDidReload(from: shown)
         }
       } catch is CancellationError {
+        // Only the wait was cancelled, because the refresher was replaced: wait on the new one.
+        if !Task.isCancelled, refreshersReplaced != replaced {
+          await replacementReload?.value
+          continue
+        }
         return
       } catch let error as RefreshError {
         logger.error("Live updates stopped: \(String(describing: error), privacy: .public)")
@@ -345,8 +372,7 @@ final class ComparisonWindowModel {
     guard Self.followsHEAD(comparison), var repository, repository.pinnedBase != base else { return }
     repository.pinnedBase = base
     self.repository = repository
-    refresher = refreshClient.refresher(repository, comparison)
-    await load()
+    await replaceRefresherAndReload(refreshClient.refresher(repository, comparison))
   }
 
   /// Shows or hides whitespace changes. The refresher is replaced so that its jobs agree, and the window
@@ -356,13 +382,37 @@ final class ComparisonWindowModel {
     guard var repository else { return }
     repository.ignoresWhitespace = ignoresWhitespace
     self.repository = repository
-    refresher = refreshClient.refresher(repository, comparison)
-    await load()
+    await replaceRefresherAndReload(refreshClient.refresher(repository, comparison))
   }
 
   /// Starts live updates again after they stopped, by reloading, which also catches up on changes.
   func liveUpdatesRetryTapped() async {
     await load()
+  }
+
+  /// Uses a new refresher from now on, ends the refresh loop's wait on the old one, and reloads. The loop
+  /// waits for the reload, then asks the new refresher.
+  private func replaceRefresherAndReload(_ new: any DocumentRefresher) async {
+    refresher = new
+    refreshersReplaced += 1
+    refreshWait?.cancel()
+    refreshWait = nil
+    let reload = Task { await load() }
+    replacementReload = reload
+    await reload.value
+  }
+
+  /// Marks the files a reload changed, as a refresh would, when the reload stands in for a refused refresh.
+  /// A reload has no row mapping, so a file changed if either side's blob, its status, or its rows differ.
+  private func documentDidReload(from previous: DiffDocument) {
+    guard let document = diff?.document else { return }
+    let before = Dictionary(previous.files.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+    let marked = document.files.filter { file in
+      guard let old = before[file.path] else { return true }
+      return old.old?.blob != file.old?.blob || old.new?.blob != file.new?.blob || old.status != file.status
+        || old.content != file.content
+    }.map(\.path)
+    markUpdated(marked)
   }
 
   /// Updates the sidebar after a refresh: its files, and a mark on each file that changed.
@@ -381,7 +431,11 @@ final class ComparisonWindowModel {
       updated.insert(previous.files[previous.rows[index].fileIndex].path)
     }
     let present = Set(document.files.map(\.path))
-    let marked = updated.filter(present.contains).sorted()
+    markUpdated(updated.filter(present.contains).sorted())
+  }
+
+  /// Marks files in the sidebar for ``updateMarkDuration``.
+  private func markUpdated(_ marked: [String]) {
     guard !marked.isEmpty else { return }
     let marks = sidebar.markUpdated(marked)
     let clock = clock

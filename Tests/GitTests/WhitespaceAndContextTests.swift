@@ -4,6 +4,19 @@ import Testing
 @testable import Git
 
 /// Ignoring whitespace, and revealed lines across a real refresh.
+/// A small seedable generator, so each case edits the same way every run.
+struct SeededRandom {
+  var state: UInt64
+  init(seed: UInt64) { state = seed }
+  mutating func next() -> UInt64 {
+    state &+= 0x9E37_79B9_7F4A_7C15
+    var z = state
+    z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+    z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+    return z ^ (z >> 31)
+  }
+}
+
 @Suite struct WhitespaceAndContextTests {
   @Test func ignoringWhitespaceKeepsOnlyRealChanges() async throws {
     let repo = try await TestRepository()
@@ -46,6 +59,79 @@ import Testing
     #expect(!full.ignoresWhitespace)
     #expect(full.file("mixed.txt")?.hunks.count == 2)
     #expect(full.file("spaces.txt")?.hunks.count == 1)
+  }
+
+  // MARK: Hunks without whitespace changes
+
+  /// One file's patch, as `diff-index -p --full-index` prints it.
+  func patch(_ hunks: String) throws -> FilePatch {
+    let blob = String(repeating: "a", count: 40)
+    let text = "diff --git a/a.txt b/a.txt\nindex \(blob)..\(String(repeating: "b", count: 40)) 100644\n--- a/a.txt\n+++ b/a.txt\n\(hunks)"
+    return try #require(try PatchParser.parse(Data(text.utf8)).first)
+  }
+
+  @Test func reindentedLinesBecomeUnchanged() throws {
+    // Lines 4 and 5 are reindented, and line 6 really changes.
+    let hunks = IgnoringWhitespace.hunks(
+      of: try patch("@@ -1,9 +1,9 @@\n one\n two\n three\n-four\n-five\n-six\n+  four\n+\tfive \n+SIX\n seven\n eight\n nine\n"))
+    #expect(hunks.count == 1)
+    // Context trimmed to three lines around the one change left.
+    #expect(hunks[0].oldStart == 3 && hunks[0].newStart == 3)
+    #expect(hunks[0].lines == [.context, .context, .context, .removed, .added, .context, .context, .context])
+    #expect(hunks[0].oldCount == 7 && hunks[0].newCount == 7)
+  }
+
+  @Test func aHunkOfOnlyWhitespaceChangesIsDropped() throws {
+    let hunks = IgnoringWhitespace.hunks(of: try patch("@@ -1,3 +1,3 @@\n one\n-two\n+  two\n three\n"))
+    #expect(hunks.isEmpty)
+  }
+
+  @Test func changesFarApartInOneHunkSplit() throws {
+    // Two real changes, at lines 1 and 10, with eight reindented lines between.
+    var text = "@@ -1,13 +1,13 @@\n-first\n+FIRST\n"
+    text += (2...9).map { "-line \($0)\n" }.joined() + (2...9).map { "+  line \($0)\n" }.joined()
+    text += "-tenth\n+TENTH\n eleven\n twelve\n thirteen\n"
+    let hunks = IgnoringWhitespace.hunks(of: try patch(text))
+    #expect(hunks.map(\.oldStart) == [1, 7])
+    #expect(hunks.map(\.oldCount) == [4, 7])
+    #expect(hunks[1].lines == [.context, .context, .context, .removed, .added, .context, .context, .context])
+  }
+
+  @Test func anInsertionKeepsGitsStartForAnEmptySide() throws {
+    // A reindented line, then a real insertion, at the start of a file.
+    let hunks = IgnoringWhitespace.hunks(of: try patch("@@ -1,2 +1,3 @@\n-one\n+new\n+ one\n two\n"))
+    #expect(hunks.count == 1)
+    #expect(hunks[0].lines == [.added, .context, .context])
+    #expect(hunks[0].oldStart == 1 && hunks[0].oldCount == 2 && hunks[0].newStart == 1 && hunks[0].newCount == 3)
+  }
+
+  /// The hunks match `git diff -w`'s for edits that mix reindenting, changing, inserting, and deleting.
+  @Test(arguments: 1...24)
+  func hunksMatchGitDiffIgnoringWhitespace(_ seed: UInt64) async throws {
+    let repo = try await TestRepository()
+    let base = (1...120).map { "line \($0) = value(\($0))" }
+    try repo.write("a.txt", base.joined(separator: "\n") + "\n")
+    try await repo.commitAll()
+    var random = SeededRandom(seed: seed)
+    var edited = base
+    for _ in 0..<12 {
+      let index = Int(random.next() % UInt64(edited.count))
+      switch random.next() % 4 {
+      case 0: edited[index] = "    " + edited[index].trimmingCharacters(in: .whitespaces)
+      case 1: edited[index] = "changed \(random.next() % 1000)"
+      case 2: edited.insert("inserted \(random.next() % 1000)", at: index)
+      default: edited.remove(at: index)
+      }
+    }
+    try repo.write("a.txt", edited.joined(separator: "\n") + "\n")
+    let full = try PatchParser.parse(Data(try await repo.run("diff-index", "-p", "--full-index", "HEAD", "--").utf8))
+    let git = try PatchParser.parse(Data(try await repo.run("diff-index", "-p", "-w", "--full-index", "HEAD", "--").utf8))
+    let ours = full.first.map(IgnoringWhitespace.hunks(of:)) ?? []
+    let theirs = git.first?.hunks ?? []
+    func shape(_ hunks: [DiffDocumentBuilder.PatchHunk]) -> [String] {
+      hunks.map { "\($0.oldStart),\($0.oldCount) \($0.newStart),\($0.newCount) \($0.lines.map { "\($0.rawValue)" }.joined())" }
+    }
+    #expect(shape(ours) == shape(theirs))
   }
 
   /// Rename detection runs before `-w` compares lines, so a renamed file pairs the same way in both patches

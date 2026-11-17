@@ -54,8 +54,10 @@ Text, colours, and hidden counts are derived, not stored.
 ## Ignoring whitespace
 
 - `Repository.ignoresWhitespace` makes a document leave out whitespace changes, as `git diff -w` does, and the document records it in `ignoresWhitespace`.
-- The loader runs the full patch and a `-w` patch at the same time. Files, blob ids, line counts, and rebuilt new sides come from the full patch, and only the hunks from the `-w` patch.
-- Plumbing leaves a file whose only changes are whitespace out of the `-w` patch, so it keeps its place with no hunks, and shows as unchanged lines.
+- The hunks are worked out from the document's own patch (`IgnoringWhitespace`), not from a second `git diff -w`. A second command would read each working-tree file again, and an agent's write between the two reads would give hunks of one version with line counts of another. Git's `index` line cannot catch that, because git hashes a file and reads its content separately.
+- Within each change block, removed and added lines that are equal once spaces, tabs, carriage returns, vertical tabs, and form feeds are dropped are paired as a longest common subsequence and become unchanged. Hunks are then formed again with three lines of context.
+- This matches `git diff -w` except where git would pair lines across two change blocks, which needs lines that moved as well as changed whitespace. A test compares the two on seeded edits.
+- A file whose only changes are whitespace keeps its place with no hunks, and shows as unchanged lines.
 - Context rows can then show lines that differ in whitespace, each side its own text.
 
 ## Identity

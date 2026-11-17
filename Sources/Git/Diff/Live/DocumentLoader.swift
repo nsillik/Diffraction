@@ -337,30 +337,19 @@ extension Git {
         configuration + command + ["-p", "--diff-filter=u"] + options + trees + ["--"]
           + paths.map { ":(top,literal,exclude)\($0)" }
       }
-      // Without whitespace changes, git's hunks say which lines changed. The full patch still rebuilds new
-      // sides and counts lines, because `-w` hunks cannot. Plumbing leaves a file whose only changes are
-      // whitespace out of the `-w` patch, so it keeps its place with no hunks. The two run at once.
-      let ignoresWhitespace = repository.ignoresWhitespace
-      func loadPatches(excluding paths: [String]) async throws -> (patch: Data, whitespace: Data) {
-        let arguments = patchArguments(excluding: paths)
-        async let patch = output(arguments, in: repository)
-        async let whitespace = ignoresWhitespace ? output(Git.ignoringWhitespace(arguments), in: repository) : Data()
-        return try await (patch, whitespace)
-      }
       var patchData: Data
-      var whitespaceData: Data
       do {
-        (patchData, whitespaceData) = try await loadPatches(excluding: excluded)
+        patchData = try await output(patchArguments(excluding: excluded), in: repository)
       } catch {
         // A failing LFS filter fails the whole command. Leave LFS files out and show them as notices.
-        guard lfs == .pointerFilter else { throw Git.typed(error) }
+        guard lfs == .pointerFilter else { throw error }
         let lfsPaths = await lfsFiltered(changed.map(\.file.path), in: repository)
-        guard !lfsPaths.isEmpty else { throw Git.typed(error) }
+        guard !lfsPaths.isEmpty else { throw error }
         for entry in changed where lfsPaths.contains(entry.file.path) && !excluded.contains(entry.file.path) {
           notices.append(rawFile(entry, content: .unavailable))
           excluded += Git.paths(of: entry)
         }
-        (patchData, whitespaceData) = try await loadPatches(excluding: excluded)
+        patchData = try await output(patchArguments(excluding: excluded), in: repository)
       }
       timings.git = gitStart.duration(to: clock.now)
       timings.patchBytes = patchData.count
@@ -368,12 +357,11 @@ extension Git {
       let parseStart = clock.now
       patches = PatchParser.mergeTypeChanges(try PatchParser.parse(patchData))
       patchData = Data()
+      // Without whitespace changes, the hunks come from the same patch, so they describe the same version
+      // of each file as its line counts and rebuilt new side (see ``IgnoringWhitespace``).
       var whitespaceHunks: [String: [DiffDocumentBuilder.PatchHunk]] = [:]
       if repository.ignoresWhitespace {
-        for patch in PatchParser.mergeTypeChanges(try PatchParser.parse(whitespaceData)) {
-          whitespaceHunks[patch.path] = patch.hunks
-        }
-        whitespaceData = Data()
+        for patch in patches { whitespaceHunks[patch.path] = IgnoringWhitespace.hunks(of: patch) }
       }
       timings.parse = parseStart.duration(to: clock.now)
 
@@ -382,7 +370,7 @@ extension Git {
       entries = try await measureAndCount(files, sizes: sizes, catFile: catFile, cache: cache) + notices
       if repository.ignoresWhitespace {
         for index in entries.indices where entries[index].hunks != nil {
-          entries[index].hunks = whitespaceHunks[entries[index].path] ?? []
+          entries[index].hunks = whitespaceHunks[entries[index].path] ?? entries[index].hunks
         }
       }
       timings.contents = contentsStart.duration(to: clock.now)
@@ -421,13 +409,6 @@ extension Git {
     timings.build = buildStart.duration(to: clock.now)
     timings.total = start.duration(to: clock.now)
     return (document, timings)
-  }
-
-  /// Patch arguments that leave out whitespace changes: `-w` right after `-p`.
-  static func ignoringWhitespace(_ arguments: [String]) -> [String] {
-    var arguments = arguments
-    arguments.insert("-w", at: arguments.firstIndex(of: "-p").map { $0 + 1 } ?? arguments.count)
-    return arguments
   }
 
   /// A file ready for the builder: text with hunks, or another kind of content.

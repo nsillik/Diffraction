@@ -82,4 +82,56 @@ extension LiveRefreshTests {
     }
     #expect(calls.value == ["refresher", "document", "document"])
   }
+
+  /// Replacing the refresher ends the wait on the old one, so its next job is never run and refused.
+  @Test func togglingWhitespaceEndsTheOldRefreshersWait() async {
+    let (opened, open) = AsyncStream.makeStream(of: Void.self)
+    let old = ScriptedRefresher([
+      { document in
+        for await _ in opened { break }
+        try Task.checkCancellation()
+        return Self.update(changing: 0, after: document)
+      }
+    ])
+    let new = ScriptedRefresher([])
+    let calls = LockIsolated<[String]>([])
+    await run([old, new], calls: calls) { model in
+      await eventually("the old refresher is waited on") { await old.askedAfter == [0] }
+      await model.whitespaceToggled()
+      await eventually("the new refresher is waited on") { await new.askedAfter == [1] }
+      open.yield()
+      #expect(model.diff?.document.generation == 1)
+    }
+    #expect(calls.value == ["refresher", "document", "refresher", "document"])
+  }
+
+  /// A reload that stands in for a refused refresh marks the files it changed, as the refresh would have.
+  @Test func aReloadAfterARefusedRefreshMarksChangedFiles() async {
+    let loads = LockIsolated(0)
+    let repository = repository
+    let refresher = ScriptedRefresher([{ Self.update(changing: 0, after: $0, fromGeneration: 9) }])
+    await withDependencies {
+      $0.git = GitClient(locateRepository: { _ in repository }, changedFiles: { _, _ in [] })
+      $0.diff = DiffClient(
+        document: { _, _, following in
+          var document = SampleDiff.document(following: following)
+          // The second load sees file 2 edited.
+          if loads.withValue({ $0 += 1; return $0 }) > 1 {
+            document.files[2].new?.blob = ObjectID(String(repeating: "e", count: 40))
+          }
+          return document
+        },
+        content: { _, _ in throw CancellationError() })
+      $0.highlighter = .preview
+      $0.refresh = RefreshClient { _, _ in refresher }
+      $0.continuousClock = TestClock()
+    } operation: {
+      let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
+      let task = Task { await model.task() }
+      await eventually("the window reloads") { await refresher.askedAfter == [0, 1] }
+      #expect(model.sidebar.updatedFiles.keys.sorted() == [SampleDiff.document.files[2].path])
+      task.cancel()
+      await task.value
+    }
+  }
 }

@@ -538,7 +538,9 @@ public final class DiffViewModel {
     var changes = WordChanges()
     // A UTF-8 line has at least as many bytes as UTF-16 units, and at most three bytes per unit.
     let byteLimit = WordDiff.maximumLineLength * 3
-    for pair in pairs {
+    for (index, pair) in pairs.enumerated() {
+      // Long files take turns with other work on the cooperative pool, and stop when cancelled.
+      if index % 256 == 255 { await Task.yield() }
       if Task.isCancelled { break }
       guard pair.old <= old.lineCount, pair.new <= new.lineCount,
         old.lineBytes(pair.old).count <= byteLimit, new.lineBytes(pair.new).count <= byteLimit,
