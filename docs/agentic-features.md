@@ -110,7 +110,7 @@ The rules apply in order, and the first match wins.
 
 #### How milestone 2 builds it
 
-Milestone 2 applies rules 1, 2, 3, and 6, in `Reanchoring` in `Sources/ReviewStore/Anchoring`. Rules 4 and 5 arrive in milestone 3, and slot in before rule 6.
+Milestone 2 applies rules 1, 2, 3, and 6, in `Reanchoring` in `Sources/ReviewStore/Anchoring`. Milestone 3 adds rules 4 and 5 before rule 6 (see below).
 
 - Rule 0 comes first: a version with the same blob id keeps the same lines.
 - Rule 1 needs every line to survive, exactly or ignoring whitespace. Lines that survive but now lie apart are moved if the exact block is found once elsewhere, and changed otherwise, spanning the survivors.
@@ -124,7 +124,26 @@ Milestone 2 applies rules 1, 2, 3, and 6, in `Reanchoring` in `Sources/ReviewSto
 - An outdated thread leaves the diff and stays in the inspector, where opening it shows the lines it was written on and the whole thread.
 - An open composer follows its lines the same way. If they go, it stays where they were, marked Outdated, with its text and focus.
 - A comment whose stored version cannot be read is outdated, because it cannot be placed surely.
-- Renames are not followed yet: a comment whose path leaves the diff is outdated.
+- Milestone 3 follows renames (see below).
+
+#### How milestone 3 builds it
+
+- Rule 4 needs every line of the range to have been removed in place, with the replacement at most 4 × lines + 8 lines long. Each significant line of the range takes its best Dice bigram similarity, ignoring whitespace, to a replacement line. The mean must be at least 0.5, and the comment spans the replacement lines that matched at 0.5 or more.
+- Rule 5 needs a block of at least 40 identifier characters, as `git blame -C` does. It must appear exactly once, ignoring whitespace, in exactly one other changed file on the comment's side, and not in that file's base. A second file, a second copy, or a copy already in the base finds nothing.
+- Rule 5 searches the other changed files' new sides, so the window loads them only when an outdated new-side comment carries enough to be followed, and never caches that outcome. Old-side comments sit on the pinned base, which cannot move.
+- A comment that moved to another file sits and is described in that file, as Moved. The agent's `show_review` names the file too.
+- A comment follows its file through a rename: on the new side by git's rename pairing against the base, and on the old side by the base path. A file renamed between refreshes that was not in the base is followed by rule 5, if its block is long enough.
+- The app and `diffraction mcp` share `DiffDocument.fileIndex(following:side:)` and the same rules, so an agent sees the comment where the user does.
+
+An opt-in test replays the spike's synthetic sets, ported with their seeds, against these rules. Set `TEST_RUNNER_DIFFRACTION_REANCHOR_CORPUS` to the spike's swift-syntax clone to run it (`ReanchoringCorpusTests`).
+
+| Set, 600 cases each | Correct | Wrong anchor | Wrongly outdated |
+|---|---|---|---|
+| Development (spike: 571, 0, 29) | 572 | 0 | 28 |
+| Held out (spike: 567, 0, 33) | 570 | 0 | 30 |
+
+- Every case of moveAndEdit stays outdated, by design, as in the spike.
+- The real-history set was not replayed, because it needs the spike's blind labels re-run against these rules.
 
 #### The pinned base, as milestone 2 builds it
 
@@ -186,9 +205,10 @@ The code is `ChangesSince` in `Sources/ReviewStore/Snapshots`, and `ChangesSince
 
 - **Review › Show Changes Since Last Round** (⌥⌘R), or the toolbar's clock toggle, shows the changes since the latest round in place of the review's diff. The same command, or Show Whole Review in the banner, goes back.
 - The diff on screen is snapshotted the way a send snapshots it, into the review's folder. Git then diffs the round's tree against that tree with `diff-tree`, so the changes are git's own diff, and they load, highlight, and navigate like any other.
-- Git reads the review's folder as `GIT_OBJECT_DIRECTORY`, with the repository's objects as alternates (`Repository.objectDirectory`). Nothing is written into the repository.
-- Each comparison writes the current versions of changed files into the review's folder, as a send would. Objects are content-addressed, so only new versions are written, and they go when the review is deleted.
-- A path either round could not keep, such as a binary that changed between display and Send, is not compared. The round's entry is set to the current one, so git never reads the missing object, and the banner lists the path.
+- Git reads the review's object folders first, with the repository's objects as the last alternate. Nothing is written into the repository.
+- Each comparison writes the snapshot of the code now into a scratch object folder in the temporary folder, not the review's. Git reads the scratch folder, then the review's folder, then the repository's objects (`Repository.objectDirectories`).
+- A comparison's scratch folder is deleted once a newer comparison has replaced it and one more has followed, so loads still reading it can finish, and when the view closes. The review's folder never grows while the view is open.
+- A path either round could not keep, such as a binary that changed between display and Send, is not compared. The round's entry is set to the current one, so git never reads the missing object, and the banner lists the path. A collapsed untracked folder is in neither tree, and the banner lists it too.
 - The comparison follows the review's diff: it runs again after each refresh and after each send, always against the latest round. One runs at a time, and changes that arrive meanwhile run one more.
 - The banner names the round and when it was sent, and adds the round's labels: the agent was working, files changed after the user last looked, and paths not compared.
 - The sidebar lists the changed files. Comments belong to the review's diff, so this diff offers none, and picking a thread in the inspector goes back to the review.
@@ -477,7 +497,7 @@ A plugin monitor is a possible backup path if the inbox format changes, but it i
 - **Relinking**: decide how a review finds its repo after the repo directory moves, for example by root commit and remote URL.
 - **Large rounds**: the Swift writer was measured at 23 changed files; measure a round of hundreds of files, and decide whether to pack a long review's loose objects.
 - **Sandboxed CLI**: check whether a sandboxed shell command can post the cross-process change notification.
-- **Re-anchoring labels**: the real-history test set was labelled by model agents; tune further only against a fresh, human-checked set.
+- **Re-anchoring labels**: the real-history test set was labelled by model agents; tune further only against a fresh, human-checked set, and replay it against milestone 3's rules.
 - **Hidden anchors**: a comment anchored inside a collapsed region should force that context open; this is not built.
 - **Second round**: test the flow where the user answers a reply and the agent re-reads one thread.
 - **Large reviews**: `show_review` allows results up to 200,000 characters; a review larger still is saved to a file by Claude Code. Decide whether to split very large reviews.
