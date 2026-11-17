@@ -55,6 +55,11 @@ final class WindowReviewModelTests {
   /// Fake Claude Code sessions. No test lists or messages a real one.
   let sessions = FakeSessions()
   let clock = TestClock()
+  /// Snapshot requests, recorded instead of written.
+  let snapshotRequests = LockIsolated<[SnapshotRequest]>([])
+  /// Set to make the next snapshots fail.
+  let snapshotFailure = LockIsolated<(any Error)?>(nil)
+  nonisolated static let snapshotTree = ObjectID(String(repeating: "c", count: 40))
 
   /// A review model and its diff, with the store and a fixed clock.
   func make(at seconds: TimeInterval = 1_800_000_000) -> (WindowReviewModel, DiffViewModel) {
@@ -72,6 +77,11 @@ final class WindowReviewModelTests {
       $0.highlighter = .preview
       $0.agentSessions = sessions.client
       $0.continuousClock = clock
+      $0.snapshots = SnapshotClient { [snapshotRequests, snapshotFailure] request in
+        if let failure = snapshotFailure.value { throw failure }
+        snapshotRequests.withValue { $0.append(request) }
+        return SnapshotResult(tree: Self.snapshotTree, contentNotKept: [])
+      }
     } operation: {
       let diff = DiffViewModel(document: document, repository: repository)
       let review = WindowReviewModel(key: ReviewKey(repository: repository, comparison: .workingTree))

@@ -95,6 +95,14 @@ public struct DocumentUpdate: Sendable {
 public protocol DocumentRefresher: Sendable {
   /// Waits for the repository to change, then returns the next document and its mapping from `document`.
   func next(after document: DiffDocument) async throws -> DocumentUpdate
+  /// Working-tree paths that changed after the document on screen was computed: changes waiting for a job,
+  /// and those a running job covers whose document is not on screen yet. A round records them, as edits the
+  /// user had not seen when they sent it (see docs/agentic-features.md, "Consistency").
+  func unseenChanges() async -> [String]
+}
+
+extension DocumentRefresher {
+  public func unseenChanges() async -> [String] { [] }
 }
 
 /// Starts a refresher for a window. The live value is ``LiveDocumentRefresher`` over FSEvents.

@@ -107,13 +107,20 @@ enum DevelopmentDriver {
     var lines = ["Session button: \(review.targetDescription)"]
     switch review.lastSend {
     case let .pushed(round, session)?:
-      lines.append("Footer: " + SidebarView.pushedText(round: round, session: session, state: review.deliveryState))
+      lines.append(
+        "Footer: "
+          + SidebarView.pushedText(
+            round: round, session: session, state: review.deliveryState, agentWasBusy: review.lastRoundAgentWasBusy))
     case let .copied(round, _, reason)?:
       lines.append("Footer: Round \(round) sent. The prompt is on the clipboard. \(reason.explanation)")
     case let .failed(message)?: lines.append("Footer: \(message)")
     case nil: lines.append("Footer: nothing sent")
     }
     lines.append("Delivery state: \(review.deliveryState.map { "\($0)" } ?? "none")")
+    for round in review.roundSummaries {
+      lines.append("Round \(round.number): \(round.delivery); \(round.pickedUp ?? "not picked up"); \(round.commentCount) comments")
+      lines += round.notes.map { "  \($0)" }
+    }
     try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
   }
 
@@ -320,7 +327,8 @@ enum DevelopmentDriver {
     guard let review = model.review else { return }
     let view = NSHostingView(
       rootView: ReviewInspector(
-        threads: review.threads, problem: review.problem, select: { _ in }, commentOnReview: {}
+        threads: review.threads, rounds: review.roundSummaries, problem: review.problem, select: { _ in },
+        commentOnReview: {}
       ).frame(width: 300, height: 700))
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 300, height: 700), styleMask: [.titled], backing: .buffered, defer: false)

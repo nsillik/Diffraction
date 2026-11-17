@@ -17,6 +17,10 @@ public actor LiveDocumentRefresher: DocumentRefresher {
   private let holder: ContentRetention.Holder?
   /// When the first change not yet covered by a job arrived. Non-nil means a job is due.
   private var firstPending: ContinuousClock.Instant?
+  /// Working-tree paths of changes no job covers yet.
+  private var pendingPaths: Set<String> = []
+  /// Paths the latest job covered, until its document is the one on screen.
+  private var jobPaths: Set<String> = []
   private var streamEnded = false
   private var repositoryMoved = false
   private var waiter: Waiter?
@@ -56,6 +60,8 @@ public actor LiveDocumentRefresher: DocumentRefresher {
     // Before waiting: what the job will need from this document, such as its untracked files, must not
     // depend on a shared cache that can be evicted meanwhile.
     remember?(document)
+    // The document given is on screen, so the job that built it covered changes the user can now see.
+    jobPaths = []
     // The document passed in is the one on screen: what it shows stays, and what the window showed before
     // and no longer does can leave the caches.
     if let retention, let holder { retention.hold(document.blobs, by: holder) }
@@ -74,6 +80,8 @@ public actor LiveDocumentRefresher: DocumentRefresher {
       try await Task.sleep(until: first + delay, clock: .continuous)
       // Changes from here on are not covered by this job, and make the next call start at once.
       firstPending = nil
+      jobPaths.formUnion(pendingPaths)
+      pendingPaths = []
       do {
         return try await update(document)
       } catch {
@@ -81,19 +89,37 @@ public actor LiveDocumentRefresher: DocumentRefresher {
         // cancellation reports its own failure, which is not the caller's concern.
         if error is CancellationError || Task.isCancelled {
           firstPending = min(firstPending ?? first, first)
+          returnJobPaths()
           throw CancellationError()
         }
         attempts += 1
-        if attempts >= Self.maximumAttempts { throw error }
+        if attempts >= Self.maximumAttempts {
+          returnJobPaths()
+          throw error
+        }
         // A file caught mid-write can fail git. If changes arrived during the job, run again after them.
         if firstPending != nil { continue }
         // Otherwise retry once, after a pause, before the window sees the error.
-        guard !retried else { throw error }
+        guard !retried else {
+          returnJobPaths()
+          throw error
+        }
         retried = true
         try await Task.sleep(for: Self.retryPause)
         firstPending = .now
       }
     }
+  }
+
+  // Async, so that it, not the protocol's default, answers callers and the protocol alike.
+  public func unseenChanges() async -> [String] {
+    pendingPaths.union(jobPaths).sorted()
+  }
+
+  /// A job whose document will not be shown leaves its paths unseen.
+  private func returnJobPaths() {
+    pendingPaths.formUnion(jobPaths)
+    jobPaths = []
   }
 
   /// Changes the delay for later jobs. For tests.
@@ -113,6 +139,8 @@ public actor LiveDocumentRefresher: DocumentRefresher {
 
   private func record(_ change: RepositoryChange) {
     if change.kind == .rootChanged { repositoryMoved = true }
+    // Git's own state, such as the index, is not a file the user reads.
+    pendingPaths.formUnion(change.paths.filter { !$0.hasPrefix(".git/") && $0 != ".git" })
     if firstPending == nil { firstPending = change.time }
     waiter?.continuation.resume()
     waiter = nil

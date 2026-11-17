@@ -36,14 +36,23 @@ public struct ObjectStore: Sendable {
   public func writeBlob(_ bytes: [UInt8], format: ObjectFormat, into directory: URL) throws(ObjectStoreError)
     -> ObjectID
   {
-    let id = ObjectStore.blobID(bytes, format: format)
+    try writeObject(type: "blob", bytes, format: format, into: directory)
+  }
+
+  /// Writes an object of a type, such as `tree`, and returns its id. One that is already there is not written
+  /// again.
+  @discardableResult
+  public func writeObject(
+    type: String, _ bytes: [UInt8], format: ObjectFormat, into directory: URL
+  ) throws(ObjectStoreError) -> ObjectID {
+    let id = GitHash.objectID(type: type, bytes, like: ObjectStore.example(format))
     let path = objectPath(id, in: directory)
     var info = stat()
     if lstat(path, &info) == 0 { return id }
 
     let folder = (path as NSString).deletingLastPathComponent
     try makeDirectories(folder)
-    let compressed = try ObjectStore.deflate(header: ObjectStore.header(count: bytes.count), body: bytes)
+    let compressed = try ObjectStore.deflate(header: Array("\(type) \(bytes.count)".utf8) + [0], body: bytes)
 
     // Write a temporary file beside the object, then rename it into place, so a reader never sees half an
     // object. Another process writing the same blob at once renames identical bytes over it, which is fine.
@@ -127,8 +136,18 @@ public struct ObjectStore: Sendable {
   }
 
   static func blobID(_ bytes: [UInt8], format: ObjectFormat) -> ObjectID {
-    // GitHash picks SHA-256 when its example id has 64 characters.
-    GitHash.blobID(bytes, like: format == .sha256 ? ObjectID(String(repeating: "0", count: 64)) : nil)
+    GitHash.blobID(bytes, like: example(format))
+  }
+
+  /// GitHash picks SHA-256 when its example id has 64 characters.
+  static func example(_ format: ObjectFormat) -> ObjectID? {
+    format == .sha256 ? ObjectID(String(repeating: "0", count: 64)) : nil
+  }
+
+  /// Whether the review's folder holds an object.
+  public func contains(_ id: ObjectID, in directory: URL) -> Bool {
+    var info = stat()
+    return lstat(objectPath(id, in: directory), &info) == 0
   }
 
   static func headerText(count: Int) -> String { "blob \(count)" }

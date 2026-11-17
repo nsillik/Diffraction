@@ -58,7 +58,12 @@ enum Rebuild {
 public enum GitHash {
   /// The blob id git gives these bytes: SHA-1, or SHA-256 when `like` is a 64-character id.
   public static func blobID(_ bytes: some Collection<UInt8>, like format: ObjectID? = nil) -> ObjectID {
-    let header = Array("blob \(bytes.count)\0".utf8)
+    objectID(type: "blob", bytes, like: format)
+  }
+
+  /// The id git gives an object of this type, such as `blob` or `tree`, with these bytes.
+  public static func objectID(type: String, _ bytes: some Collection<UInt8>, like format: ObjectID? = nil) -> ObjectID {
+    let header = Array("\(type) \(bytes.count)\0".utf8)
     let digest: [UInt8]
     if format?.rawValue.count == 64 {
       var hash = SHA256()
