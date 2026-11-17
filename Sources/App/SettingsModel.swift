@@ -19,6 +19,9 @@ nonisolated enum ToolOverrides {
 @MainActor
 @Observable
 final class SettingsModel {
+  /// Whether Send pushes to Claude Code versions outside the tested range, rather than copying the prompt.
+  nonisolated static let allowsUntestedClaudeCodeKey = "AllowsUntestedClaudeCodeVersions"
+
   private(set) var environment: ToolEnvironment?
   var overrides: [Tool: String] = ToolOverrides.current()
   private(set) var commandLineToolStatus: CommandLineToolInstaller.Status = .notInstalled

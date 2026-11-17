@@ -171,6 +171,8 @@ struct DiffractionCommands: Commands {
       Button("Send to Agent") { Task { await model?.sendToAgentTapped() } }
         .keyboardShortcut("s", modifiers: [.command, .option])
         .disabled(model?.review?.canSend != true)
+      Button("Choose Agent Session…") { Task { await model?.review?.chooseSessionTapped() } }
+        .disabled(model?.review?.review == nil)
     }
   }
 }

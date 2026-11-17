@@ -207,18 +207,18 @@ struct ReviewOperationsTests {
 
   @Test func theFirstAgentToReadARoundPicksItUp() async throws {
     let review = try await store.startReview(for: .sample, base: sampleBase)
-    #expect(try await store.markPickedUp(review.id, by: "early") == nil)
+    #expect(try await store.markPickedUp(review.id, by: SessionEnvironment(id: "early")) == nil)
 
     _ = try await store.addComment(.review, body: "First", to: review)
     _ = try await store.send(review.id, headCommit: nil)
-    let picked = try #require(try await store.markPickedUp(review.id, by: "session-1"))
+    let picked = try #require(try await store.markPickedUp(review.id, by: SessionEnvironment(id: "session-1")))
     #expect(picked.pickedUpBy == "session-1")
     #expect(picked.pickedUpAt != nil)
-    #expect(try await store.markPickedUp(review.id, by: "session-2")?.pickedUpBy == "session-1")
+    #expect(try await store.markPickedUp(review.id, by: SessionEnvironment(id: "session-2"))?.pickedUpBy == "session-1")
 
     // A new round waits to be picked up again.
     _ = try await store.send(review.id, headCommit: nil)
-    #expect(try await store.markPickedUp(review.id, by: "session-2")?.pickedUpBy == "session-2")
+    #expect(try await store.markPickedUp(review.id, by: SessionEnvironment(id: "session-2"))?.pickedUpBy == "session-2")
     await #expect(throws: StoreError.reviewNotFound(ReviewID(99))) {
       try await store.markPickedUp(ReviewID(99), by: nil)
     }

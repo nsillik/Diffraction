@@ -1,4 +1,5 @@
 import Git
+import ReviewStore
 import SwiftUI
 
 struct SettingsView: View {
@@ -11,6 +12,9 @@ struct SettingsView: View {
       }
       Tab("Command Line", systemImage: "terminal") {
         CommandLineSettingsView(model: model)
+      }
+      Tab("Agents", systemImage: "paperplane") {
+        AgentSettingsView()
       }
     }
     .frame(width: 560)
@@ -139,5 +143,25 @@ struct CommandLineSettingsView: View {
     case let .linkedElsewhere(path): "Linked to another copy at \(path)"
     case .blocked: "A file that is not a link is in the way"
     }
+  }
+}
+
+/// How Send to Agent reaches Claude Code (see docs/agentic-features.md, "Live push").
+struct AgentSettingsView: View {
+  @AppStorage(SettingsModel.allowsUntestedClaudeCodeKey) private var allowsUntestedVersions = false
+
+  var body: some View {
+    Form {
+      Section {
+        Toggle("Push to untested Claude Code versions", isOn: $allowsUntestedVersions)
+      } footer: {
+        Text(
+          "Send to Agent writes the review's prompt into the Claude Code session. Diffraction has tested this with Claude Code \(ClaudeVersion.tested.lowerBound.description) to \(ClaudeVersion.tested.upperBound.description). With other versions it copies the prompt instead, unless this is on."
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      }
+    }
+    .formStyle(.grouped)
   }
 }

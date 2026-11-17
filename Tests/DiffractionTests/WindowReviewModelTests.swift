@@ -1,3 +1,4 @@
+import ConcurrencyExtras
 import Dependencies
 import DiffViewer
 import Foundation
@@ -51,6 +52,10 @@ final class WindowReviewModelTests {
     return builder.build()
   }
 
+  /// Fake Claude Code sessions. No test lists or messages a real one.
+  let sessions = FakeSessions()
+  let clock = TestClock()
+
   /// A review model and its diff, with the store and a fixed clock.
   func make(at seconds: TimeInterval = 1_800_000_000) -> (WindowReviewModel, DiffViewModel) {
     let document = Self.document
@@ -65,9 +70,13 @@ final class WindowReviewModelTests {
           return text
         })
       $0.highlighter = .preview
+      $0.agentSessions = sessions.client
+      $0.continuousClock = clock
     } operation: {
       let diff = DiffViewModel(document: document, repository: repository)
       let review = WindowReviewModel(key: ReviewKey(repository: repository, comparison: .workingTree))
+      review.pushRoot = nil
+      review.allowsUntestedVersions = { false }
       review.attach(to: diff)
       return (review, diff)
     }
@@ -297,7 +306,10 @@ final class WindowReviewModelTests {
     #expect(try await store.rounds(of: saved.id).first?.headCommit == "abc")
     #expect(copied == [AgentPrompt.text(review: saved.id, openComments: 1)])
     #expect(copied.first?.contains("Review \(saved.id) has 1 open comment on your changes") == true)
-    #expect(review.lastSend == .copied(round: 1, prompt: copied[0]))
+    // No Claude Code session works in the worktree, so the prompt was copied.
+    #expect(review.lastSend == .copied(round: 1, prompt: copied[0], reason: .noSession))
+    #expect(try await store.rounds(of: saved.id).first?.delivery == .copied)
+    #expect(sessions.pushes.value.isEmpty)
     await waitUntil { review.threads.first?.comment.isDraft == false }
     #expect(review.draftCount == 0)
   }
@@ -393,6 +405,40 @@ final class WindowReviewModelTests {
     }
     await review.observe()
     #expect(review.problem?.contains("No store in this test.") == true)
+  }
+}
+
+/// Claude Code sessions for tests: a list the test sets, and pushes recorded instead of written to a socket.
+nonisolated final class FakeSessions: Sendable {
+  let live = LockIsolated<[ClaudeSession]>([])
+  let pushes = LockIsolated<[(text: String, socket: String, pid: Int32)]>([])
+  let pushError = LockIsolated<(any Error)?>(nil)
+  let listError = LockIsolated<(any Error)?>(nil)
+  let listings = LockIsolated<[String?]>([])
+  let installed = LockIsolated<ClaudeVersion?>(nil)
+
+  var client: AgentSessionsClient {
+    AgentSessionsClient(
+      list: { [self] configDirectory in
+        listings.withValue { $0.append(configDirectory) }
+        if let error = listError.value { throw error }
+        return live.value
+      },
+      installedVersion: { [self] in installed.value },
+      push: { [self] text, socket, pid in
+        if let error = pushError.value { throw error }
+        pushes.withValue { $0.append((text, socket, pid)) }
+      })
+  }
+
+  /// A session working in `cwd`, on a tested version, with a socket path that is never opened.
+  static func session(
+    _ id: String, cwd: String = "/project", name: String? = nil, version: ClaudeVersion? = ClaudeVersion([2, 1, 326]),
+    status: String = "idle", waitingFor: String? = nil, active: TimeInterval = 0
+  ) -> ClaudeSession {
+    ClaudeSession(
+      id: id, pid: 4242, cwd: cwd, name: name, status: status, waitingFor: waitingFor,
+      socketPath: "/fake/\(id).sock", version: version, updatedAt: Date(timeIntervalSince1970: active))
   }
 }
 

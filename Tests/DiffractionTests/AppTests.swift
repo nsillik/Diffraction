@@ -15,22 +15,22 @@ import Testing
 
   @Test func untrustedLinkNeedsConfirmation() {
     withDependencies {
-      $0.repositoryTrust = RepositoryTrust(isTrusted: { _ in false }, trust: { _ in }, redeemHandoff: { _, _ in false })
+      $0.repositoryTrust = RepositoryTrust(isTrusted: { _ in false }, trust: { _ in }, redeemHandoff: { _, _ in nil })
     } operation: {
       let coordinator = WindowCoordinator()
 
-      #expect(coordinator.decision(for: DiffRequest(repositoryPath: "/r"), canonicalPath: "/r") == .confirm)
+      #expect(coordinator.decision(for: DiffRequest(repositoryPath: "/r"), canonicalPath: "/r", grant: coordinator.redeem(DiffRequest(repositoryPath: "/r"))) == .confirm)
     }
   }
 
   @Test func invalidTokenNeedsConfirmation() {
     withDependencies {
-      $0.repositoryTrust = RepositoryTrust(isTrusted: { _ in false }, trust: { _ in }, redeemHandoff: { _, _ in false })
+      $0.repositoryTrust = RepositoryTrust(isTrusted: { _ in false }, trust: { _ in }, redeemHandoff: { _, _ in nil })
     } operation: {
       let coordinator = WindowCoordinator()
       let request = DiffRequest(repositoryPath: "/r", handoffToken: token)
 
-      #expect(coordinator.decision(for: request, canonicalPath: "/r") == .confirm)
+      #expect(coordinator.decision(for: request, canonicalPath: "/r", grant: coordinator.redeem(request)) == .confirm)
     }
   }
 
@@ -42,25 +42,25 @@ import Testing
         isTrusted: { _ in false }, trust: { _ in },
         redeemHandoff: { token, path in
           redeemed.withValue { $0.append(path) }
-          return token == expected && path == "/r"
+          return token == expected && path == "/r" ? Handoff.Grant() : nil
         })
     } operation: {
       let coordinator = WindowCoordinator()
       let request = DiffRequest(repositoryPath: "/r", handoffToken: token)
 
-      #expect(coordinator.decision(for: request, canonicalPath: "/r") == .open)
+      #expect(coordinator.decision(for: request, canonicalPath: "/r", grant: coordinator.redeem(request)) == .open)
       #expect(redeemed.value == ["/r"])
     }
   }
 
   @Test func repositoryOpenedBeforeOpensWithoutAsking() {
     withDependencies {
-      $0.repositoryTrust = RepositoryTrust(isTrusted: { $0 == "/r" }, trust: { _ in }, redeemHandoff: { _, _ in false })
+      $0.repositoryTrust = RepositoryTrust(isTrusted: { $0 == "/r" }, trust: { _ in }, redeemHandoff: { _, _ in nil })
     } operation: {
       let coordinator = WindowCoordinator()
 
-      #expect(coordinator.decision(for: DiffRequest(repositoryPath: "/r"), canonicalPath: "/r") == .open)
-      #expect(coordinator.decision(for: DiffRequest(repositoryPath: "/other"), canonicalPath: "/other") == .confirm)
+      #expect(coordinator.decision(for: DiffRequest(repositoryPath: "/r"), canonicalPath: "/r", grant: coordinator.redeem(DiffRequest(repositoryPath: "/r"))) == .open)
+      #expect(coordinator.decision(for: DiffRequest(repositoryPath: "/other"), canonicalPath: "/other", grant: coordinator.redeem(DiffRequest(repositoryPath: "/other"))) == .confirm)
     }
   }
 
@@ -70,7 +70,7 @@ import Testing
     await withDependencies {
       $0.repositoryTrust = RepositoryTrust(
         isTrusted: { _ in false }, trust: { paths in trusted.withValue { $0 += paths } },
-        redeemHandoff: { _, _ in false })
+        redeemHandoff: { _, _ in nil })
       $0.trustPrompt = TrustPrompt(confirm: { _ in false })
     } operation: {
       let coordinator = WindowCoordinator()

@@ -8,7 +8,7 @@ import SQLiteData
 /// in one statement. Migrations that may have reached a user's database are never edited.
 enum Schema {
   /// The schema this build reads and writes.
-  static let version = 1
+  static let version = 2
 
   static func migrator() -> DatabaseMigrator {
     var migrator = DatabaseMigrator()
@@ -108,6 +108,35 @@ enum Schema {
       try #sql(#"CREATE INDEX "replies_comment" ON "replies" ("commentID")"#).execute(db)
 
       try #sql("PRAGMA user_version = 1").execute(db)
+    }
+
+    // Milestone 3: the agent session a review is pushed to, and how each round was delivered (see
+    // docs/agentic-features.md, "Choosing the session").
+    migrator.registerMigration("2: agent sessions and delivery") { db in
+      try #sql(
+        """
+        CREATE TABLE "agentSessions" (
+          "id" TEXT PRIMARY KEY NOT NULL CHECK ("id" <> ''),
+          "socketPath" TEXT,
+          "configDirectory" TEXT,
+          "seenAt" TEXT NOT NULL
+        ) STRICT
+        """
+      )
+      .execute(db)
+      // The session the review is tied to, and why: the session that launched the window, the first that read
+      // the review, or the user's choice. A user's choice with no session means "copy the prompt".
+      try #sql(#"ALTER TABLE "reviews" ADD COLUMN "agentSession" TEXT"#).execute(db)
+      try #sql(
+        #"ALTER TABLE "reviews" ADD COLUMN "agentTie" TEXT CHECK ("agentTie" IN ('launch', 'reader', 'user'))"#
+      )
+      .execute(db)
+      try #sql(
+        #"ALTER TABLE "rounds" ADD COLUMN "delivery" TEXT CHECK ("delivery" IN ('pushed', 'copied'))"#
+      )
+      .execute(db)
+      try #sql(#"ALTER TABLE "rounds" ADD COLUMN "deliveredTo" TEXT"#).execute(db)
+      try #sql("PRAGMA user_version = 2").execute(db)
     }
     return migrator
   }

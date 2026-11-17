@@ -44,7 +44,8 @@ The viewer is deliberately incomplete until milestone 4.
 | 0 | Done on 2026-11-15. |
 | 1 | Done on 2026-11-15. |
 | 2 | Done on 2026-11-15. |
-| 3 to 6 | Not started. |
+| 3 | In progress. Live push to the session that launched the review is done. |
+| 4 to 6 | Not started. |
 
 Milestone 1 also delivered two things planned for later milestones.
 
@@ -57,7 +58,7 @@ Milestone 2 left these gaps open.
 - Renames are not followed: a comment whose path leaves the diff goes outdated.
 - Only working-tree and staged comparisons pin their base. Branch and pull request reviews are not pinned yet.
 - A review whose base is gone cannot be re-pinned or closed in the app.
-- The CLI under Claude Code's sandbox, interactive Claude Code sessions, and a second round where the agent re-reads one thread were not run.
+- The CLI under Claude Code's sandbox, and a second round where the agent re-reads one thread, were not run. Interactive Claude Code sessions ran in milestone 3, through live push.
 
 Milestone 1 left these gaps open.
 
@@ -83,7 +84,7 @@ Each doc lists its own open questions.
 
 | Spike | Result |
 |---|---|
-| Live push | One-click delivery works through Claude Code's session inbox socket, verified on v2.1.325 (see [agentic features](docs/agentic-features.md)). |
+| Live push | One-click delivery works through Claude Code's session inbox socket, verified on v2.1.325 and again on v2.1.326 (see [agentic features](docs/agentic-features.md)). |
 | Diff view | The diff view is a custom row-based view, not TextKit 2 (see [tech stack](docs/tech-stack.md)). |
 | Inline threads | Comment threads are SwiftUI hosted in the custom view, and the 240 MB memory jump is an avoidable transient (see [tech stack](docs/tech-stack.md)). |
 | Row identity | Live refresh and comment re-anchoring share one line-mapping mechanism, and a full refresh takes 43 ms at 7,200 lines (see [tech stack](docs/tech-stack.md)). |

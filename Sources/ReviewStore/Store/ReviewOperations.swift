@@ -96,17 +96,22 @@ extension ReviewStore {
 
   /// The open review for a comparison, started now if there is none. A new review pins `base`.
   ///
+  /// A new review is tied to `session`, the agent session that launched the window, if there is one.
+  ///
   /// Two windows or processes starting the same review at once get the same one: the lookup and the insert
   /// share one immediate transaction, and a unique index allows one open review per comparison.
-  @concurrent public func startReview(for key: ReviewKey, base: ObjectID) async throws -> Review {
+  @concurrent public func startReview(
+    for key: ReviewKey, base: ObjectID, launchedBy session: SessionEnvironment? = nil
+  ) async throws -> Review {
     @Dependency(\.date.now) var now
     return try await write { db in
       if let existing = try Review.openReview(for: key).fetchOne(db) { return existing }
+      if let session { try Self.record(session, at: now, db) }
       return try Review.insert {
         Review.Draft(
           repositoryKey: key.repositoryKey, commonDirectory: key.commonDirectory, worktree: key.worktree,
           comparison: key.comparison.storageKey, base: base.rawValue, objectFormat: ObjectFormat(of: base),
-          createdAt: now)
+          createdAt: now, agentSession: session?.id, agentTie: session == nil ? nil : .launch)
       }
       .returning(\.self)
       .fetchOne(db)!
@@ -298,6 +303,50 @@ extension ReviewStore {
     }
   }
 
+  // MARK: Agent sessions
+
+  /// Ties a review to an agent session, or with `nil` and a user tie, to copying the prompt. With no tie at all,
+  /// the review is untied, and the next send matches sessions by directory. The session's socket and
+  /// configuration folder are recorded, so a later send can reach it.
+  ///
+  /// A launch never replaces the user's choice: a session that runs `diffraction` takes over a review tied by
+  /// launch, by reader, or not at all, but not one the user tied, to a session or to copying. Returns whether
+  /// the tie changed.
+  @discardableResult
+  @concurrent public func tie(
+    _ reviewID: ReviewID, to session: SessionEnvironment?, by tie: AgentTie?
+  ) async throws -> Bool {
+    @Dependency(\.date.now) var now
+    return try await write { db in
+      guard let review = try Review.find(reviewID).fetchOne(db) else { throw StoreError.reviewNotFound(reviewID) }
+      if let session { try Self.record(session, at: now, db) }
+      if tie == .launch && review.agentTie == .user { return false }
+      try Review.find(reviewID).update {
+        $0.agentSession = #bind(tie == nil ? nil : session?.id)
+        $0.agentTie = #bind(tie)
+      }
+      .execute(db)
+      return true
+    }
+  }
+
+  /// What Diffraction last heard from a session about itself, if anything.
+  @concurrent public func agentSession(_ id: String) async throws -> AgentSession? {
+    try await read { db in try AgentSession.find(id).fetchOne(db) }
+  }
+
+  /// Records a session, or updates what is known about it. A value the session no longer reports is kept.
+  static func record(_ session: SessionEnvironment, at now: Date, _ db: Database) throws {
+    if var known = try AgentSession.find(session.id).fetchOne(db) {
+      known.socketPath = session.socketPath ?? known.socketPath
+      known.configDirectory = session.configDirectory ?? known.configDirectory
+      known.seenAt = now
+      try AgentSession.update(known).execute(db)
+    } else {
+      try AgentSession.insert { AgentSession(session, seenAt: now) }.execute(db)
+    }
+  }
+
   // MARK: Rounds
 
   /// Sends a review: closes a round, and the review's draft comments join it. Returns the new round.
@@ -329,23 +378,47 @@ extension ReviewStore {
     try await read { db in try Round.where { $0.reviewID.eq(reviewID) }.order(by: \.number).fetchAll(db) }
   }
 
+  /// Records how a round's prompt reached the agent.
+  @concurrent public func recordDelivery(_ delivery: Delivery, of roundID: RoundID, to session: String?) async throws {
+    try await write { db in
+      try Round.find(roundID).update {
+        $0.delivery = #bind(delivery)
+        $0.deliveredTo = #bind(session)
+      }
+      .execute(db)
+    }
+  }
+
   /// Records that an agent read the review, on its latest round. The first reader since the send is kept.
   /// Returns the round, or nil if the review has never been sent.
+  ///
+  /// A review that is not tied to a session is tied to its first reader, so later rounds are pushed to it
+  /// (see docs/agentic-features.md, "Choosing the session").
   @discardableResult
-  @concurrent public func markPickedUp(_ reviewID: ReviewID, by session: String?) async throws -> Round? {
+  @concurrent public func markPickedUp(_ reviewID: ReviewID, by session: SessionEnvironment?) async throws -> Round? {
     @Dependency(\.date.now) var now
     return try await write { db in
-      guard try Review.find(reviewID).fetchOne(db) != nil else { throw StoreError.reviewNotFound(reviewID) }
+      guard let review = try Review.find(reviewID).fetchOne(db) else { throw StoreError.reviewNotFound(reviewID) }
+      if let session {
+        try Self.record(session, at: now, db)
+        if review.agentTie == nil {
+          try Review.find(reviewID).update {
+            $0.agentSession = #bind(session.id)
+            $0.agentTie = #bind(AgentTie.reader)
+          }
+          .execute(db)
+        }
+      }
       let latest = Round.where { $0.reviewID.eq(reviewID) }.order { $0.number.desc() }
       guard var round = try latest.fetchOne(db) else { return nil }
       if round.pickedUpAt == nil {
         try Round.find(round.id).update {
           $0.pickedUpAt = #bind(now)
-          $0.pickedUpBy = #bind(session)
+          $0.pickedUpBy = #bind(session?.id)
         }
         .execute(db)
         round.pickedUpAt = now
-        round.pickedUpBy = session
+        round.pickedUpBy = session?.id
       }
       return round
     }
@@ -427,10 +500,16 @@ extension Review {
 public struct ReviewSnapshot: Hashable, Sendable {
   public var review: Review?
   public var threads: [ReviewThread]
+  /// The review's rounds, oldest first.
+  public var rounds: [Round]
+  /// What is known about the session the review is tied to.
+  public var session: AgentSession?
 
-  public init(review: Review?, threads: [ReviewThread]) {
+  public init(review: Review?, threads: [ReviewThread], rounds: [Round] = [], session: AgentSession? = nil) {
     self.review = review
     self.threads = threads
+    self.rounds = rounds
+    self.session = session
   }
 }
 
@@ -444,7 +523,11 @@ extension ReviewStore {
       try Schema.check(db)
       let review = try Review.openReview(for: key).fetchOne(db)
       let threads = try review.map { try Self.threads(in: $0.id, includingDrafts: true, db) } ?? []
-      return ReviewSnapshot(review: review, threads: threads)
+      let rounds = try review.map { review in
+        try Round.where { $0.reviewID.eq(review.id) }.order(by: \.number).fetchAll(db)
+      } ?? []
+      let session = try review?.agentSession.flatMap { try AgentSession.find($0).fetchOne(db) }
+      return ReviewSnapshot(review: review, threads: threads, rounds: rounds, session: session)
     }
     .removeDuplicates()
     .values(in: database)

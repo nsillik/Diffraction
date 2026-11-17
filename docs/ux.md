@@ -65,9 +65,10 @@ The diff updates automatically when the code changes, with no refresh banner.
 |---|---|
 | Leading | Sidebar toggle, and a title naming the comparison. |
 | Centre | Layout switch, whitespace toggle, previous and next change. |
-| Trailing | Search, inspector toggle, and "Send to agent". |
+| Trailing | Search, inspector toggle, the agent session, and "Send to agent". |
 
-- "Send to agent" is the single prominent, tinted action. In milestone 2 it copies the prompt (see [agentic features](agentic-features.md#copy-as-prompt-as-milestone-2-builds-it)), and its shortcut is ⌥⌘S.
+- "Send to agent" is the single prominent, tinted action. It pushes the prompt to the review's Claude Code session, or copies it (see [agentic features](agentic-features.md#live-push)), and its shortcut is ⌥⌘S.
+- The agent session button names the session Send pushes to, "Any Session Here", or "Copy Prompt". It opens a sheet to change it, as does **Review › Choose Agent Session…**.
 - The centre group collapses into the system overflow menu when the window narrows.
 
 ## Adding a comment

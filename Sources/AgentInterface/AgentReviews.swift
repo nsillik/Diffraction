@@ -14,12 +14,19 @@ public struct AgentReviews: Sendable {
   let workingDirectory: String
   /// Who writes replies and picks reviews up.
   let participant: Participant
+  /// The Claude Code session the agent runs in, with its socket. The first session to read a review that is
+  /// not tied to one becomes the session later rounds are pushed to.
+  let session: SessionEnvironment?
 
-  public init(connection: ReviewStoreConnection, git: Git?, workingDirectory: String, participant: Participant) {
+  public init(
+    connection: ReviewStoreConnection, git: Git?, workingDirectory: String, participant: Participant,
+    session: SessionEnvironment? = nil
+  ) {
     self.connection = connection
     self.git = git
     self.workingDirectory = workingDirectory
     self.participant = participant
+    self.session = session ?? participant.session.flatMap { SessionEnvironment(environment: ["CLAUDE_CODE_SESSION_ID": $0]) }
   }
 
   // MARK: Reading
@@ -31,7 +38,7 @@ public struct AgentReviews: Sendable {
     let review = try await findReview(id, in: store)
     let threads = try await call { try await store.threads(in: review.id, includingDrafts: false) }
     guard !threads.isEmpty else { throw .nothingSent(review.id) }
-    let round = try await call { try await store.markPickedUp(review.id, by: participant.session) }
+    let round = try await call { try await store.markPickedUp(review.id, by: session) }
     let context = await CodeContext.load(for: review, threads: threads, git: git, store: store)
     let others = try await openReviews(in: store).filter { $0.review.id != review.id }.map(\.review.id.description)
     return ReviewReport(

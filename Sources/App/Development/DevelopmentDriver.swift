@@ -25,9 +25,14 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `wait:0.5` | Waits that many seconds. |
 /// | `shot:/path.png` | Captures the window with `screencapture`. |
 /// | `snap:/path.png` | Renders the window's content in process, which works while the screen is locked. |
+/// | `snap-frame:/path.png` | Renders the whole window, toolbar included, in process. |
+/// | `snap-sheet:/path.png` | Renders the window's sheet, such as the session sheet, in process. |
 /// | `views:/path.txt` | Writes the window's view tree with frames. |
 /// | `snap-inspector:/path.png` | Renders the inspector alone, in a window of its own. |
 /// | `inspector`, `comment-review`, `send` | Toggles the inspector, starts a review comment, or sends the review, without the menu, which needs a key window. |
+/// | `sessions` | Opens the session sheet, as the toolbar's session button does. |
+/// | `state:/path.txt` | Writes what the sidebar's footer and the session button say about sending. |
+/// | `choose:1`, `choose:copy`, `choose:auto`, `choose:cancel` | Answers the session sheet: the session at that index, copying the prompt, choosing automatically, or Cancel. |
 /// | `ax:/path.txt` | Writes the window's accessibility tree, as assistive apps would read it. |
 /// | `run:command` | Runs a shell command and waits for it, such as an edit for live refresh to pick up. |
 /// | `quit` | Quits. |
@@ -74,12 +79,18 @@ enum DevelopmentDriver {
       case "wait": try? await Task.sleep(for: .seconds(Double(argument) ?? 0.5))
       case "shot": capture(window, to: argument)
       case "snap": snapshot(window, to: argument)
+      case "snap-frame": snapshot(window, to: argument, wholeFrame: true)
+      case "snap-sheet":
+        if let sheet = window.attachedSheet { snapshot(sheet, to: argument) } else { logger.error("snap-sheet: no sheet") }
       // Menu commands act on the key window, and a window cannot become key while the screen is locked.
       case "inspector": model.inspectorButtonTapped()
       case "views": writeViewTree(of: window, to: argument)
       case "snap-inspector": await snapshotInspector(of: model, to: argument)
       case "comment-review": model.review?.commentOnReview()
       case "send": await model.sendToAgentTapped()
+      case "sessions": await model.review?.chooseSessionTapped()
+      case "choose": await answerSessionChoice(argument, in: model)
+      case "state": writeSendState(of: model, to: argument)
       case "ax": writeAccessibilityTree(of: window, to: argument)
       case "run": runShell(argument)
       case "quit": NSApp.terminate(nil)
@@ -87,6 +98,41 @@ enum DevelopmentDriver {
       }
       // Let layout, drawing, and any async work settle between steps.
       try? await Task.sleep(for: .milliseconds(150))
+    }
+  }
+
+  /// Writes the footer's send line and the toolbar's session button, which `snap` cannot draw under glass.
+  private static func writeSendState(of model: ComparisonWindowModel, to path: String) {
+    guard let review = model.review else { return }
+    var lines = ["Session button: \(review.targetDescription)"]
+    switch review.lastSend {
+    case let .pushed(round, session)?:
+      lines.append("Footer: " + SidebarView.pushedText(round: round, session: session, state: review.deliveryState))
+    case let .copied(round, _, reason)?:
+      lines.append("Footer: Round \(round) sent. The prompt is on the clipboard. \(reason.explanation)")
+    case let .failed(message)?: lines.append("Footer: \(message)")
+    case nil: lines.append("Footer: nothing sent")
+    }
+    lines.append("Delivery state: \(review.deliveryState.map { "\($0)" } ?? "none")")
+    try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+  }
+
+  /// Answers the session sheet as its buttons do.
+  private static func answerSessionChoice(_ answer: String, in model: ComparisonWindowModel) async {
+    guard let review = model.review, let choice = review.sessionChoice else {
+      logger.error("choose: no session sheet is open")
+      return
+    }
+    switch answer {
+    case "copy": await review.sessionChosen(nil)
+    case "auto": await review.automaticSessionChosen()
+    case "cancel": review.sessionChoiceCancelled()
+    default:
+      guard let index = Int(answer), choice.sessions.indices.contains(index) else {
+        logger.error("choose: no session \(answer, privacy: .public)")
+        return
+      }
+      await review.sessionChosen(choice.sessions[index])
     }
   }
 
@@ -300,10 +346,11 @@ enum DevelopmentDriver {
 
   /// Renders the window's layers in process and writes a PNG. Unlike `shot`, this works while the screen
   /// is locked, but it does not draw the window's frame or effects such as Liquid Glass.
-  private static func snapshot(_ window: NSWindow, to path: String) {
+  private static func snapshot(_ window: NSWindow, to path: String, wholeFrame: Bool = false) {
     window.displayIfNeeded()
     CATransaction.flush()
-    guard let view = window.contentView, let layer = view.layer else { return }
+    let content = wholeFrame ? window.contentView?.superview : window.contentView
+    guard let view = content, let layer = view.layer else { return }
     let scale = window.backingScaleFactor
     let size = view.bounds.size
     guard size.width > 0, size.height > 0, let space = CGColorSpace(name: CGColorSpace.sRGB),

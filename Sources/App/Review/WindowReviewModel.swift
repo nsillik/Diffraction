@@ -31,10 +31,52 @@ final class WindowReviewModel {
   private(set) var problem: String?
   /// What the last "Send to agent" did, or why it failed.
   private(set) var lastSend: SendOutcome?
+  /// The review's rounds, oldest first.
+  private(set) var rounds: [Round] = []
+  /// What is known about the session the review is tied to.
+  private(set) var tiedSession: AgentSession?
+  /// The session that ran `diffraction` for this window, until the review exists to be tied to it.
+  private(set) var launchSession: SessionEnvironment?
+  /// Running Claude Code sessions, as last listed, for names and delivery state.
+  private(set) var liveSessions: [ClaudeSession] = []
+  /// A choice of session the user is asked to make, in a sheet.
+  var sessionChoice: SessionChoice?
 
   enum SendOutcome: Equatable {
-    case copied(round: Int, prompt: String)
+    /// The prompt was written to a session's inbox socket.
+    case pushed(round: Int, session: String)
+    /// The prompt was copied, because of `reason`.
+    case copied(round: Int, prompt: String, reason: CopyReason)
     case failed(String)
+  }
+
+  /// Sessions offered to the user: when Send finds several in the worktree, or when the user changes the
+  /// review's session.
+  struct SessionChoice: Identifiable {
+    enum Purpose: Equatable {
+      /// A send waits for the choice.
+      case send
+      /// The user is changing the review's session.
+      case change
+    }
+
+    let id = UUID()
+    var sessions: [ClaudeSession]
+    var purpose: Purpose
+    /// The `CLAUDE_CONFIG_DIR` the sessions were listed under, so the choice records it.
+    var configDirectory: String?
+    /// Why sessions could not be listed, if they could not.
+    var problem: String?
+  }
+
+  /// Whether a pushed round has reached the agent (see docs/agentic-features.md, "Live push").
+  enum DeliveryState: Equatable {
+    /// Written to the socket. The socket answers nothing, so this does not prove the session read it.
+    case sent
+    /// The session waits for the user to answer a permission prompt, so the message waits too.
+    case waitingOnPermission
+    /// An agent read the review.
+    case pickedUp
   }
 
   /// Puts the prompt where the user pastes it from. Tests replace it, so they never touch the clipboard.
@@ -65,6 +107,20 @@ final class WindowReviewModel {
   /// What was typed into composers that were closed without saving, by target, so reopening restores it.
   @ObservationIgnored private var unsavedText: [ComposerModel.Target: String] = [:]
   @ObservationIgnored @Dependency(\.reviewStore) private var connection
+  @ObservationIgnored @Dependency(\.agentSessions) private var agentSessions
+  @ObservationIgnored @Dependency(\.continuousClock) private var clock
+  /// Set in development to a throwaway folder: a push to a session working anywhere else is refused, and the
+  /// prompt is copied instead.
+  @ObservationIgnored var pushRoot: String? = ProcessInfo.processInfo.environment["DIFFRACTION_PUSH_ROOT"]
+    .flatMap { $0.isEmpty ? nil : canonicalPath($0) }
+  /// Whether the user allows pushes to Claude Code versions outside the tested range.
+  @ObservationIgnored var allowsUntestedVersions: () -> Bool = {
+    UserDefaults.standard.bool(forKey: SettingsModel.allowsUntestedClaudeCodeKey)
+  }
+  /// The send waiting for the user to choose a session.
+  @ObservationIgnored private var pendingSend: (@Sendable () async -> String?)?
+  /// Lists sessions after a push until the round is picked up, for the delivery state.
+  @ObservationIgnored private var deliveryWatch: Task<Void, Never>?
 
   init(key: ReviewKey) {
     self.key = key
@@ -98,7 +154,24 @@ final class WindowReviewModel {
 
   func apply(_ snapshot: ReviewSnapshot) {
     let previousBase = review?.base
+    let previousSession = review?.agentSession
     review = snapshot.review
+    rounds = snapshot.rounds
+    tiedSession = snapshot.session
+    if let review = snapshot.review {
+      if let launchSession {
+        // The launching session ties a review that already existed, or one this window just started.
+        self.launchSession = nil
+        // A launch never replaces the user's choice, which the store also enforces.
+        if review.agentTie != .user, review.agentSession != launchSession.id || review.agentTie != .launch {
+          Task { await tie(to: launchSession, by: .launch) }
+        }
+      }
+      // Names for the toolbar come from the live list.
+      if let session = review.agentSession, session != previousSession, !liveSessions.contains(where: { $0.id == session }) {
+        Task { await refreshLiveSessions() }
+      }
+    }
     if snapshot.review?.base != previousBase {
       baseChanged?(snapshot.review.flatMap { ObjectID(validating: $0.base) })
     }
@@ -180,22 +253,261 @@ final class WindowReviewModel {
     !isSending && review != nil && threads.contains { $0.comment.isDraft || $0.comment.status == .open }
   }
 
-  /// "Send to agent": closes a round, which takes the draft comments, and copies the prompt that points the
-  /// agent at the review (see docs/agentic-features.md, "The prompt"). Live push arrives in milestone 3.
+  /// "Send to agent": closes a round, which takes the draft comments, and delivers the prompt that points the
+  /// agent at the review (see docs/agentic-features.md, "The prompt" and "Live push").
+  ///
+  /// The prompt is pushed to the review's session, or to the one session working in the worktree. With
+  /// several, the user chooses first, and nothing is sent until they do. Anything else copies the prompt.
   func sendToAgent(headCommit: @escaping @Sendable () async -> String?) async {
     guard let review, canSend else { return }
     isSending = true
     defer { isSending = false }
+    let listing = await Self.plan(
+      agentSessions, review: review, known: tiedSession, worktree: key.worktree)
+    if let live = listing.live { liveSessions = live }
+    switch listing.plan {
+    case let .choose(sessions):
+      pendingSend = headCommit
+      sessionChoice = SessionChoice(sessions: sessions, purpose: .send, configDirectory: listing.configDirectory)
+    case let .push(session):
+      await deliver(review, to: .push(session, configDirectory: listing.configDirectory), headCommit: headCommit)
+    case let .copy(reason):
+      await deliver(review, to: .copy(reason), headCommit: headCommit)
+    }
+  }
+
+  private enum Target {
+    case push(ClaudeSession, configDirectory: String?)
+    case copy(CopyReason)
+  }
+
+  /// Closes the round, then pushes the prompt or copies it. A failed push copies it.
+  private func deliver(_ review: Review, to target: Target, headCommit: @Sendable () async -> String?) async {
     do {
-      let headCommit = await headCommit()
+      let head = await headCommit()
       let store = try await connection.store()
-      let round = try await store.send(review.id, headCommit: headCommit)
+      let round = try await store.send(review.id, headCommit: head)
       let open = try await store.threads(in: review.id, includingDrafts: false).count { $0.comment.status == .open }
       let prompt = AgentPrompt.text(review: review.id, openComments: open)
+      let reason: CopyReason
+      switch target {
+      case let .copy(copyReason):
+        reason = copyReason
+      case let .push(session, configDirectory):
+        let result = await Self.push(
+          prompt, to: session, store: store, client: agentSessions, allowsUntestedVersions: allowsUntestedVersions(),
+          pushRoot: pushRoot)
+        switch result {
+        case .success:
+          logger.info("Pushed round \(round.number) of \(review.id, privacy: .public) to session \(session.id, privacy: .public)")
+          await record(.pushed, of: round, to: session.id, in: store)
+          lastSend = .pushed(round: round.number, session: Self.displayName(session))
+          watchDelivery(configDirectory: configDirectory)
+          return
+        case let .failure(copyReason):
+          logger.info("Copying round \(round.number) instead of pushing: \(copyReason.explanation, privacy: .public)")
+          reason = copyReason
+        }
+      }
       copyPrompt(prompt)
-      lastSend = .copied(round: round.number, prompt: prompt)
+      await record(.copied, of: round, to: nil, in: store)
+      lastSend = .copied(round: round.number, prompt: prompt, reason: reason)
     } catch {
       lastSend = .failed("Could not send the review. \(Self.message(error))")
+    }
+  }
+
+  /// Records how a round was delivered. The round is sent either way, so a failure is only logged.
+  private func record(_ delivery: Delivery, of round: Round, to session: String?, in store: ReviewStore) async {
+    do {
+      try await store.recordDelivery(delivery, of: round.id, to: session)
+    } catch {
+      logger.error("Could not record the delivery of round \(round.number): \(Self.message(error), privacy: .public)")
+    }
+  }
+
+  /// Where the latest round stands, if it was pushed.
+  var deliveryState: DeliveryState? {
+    guard let round = rounds.last, round.delivery == .pushed else { return nil }
+    if round.pickedUpAt != nil { return .pickedUp }
+    if let session = round.deliveredTo, liveSessions.first(where: { $0.id == session })?.isWaitingOnPermission == true {
+      return .waitingOnPermission
+    }
+    return .sent
+  }
+
+  /// How often the delivery state is checked after a push, and for how long.
+  static let deliveryPollInterval: Duration = .seconds(3)
+  static let deliveryPolls = 200
+
+  /// Lists sessions every few seconds until the round is picked up, so a permission prompt shows. It gives up
+  /// after ten minutes, and a later send starts it again.
+  private func watchDelivery(configDirectory: String?) {
+    deliveryWatch?.cancel()
+    let client = agentSessions
+    let clock = clock
+    deliveryWatch = Task { [weak self] in
+      for _ in 0..<Self.deliveryPolls {
+        do {
+          try await clock.sleep(for: Self.deliveryPollInterval)
+        } catch {
+          return
+        }
+        guard let self, let state = self.deliveryState, state != .pickedUp else { return }
+        if let live = try? await Self.list(client, configDirectory: configDirectory) { self.liveSessions = live }
+      }
+    }
+  }
+
+  // MARK: Choosing the session
+
+  /// What the toolbar says about where Send goes.
+  var targetDescription: String {
+    guard let review else { return launchSession.map { displayName(forSession: $0.id) } ?? "Agent Session" }
+    if review.agentTie == .user && review.agentSession == nil { return "Copy Prompt" }
+    if let session = review.agentSession { return displayName(forSession: session) }
+    return "Any Session Here"
+  }
+
+  /// A session's name from the live list, or the start of its id.
+  func displayName(forSession id: String) -> String {
+    liveSessions.first { $0.id == id }.map(Self.displayName) ?? "Session \(id.prefix(8))"
+  }
+
+  static func displayName(_ session: ClaudeSession) -> String {
+    session.name.flatMap { $0.isEmpty ? nil : $0 } ?? "Session \(session.id.prefix(8))"
+  }
+
+  /// The toolbar's session button and the Review menu: offers the sessions working in the worktree.
+  func chooseSessionTapped() async {
+    guard review != nil else { return }
+    let configDirectory = tiedSession?.configDirectory
+    do {
+      let live = try await Self.list(agentSessions, configDirectory: configDirectory)
+      liveSessions = live
+      let sessions = await Self.candidates(live, worktree: key.worktree)
+      sessionChoice = SessionChoice(sessions: sessions, purpose: .change, configDirectory: configDirectory)
+    } catch {
+      sessionChoice = SessionChoice(
+        sessions: [], purpose: .change, configDirectory: configDirectory, problem: Self.message(error))
+    }
+  }
+
+  /// The user chose a session in the sheet, or with `nil`, to copy the prompt. The review keeps the choice,
+  /// and a send that waited for it goes ahead.
+  func sessionChosen(_ session: ClaudeSession?) async {
+    guard let choice = sessionChoice, let review else { return }
+    // Taken before the first suspension, so the sheet's dismissal cannot lose the send that waited.
+    let headCommit = choice.purpose == .send ? pendingSend : nil
+    sessionChoice = nil
+    pendingSend = nil
+    let environment = session.map {
+      SessionEnvironment(id: $0.id, socketPath: $0.socketPath, configDirectory: choice.configDirectory)
+    }
+    await tie(to: environment, by: .user)
+    guard let headCommit, canSend else { return }
+    isSending = true
+    defer { isSending = false }
+    let target: Target = session.map { .push($0, configDirectory: choice.configDirectory) } ?? .copy(.userChoseCopy)
+    await deliver(review, to: target, headCommit: headCommit)
+  }
+
+  /// The user chose to let each send match sessions by directory again.
+  func automaticSessionChosen() async {
+    sessionChoice = nil
+    pendingSend = nil
+    await tie(to: nil, by: nil)
+  }
+
+  /// The user closed the sheet. A send that waited for it sends nothing.
+  func sessionChoiceCancelled() {
+    sessionChoice = nil
+    pendingSend = nil
+  }
+
+  /// The session that ran `diffraction` for this window. The review is tied to it once it exists.
+  func sessionLaunched(_ session: SessionEnvironment) {
+    if review != nil {
+      Task { await tie(to: session, by: .launch) }
+    } else {
+      launchSession = session
+    }
+  }
+
+  private func tie(to session: SessionEnvironment?, by tie: AgentTie?) async {
+    guard let review else { return }
+    do {
+      try await connection.store().tie(review.id, to: session, by: tie)
+    } catch {
+      lastSend = .failed("Could not change the review's session. \(Self.message(error))")
+    }
+  }
+
+  private func refreshLiveSessions() async {
+    if let live = try? await Self.list(agentSessions, configDirectory: tiedSession?.configDirectory) {
+      liveSessions = live
+    }
+  }
+
+  // With approachable concurrency, a client's nonisolated async closure runs on its caller's actor. These keep
+  // listing, parsing, and socket writes off the main actor.
+
+  @concurrent
+  private static func list(_ client: AgentSessionsClient, configDirectory: String?) async throws -> [ClaudeSession] {
+    try await client.list(configDirectory)
+  }
+
+  /// The sessions working in the worktree. Looking for nested repositories reads the disk.
+  @concurrent
+  private static func candidates(_ live: [ClaudeSession], worktree: String) async -> [ClaudeSession] {
+    DeliveryPlan.candidates(live: live, worktree: canonicalPath(worktree))
+  }
+
+  /// Picks where a send goes. Sessions are listed under the tied session's configuration folder, and under
+  /// the app's own if that finds nothing.
+  @concurrent
+  private static func plan(
+    _ client: AgentSessionsClient, review: Review, known: AgentSession?, worktree: String
+  ) async -> (plan: DeliveryPlan, live: [ClaudeSession]?, configDirectory: String?) {
+    if review.agentTie == .user && review.agentSession == nil { return (.copy(.userChoseCopy), nil, nil) }
+    let worktree = canonicalPath(worktree)
+    var configDirectory = known?.configDirectory
+    var live: [ClaudeSession]
+    do {
+      live = try await client.list(configDirectory)
+      if configDirectory != nil, DeliveryPlan.candidates(live: live, worktree: worktree).isEmpty {
+        live = try await client.list(nil)
+        configDirectory = nil
+      }
+    } catch {
+      return (.copy(.sessionsUnavailable(message(error))), nil, nil)
+    }
+    let plan = DeliveryPlan.plan(tiedSession: review.agentSession, tie: review.agentTie, live: live, worktree: worktree)
+    return (plan, live, configDirectory)
+  }
+
+  /// Pushes a prompt to a session, or says why it was not pushed.
+  @concurrent
+  private static func push(
+    _ prompt: String, to session: ClaudeSession, store: ReviewStore, client: AgentSessionsClient,
+    allowsUntestedVersions: Bool, pushRoot: String?
+  ) async -> Result<Void, CopyReason> {
+    let known = try? await store.agentSession(session.id)
+    let installed = session.version == nil ? await client.installedVersion() : nil
+    switch DeliveryPlan.socket(
+      for: session, known: known, installedVersion: installed, allowsUntestedVersions: allowsUntestedVersions,
+      pushRoot: pushRoot)
+    {
+    case let .failure(reason):
+      return .failure(reason)
+    case let .success(socket):
+      do {
+        // The socket must belong to the session's process, whether it came from the registry or was recorded.
+        try await client.push(prompt, socket, session.pid)
+        return .success(())
+      } catch {
+        return .failure(.pushFailed(message(error)))
+      }
     }
   }
 
@@ -395,7 +707,7 @@ final class WindowReviewModel {
     return anchors
   }
 
-  static func message(_ error: any Error) -> String {
+  nonisolated static func message(_ error: any Error) -> String {
     (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
   }
 }
@@ -445,7 +757,7 @@ extension WindowReviewModel: ReviewActions {
     if let existing = self.review {
       review = existing
     } else {
-      review = try await store.startReview(for: key, base: diff.document.comparison.base.id)
+      review = try await store.startReview(for: key, base: diff.document.comparison.base.id, launchedBy: launchSession)
     }
     let comment = try await store.addComment(anchor, body: composer.text, to: review)
     composerContents[composer.id] = nil

@@ -96,6 +96,26 @@ final class AgentReviewsTests {
     #expect(!markdown.contains("Not sent yet."))
   }
 
+  /// The first session to read an untied review becomes its target, with the socket Claude Code exported.
+  @Test func theFirstReaderTiesTheReviewWithItsSocket() async throws {
+    let (review, _, _, _) = try await sentReview()
+    let reader = AgentReviews(
+      connection: ReviewStoreConnection(store: store), git: git, workingDirectory: repositoryPath,
+      participant: .agent(session: "session-1"),
+      session: SessionEnvironment(environment: [
+        "CLAUDE_CODE_SESSION_ID": "session-1", "CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/cc-socks/9.sock",
+      ]))
+    _ = try await reader.showReview(nil)
+    let tied = try await store.review(review.id)
+    #expect(tied.agentSession == "session-1")
+    #expect(tied.agentTie == .reader)
+    #expect(try await store.agentSession("session-1")?.socketPath == "/tmp/cc-socks/9.sock")
+
+    // A later reader does not take it over.
+    _ = try await reviews(session: "session-2").showReview(review.id)
+    #expect(try await store.review(review.id).agentSession == "session-1")
+  }
+
   @Test func aThreadFollowsTheAgentsEdits() async throws {
     let (_, line, _, _) = try await sentReview()
     // The agent inserts two lines at the top.

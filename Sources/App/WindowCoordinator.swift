@@ -41,16 +41,19 @@ final class WindowCoordinator {
   /// request carries a valid handoff token from the CLI.
   func requestOpened(_ request: DiffRequest) async {
     let path = canonicalPath(request.repositoryPath)
-    let decision = decision(for: request, canonicalPath: path)
+    let grant = redeem(request)
+    let decision = decision(for: request, canonicalPath: path, grant: grant)
+    // Only a redeemed token names a session, so a link from elsewhere never chooses where a review goes.
+    let session = grant?.session
     logger.info(
-      "Request for \(path, privacy: .public) (\(request.comparison.title, privacy: .public)), handoff token: \(request.handoffToken != nil), decision: \(String(describing: decision), privacy: .public)"
+      "Request for \(path, privacy: .public) (\(request.comparison.title, privacy: .public)), handoff token: \(request.handoffToken != nil), agent session: \(session != nil), decision: \(String(describing: decision), privacy: .public)"
     )
     switch decision {
     case .focus:
-      focusWindow(path: path, comparison: request.comparison)
+      focusWindow(path: path, comparison: request.comparison, session: session)
     case .open:
       trust.trust([path])
-      openWindow(path: path, comparison: request.comparison)
+      openWindow(path: path, comparison: request.comparison, session: session)
     case .confirm:
       var isDirectory: ObjCBool = false
       guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue else {
@@ -66,11 +69,15 @@ final class WindowCoordinator {
     }
   }
 
-  /// A handoff token is always redeemed, so it is used up even when the window already exists.
-  func decision(for request: DiffRequest, canonicalPath path: String) -> Decision {
-    let hasValidToken = request.handoffToken.map { trust.redeemHandoff($0, request.repositoryPath) } ?? false
+  /// Uses up the request's handoff token, if it has one, and returns what a valid one carries.
+  func redeem(_ request: DiffRequest) -> Handoff.Grant? {
+    request.handoffToken.flatMap { trust.redeemHandoff($0, request.repositoryPath) }
+  }
+
+  /// The caller redeems the handoff token first, so it is used up even when the window already exists.
+  func decision(for request: DiffRequest, canonicalPath path: String, grant: Handoff.Grant?) -> Decision {
     if window(path: path, comparison: request.comparison) != nil { return .focus }
-    if hasValidToken || trust.isTrusted(path) { return .open }
+    if grant != nil || trust.isTrusted(path) { return .open }
     return .confirm
   }
 
@@ -137,16 +144,19 @@ final class WindowCoordinator {
     windows.first { $0.model.matches(path: path, comparison: comparison) }
   }
 
-  private func focusWindow(path: String, comparison: Comparison) {
+  private func focusWindow(path: String, comparison: Comparison, session: SessionEnvironment? = nil) {
     guard let window = window(path: path, comparison: comparison) else { return }
+    // An agent that runs `diffraction` again for an open window takes the review over.
+    if let session { window.model.sessionLaunched(session) }
     logger.info("Focusing window \(window.window.windowNumber) for \(path, privacy: .public)")
     if window.window.isMiniaturized { window.window.deminiaturize(nil) }
     window.window.makeKeyAndOrderFront(nil)
     NSApp.activate()
   }
 
-  private func openWindow(path: String, comparison: Comparison) {
+  private func openWindow(path: String, comparison: Comparison, session: SessionEnvironment? = nil) {
     let model = ComparisonWindowModel(repositoryPath: path, comparison: comparison)
+    if let session { model.sessionLaunched(session) }
     let window = ComparisonWindow(model: model) { [weak self] closed in
       self?.windowClosed(closed)
     } keyChanged: { [weak self] model, isKey in

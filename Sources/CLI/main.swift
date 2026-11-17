@@ -77,10 +77,12 @@ func runAgentCommand(_ arguments: [String]) async -> Never {
   let tools = await ToolsClient.processEnvironment(overrides: { [:] }).environment()
   let environment = ProcessInfo.processInfo.environment
   // Claude Code tells its MCP servers and shell commands which session they serve.
+  // They also export the session's inbox socket, which a first reader records so later rounds can be pushed.
   let session = environment["CLAUDE_CODE_SESSION_ID"].flatMap { $0.isEmpty ? nil : $0 }
   let reviews = AgentReviews(
     connection: ReviewStoreConnection(location: .standard, role: .client), git: try? Git(tools: tools),
-    workingDirectory: FileManager.default.currentDirectoryPath, participant: .agent(session: session))
+    workingDirectory: FileManager.default.currentDirectoryPath, participant: .agent(session: session),
+    session: SessionEnvironment(environment: environment))
 
   if command == .mcp {
     ParentWatch.exitWhenParentExits()
@@ -131,10 +133,13 @@ func openRepository(at path: String, comparison: Comparison, guessedRevision: Bo
     }
   }
 
-  // The token tells the app that the user ran this command, so it opens without asking for trust.
+  // The token tells the app that the user ran this command, so it opens without asking for trust. Run by a
+  // Claude Code session, it also names that session, so the review is pushed back to it. The session goes
+  // only in the token file, never in the URL.
   let token: String
   do {
-    token = try Handoff.standard.issue(for: repository.topLevel)
+    token = try Handoff.standard.issue(
+      for: repository.topLevel, session: SessionEnvironment(environment: ProcessInfo.processInfo.environment))
   } catch {
     fail(error.errorDescription ?? "\(error)")
   }
