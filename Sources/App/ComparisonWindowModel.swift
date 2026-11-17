@@ -134,8 +134,11 @@ final class ComparisonWindowModel {
   /// The Claude Code session that ran `diffraction` for this window, from a redeemed handoff token. The
   /// review is tied to it, so Send reaches that session (see docs/agentic-features.md, "Choosing the session").
   func sessionLaunched(_ session: SessionEnvironment) {
-    launchSession = session
-    review?.sessionLaunched(session)
+    if let review {
+      review.sessionLaunched(session)
+    } else {
+      launchSession = session
+    }
   }
 
   /// Kept until the review model exists, which needs the repository.
@@ -169,7 +172,10 @@ final class ComparisonWindowModel {
       let key = ReviewKey(repository: repository, comparison: comparison)
       if review?.key != key {
         let review = WindowReviewModel(key: key)
-        if let launchSession { review.sessionLaunched(launchSession) }
+        if let launchSession {
+          review.sessionLaunched(launchSession)
+          self.launchSession = nil
+        }
         review.baseChanged = { [weak self] base in
           guard let self else { return }
           Task { await self.pin(base) }

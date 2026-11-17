@@ -396,14 +396,15 @@ final class WindowReviewModel {
   /// and a send that waited for it goes ahead.
   func sessionChosen(_ session: ClaudeSession?) async {
     guard let choice = sessionChoice, let review else { return }
+    // Taken before the first suspension, so the sheet's dismissal cannot lose the send that waited.
+    let headCommit = choice.purpose == .send ? pendingSend : nil
     sessionChoice = nil
+    pendingSend = nil
     let environment = session.map {
       SessionEnvironment(id: $0.id, socketPath: $0.socketPath, configDirectory: choice.configDirectory)
     }
     await tie(to: environment, by: .user)
-    guard choice.purpose == .send, let headCommit = pendingSend else { return }
-    pendingSend = nil
-    guard canSend else { return }
+    guard let headCommit, canSend else { return }
     isSending = true
     defer { isSending = false }
     let target: Target = session.map { .push($0, configDirectory: choice.configDirectory) } ?? .copy(.userChoseCopy)

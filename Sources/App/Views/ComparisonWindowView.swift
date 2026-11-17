@@ -107,7 +107,8 @@ struct ComparisonWindowView: View {
     Binding(
       get: { model.review?.sessionChoice },
       set: { value in
-        if value == nil { model.review?.sessionChoiceCancelled() }
+        // Dismissing the sheet cancels only a choice that is still open.
+        if value == nil, model.review?.sessionChoice != nil { model.review?.sessionChoiceCancelled() }
       })
   }
 }
