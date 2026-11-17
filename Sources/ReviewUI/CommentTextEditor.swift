@@ -15,6 +15,7 @@ struct CommentTextEditor: NSViewRepresentable {
 
   func makeNSView(context: Context) -> CommentTextView {
     let view = CommentTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+    view.fontSize = (CommentTextView.standardFontSize * context.environment.commentTextScale).rounded()
     view.string = text
     view.prompt = prompt
     view.delegate = context.coordinator
@@ -26,6 +27,12 @@ struct CommentTextEditor: NSViewRepresentable {
 
   func updateNSView(_ view: CommentTextView, context: Context) {
     context.coordinator.parent = self
+    // The text follows the diff's size, in a composer that is open when it changes too.
+    let fontSize = (CommentTextView.standardFontSize * context.environment.commentTextScale).rounded()
+    if view.fontSize != fontSize {
+      view.fontSize = fontSize
+      view.invalidateIntrinsicContentSize()
+    }
     view.onSubmit = submit
     view.onCancel = cancel
     if view.prompt != prompt {
@@ -70,6 +77,15 @@ final class CommentTextView: NSTextView {
   var onCancel: (() -> Void)?
   /// Takes the keys when it first joins a window, as a new composer does.
   var wantsFocusWhenShown = false
+  static let standardFontSize: CGFloat = 12
+  /// The text's size: 12 points at the standard size, scaled with the diff's text.
+  var fontSize = standardFontSize {
+    didSet {
+      guard fontSize != oldValue else { return }
+      font = .systemFont(ofSize: fontSize)
+      needsDisplay = true
+    }
+  }
   private static let inset = NSSize(width: 6, height: 6)
 
   override init(frame: NSRect, textContainer: NSTextContainer?) {
@@ -95,7 +111,7 @@ final class CommentTextView: NSTextView {
     importsGraphics = false
     allowsUndo = true
     drawsBackground = false
-    font = .systemFont(ofSize: 12)
+    font = .systemFont(ofSize: fontSize)
     textColor = .textColor
     textContainerInset = Self.inset
     isVerticallyResizable = false
@@ -144,7 +160,7 @@ final class CommentTextView: NSTextView {
     }
     manager.ensureLayout(for: container)
     let used = manager.usedRect(for: container).height
-    let line = manager.defaultLineHeight(for: font ?? .systemFont(ofSize: 12))
+    let line = manager.defaultLineHeight(for: font ?? .systemFont(ofSize: fontSize))
     return ceil(max(used, line) + Self.inset.height * 2)
   }
 
@@ -180,6 +196,6 @@ final class CommentTextView: NSTextView {
     guard string.isEmpty else { return }
     let origin = NSPoint(x: textContainerInset.width + (textContainer?.lineFragmentPadding ?? 0), y: textContainerInset.height)
     (prompt as NSString).draw(
-      at: origin, withAttributes: [.font: font ?? .systemFont(ofSize: 12), .foregroundColor: NSColor.placeholderTextColor])
+      at: origin, withAttributes: [.font: font ?? .systemFont(ofSize: fontSize), .foregroundColor: NSColor.placeholderTextColor])
   }
 }

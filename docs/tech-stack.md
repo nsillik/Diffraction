@@ -246,6 +246,36 @@ The colours are four fixed palettes: light, dark, and an increased-contrast vari
 - Selection and the cursor use the system accent colour, and turn grey when the view is not focused.
 - Filler is striped as well as tinted, so it differs from an empty line by more than colour.
 
+### Text size
+
+The code is `DiffFont`, `DiffMetrics`, and `DiffDocumentView.setFont(_:)` (see [user experience](ux.md#text-size)).
+
+- `DiffFont` is a fixed-pitch family, or none for SF Mono, and a size. It is kept in user defaults as `DiffFontFamily` and `DiffFontSize`. `DiffView` reads both with `@AppStorage`, so every window follows a change. Only views, the View menu, and the development driver's `font:` step write them.
+- `DiffMetrics` derives every measure from the font: the line height is the font's ascent, descent, and leading plus 5 points at 12 points and as much in proportion at other sizes, the mark column is 1.6 characters and at least 16 points, and a file header is the path's line plus 18 points and at least 34. At 12 points these are the sizes the view had before, and a test checks them.
+- A family that is not installed, or not fixed-pitch, falls back to SF Mono. The family list for Settings comes from Core Text's monospace trait, off the main actor.
+- Changing the font gives the renderer the new metrics, which drops its typeset lines and drawn numbers, and every row forgets what it drew, because bitmaps are keyed by what they show and not by the font. The document is then laid out again as a reload is, anchored on the cursor or on the row at the reading line, measured below the sticky header as tall as it was before the change. The cursor counts as on screen when its row is, though the threads below it, such as an open composer, run past the bottom.
+- Hosted threads take their new heights a moment after the change. Until the reader scrolls or moves the cursor, or the document changes, the view holds the anchored row at its distance below the reading line as they grow, above or below it.
+- Threads and the composer take `commentTextScale`, the size over 12 points, from the environment. The window sets it from the same default on each hosted thread and composer, and on a thread opened in the inspector. The inspector's list keeps the system's size, badges included. Their fixed point sizes are multiplied by it, as is the comment field's font.
+- SwiftUI does not rebuild a `Commands` body between key presses, so a disabled state there goes stale. Bigger, Smaller, and Actual Size therefore stay enabled, read the stored size when chosen, and beep at a limit.
+- A menu shortcut of ⌘+ matches only ⌘⇧= on a US layout, so a local event monitor takes ⌘= as Bigger too.
+- `-DiffFontSize 24` on the command line, with `-DiffractionBenchmark`, measures another size without saving it.
+
+Benchmark runs on 2026-11-17 measured three sizes on `edits:100000` (100,020 diff lines, 105,595 rows), in Release, on the M4 Max, alternating sizes, two runs each at one-minute load averages of 7 to 25.
+
+| `edits:100000` | 12 points | 20 points | 32 points |
+|---|---|---|---|
+| Visible text and colours ready | 95 to 115 ms | 88 to 90 ms | 101 to 107 ms |
+| Slow scroll p50 / p95, frames over budget (of 600) | 2.4 to 2.8 / 5.0 to 5.1 ms, 3 to 4 | 2.2 to 2.5 / 4.3 to 5.5 ms, 0 to 7 | 1.4 to 2.1 / 5.9 to 6.3 ms, 5 to 15 |
+| Fast scroll p50 / p95, frames over budget | 3.9 to 4.7 / 6.6 to 6.9 ms, 2 to 3 | 4.0 to 4.3 / 6.9 to 8.3 ms, 5 to 30 | 4.0 to 4.2 / 7.2 to 7.7 ms, 5 to 22 |
+| Horizontal fling p50, frames over budget | 0.3 ms, 0 to 3 | 0.9 to 1.0 ms, 0 to 1 | 0.7 to 0.8 ms, 0 |
+| Jump, three frames, p50 | 22 to 23 ms | 23 ms | 19 to 25 ms |
+| Memory after scrolling | 149 to 151 MB | 147 to 153 MB | 153 to 157 MB |
+
+- These runs had 5 points between lines at every size. The spacing now grows with the size, so at 32 points each line is 8 points taller and fewer rows are on screen.
+- The scroll steps are in points, so at a larger size each frame brings in fewer, wider rows. p95 stayed under the 8.3 ms budget at every size, and the frames over budget at 20 and 32 points stay within what one size varied from run to run before (see the tables above).
+- Two more runs of 12 and 32 points, at load averages of 35 to 76, missed 14 to 95 and 17 to 280 frames of fast scrolling, with three-frame jumps of 42 to 91 ms at both sizes. Load dominated them, and they need a rerun on a quiet machine.
+- The long-lines sample misses more on horizontal flings at 32 points, 301 frames of 600 against 165 at 12, because more of its lines are wider than the 4,096 points a bitmap holds whole. That is the open question on [horizontal flings](#open-questions).
+
 ## Inline threads
 
 A follow-up spike on 2026-11-14 tested comment threads inside the custom view.

@@ -16,7 +16,8 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | Step | Does |
 /// |---|---|
 /// | `type:jjk` | Types each character. |
-/// | `key:down`, `key:shift-down`, `key:left`, `key:esc`, `key:return`, `key:cmd-return`, `key:opt-cmd-down` | Presses a key. |
+/// | `key:down`, `key:shift-down`, `key:left`, `key:esc`, `key:return`, `key:cmd-return`, `key:opt-cmd-down`, `key:cmd-equal`, `key:cmd-minus` | Presses a key. |
+/// | `post:cmd-equal` | Posts a key press to the app's event queue, so it arrives as typing does, through event monitors and the menu. Needs an active app. |
 /// | `click:x,y` | Clicks at a point in the window's content, from its top left, in points. |
 /// | `drag:x1,y1,x2,y2` | Drags between two points. |
 /// | `scroll:dx,dy` | Scrolls by points, like a trackpad. |
@@ -29,6 +30,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `snap-sheet:/path.png` | Renders the window's sheet, such as the session sheet, in process. |
 /// | `views:/path.txt` | Writes the window's view tree with frames. |
 /// | `snap-inspector:/path.png` | Renders the inspector alone, in a window of its own. |
+/// | `snap-settings:/path.png` | Renders Settings › General alone, in a window of its own. |
 /// | `snap-sidebar:/path.png` | Renders the sidebar alone, in a window of its own, since the window's own sidebar does not render in process. |
 /// | `next-commit`, `previous-commit` | Steps through a range's commits, as ⌃⌘] and ⌃⌘[ do. |
 /// | `search:text`, `find-next`, `find-previous` | Searches the diff, as typing in the search field does, and steps through the matches. |
@@ -37,6 +39,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `sessions` | Opens the session sheet, as the toolbar's session button does. |
 /// | `state:/path.txt` | Writes what the sidebar's footer and the session button say about sending. |
 /// | `since` | Shows the changes since the latest round, or the whole review again, as ⌥⌘R does. |
+/// | `font:20`, `font:Menlo,20`, `font:reset` | Sets the diff's font size, and family, as Settings does (which writes the preference), or removes both. |
 /// | `unified`, `side-by-side` | Switches the layout, as the toolbar does, without remembering it. |
 /// | `whitespace`, `next-change` | Hides or shows whitespace changes, or goes to the next change, without the menu or toolbar. |
 /// | `choose:1`, `choose:copy`, `choose:auto`, `choose:cancel` | Answers the session sheet: the session at that index, copying the prompt, choosing automatically, or Cancel. |
@@ -72,6 +75,7 @@ enum DevelopmentDriver {
           key(String(character), code: letterCodes[lower] ?? 0, flags: flags, in: window)
         }
       case "key": press(argument, in: window)
+      case "post": post(argument, in: window)
       case "click":
         let point = numbers(argument)
         click(at: CGPoint(x: point[0], y: point[1]), in: window)
@@ -94,6 +98,7 @@ enum DevelopmentDriver {
       case "views": writeViewTree(of: window, to: argument)
       case "snap-inspector": await snapshotInspector(of: model, to: argument)
       case "snap-sidebar": await snapshotSidebar(of: model, to: argument)
+      case "snap-settings": await snapshotSettings(to: argument)
       case "filter": model.activeSidebar.filterText = argument
       case "search": model.searchText = argument
       case "find-next": model.activeDiff?.nextMatch()
@@ -103,6 +108,7 @@ enum DevelopmentDriver {
       case "filter-type": model.activeSidebar.toggleType(argument)
       case "viewed": if let path = model.viewedTarget { model.viewedToggled(path) }
       case "tree": UserDefaults.standard.set(argument == "on", forKey: SidebarView.fullTreeKey)
+      case "font": setFont(argument)
       case "comment-review": model.review?.commentOnReview()
       case "send": await model.sendToAgentTapped()
       case "sessions": await model.review?.chooseSessionTapped()
@@ -121,6 +127,19 @@ enum DevelopmentDriver {
       // Let layout, drawing, and any async work settle between steps.
       try? await Task.sleep(for: .milliseconds(150))
     }
+  }
+
+  /// Writes the diff's font as Settings does: `20`, `Menlo,20`, or `reset`.
+  private static func setFont(_ argument: String) {
+    let defaults = UserDefaults.standard
+    guard argument != "reset" else {
+      defaults.removeObject(forKey: DiffFont.familyKey)
+      defaults.removeObject(forKey: DiffFont.sizeKey)
+      return
+    }
+    let parts = argument.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+    if parts.count > 1 { defaults.set(parts[0], forKey: DiffFont.familyKey) }
+    if let size = parts.last.flatMap(Double.init) { defaults.set(size, forKey: DiffFont.sizeKey) }
   }
 
   /// Writes the footer's send line and the toolbar's session button, which `snap` cannot draw under glass.
@@ -196,7 +215,36 @@ enum DevelopmentDriver {
     "tab": (48, "\t"),
     "space": (49, " "),
     "c": (8, "c"),
+    // For View › Bigger, Smaller, and Actual Size: `cmd-equal`, `cmd-shift-plus`, `cmd-minus`, `cmd-zero`.
+    "equal": (24, "="),
+    "plus": (24, "+"),
+    "minus": (27, "-"),
+    "zero": (29, "0"),
   ]
+
+  /// Posts a key press to the event queue, as the window server delivers typing.
+  private static func post(_ name: String, in window: NSWindow) {
+    let (character, code, flags) = parseKey(name)
+    guard let character, let event = keyEvent(character, code: code, flags: flags, in: window) else { return }
+    NSApp.postEvent(event, atStart: false)
+  }
+
+  private static func parseKey(_ name: String) -> (character: String?, code: UInt16, flags: NSEvent.ModifierFlags) {
+    var flags: NSEvent.ModifierFlags = []
+    var parts = name.split(separator: "-").map(String.init)
+    let key = parts.removeLast()
+    for modifier in parts {
+      switch modifier {
+      case "shift": flags.insert(.shift)
+      case "cmd": flags.insert(.command)
+      case "opt": flags.insert(.option)
+      case "ctrl": flags.insert(.control)
+      default: break
+      }
+    }
+    if ["down", "up", "left", "right"].contains(key) { flags.formUnion([.numericPad, .function]) }
+    return (keyCodes[key]?.character, keyCodes[key]?.code ?? 0, flags)
+  }
 
   private static func press(_ name: String, in window: NSWindow) {
     var flags: NSEvent.ModifierFlags = []
@@ -357,11 +405,24 @@ enum DevelopmentDriver {
     guard let review = model.review else { return }
     let view = NSHostingView(
       rootView: ReviewInspector(
-        threads: review.threads, rounds: review.roundSummaries, problem: review.problem, select: { _ in },
-        commentOnReview: {}
-      ).frame(width: 300, height: 700))
+        threads: review.threads, rounds: review.roundSummaries, problem: review.problem,
+        threadTextScale: DiffFont.current.scale, select: { _ in }, commentOnReview: {}
+      )
+      .frame(width: 300, height: 700))
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 300, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+    window.contentView = view
+    window.orderFront(nil)
+    try? await Task.sleep(for: .seconds(1))
+    snapshot(window, to: path)
+    window.orderOut(nil)
+  }
+
+  /// Renders Settings › General, where the diff's font is chosen.
+  private static func snapshotSettings(to path: String) async {
+    let view = NSHostingView(rootView: GeneralSettingsView().frame(width: 560, height: 420))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 560, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
     window.contentView = view
     window.orderFront(nil)
     try? await Task.sleep(for: .seconds(1))

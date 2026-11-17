@@ -6,7 +6,7 @@ import Highlighting
 /// Draws the bitmaps rows are made of: gutters, text, filler hatching, and the labels of collapsed and
 /// notice rows. One per view, holding the theme, fonts, and caches they share.
 final class DiffRenderer {
-  let metrics: DiffMetrics
+  private(set) var metrics: DiffMetrics
   private(set) var theme: ResolvedTheme
   private(set) var attributes: TextAttributes
   let typeset = TypesetCache()
@@ -29,6 +29,15 @@ final class DiffRenderer {
 
   func setTheme(_ theme: ResolvedTheme) {
     self.theme = theme
+    attributes = TextAttributes(metrics: metrics, theme: theme)
+    typeset.removeAll()
+    numbers = [:]
+    marks = [:]
+  }
+
+  /// Draws with another font or size from now on. Typeset lines and drawn numbers are dropped.
+  func setMetrics(_ metrics: DiffMetrics) {
+    self.metrics = metrics
     attributes = TextAttributes(metrics: metrics, theme: theme)
     typeset.removeAll()
     numbers = [:]

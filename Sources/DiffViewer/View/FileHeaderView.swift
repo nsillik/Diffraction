@@ -67,6 +67,15 @@ final class FileHeaderView: NSView {
   var rowID: RowID?
   private(set) var content: FileHeaderContent?
   private var themeGeneration = -1
+  /// The path's size. The status badge, details, and counts are a point smaller.
+  var fontSize: CGFloat = DiffFont.defaultSize {
+    didSet {
+      guard fontSize != oldValue else { return }
+      applyFonts()
+      // The counts are an attributed string with its own font, so the next configure rebuilds them.
+      themeGeneration = -1
+    }
+  }
 
   private let badge = NSTextField(labelWithString: "")
   private let path = NSTextField(labelWithString: "")
@@ -91,16 +100,13 @@ final class FileHeaderView: NSView {
       line.actions = ["position": NSNull(), "bounds": NSNull(), "backgroundColor": NSNull()]
       layer?.addSublayer(line)
     }
-    badge.font = .monospacedSystemFont(ofSize: 11, weight: .bold)
     badge.alignment = .center
     badge.wantsLayer = true
     badge.layer?.cornerRadius = 4
-    path.font = .systemFont(ofSize: 12, weight: .semibold)
     path.lineBreakMode = .byTruncatingHead
-    details.font = .systemFont(ofSize: 11)
     details.lineBreakMode = .byTruncatingMiddle
-    counts.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
     counts.alignment = .right
+    applyFonts()
     for label in [badge, path, details, counts] {
       label.setAccessibilityElement(false)
       addSubview(label)
@@ -122,6 +128,19 @@ final class FileHeaderView: NSView {
   override var isFlipped: Bool { true }
   override var isOpaque: Bool { true }
 
+  private var smallSize: CGFloat { fontSize - 1 }
+
+  private func applyFonts() {
+    badge.font = .monospacedSystemFont(ofSize: smallSize, weight: .bold)
+    path.font = .systemFont(ofSize: fontSize, weight: .semibold)
+    details.font = .systemFont(ofSize: smallSize)
+    counts.font = .monospacedDigitSystemFont(ofSize: smallSize, weight: .medium)
+    // The button's symbol grows with larger text, and keeps its usual size otherwise.
+    commentButton.symbolConfiguration =
+      fontSize > DiffFont.defaultSize ? NSImage.SymbolConfiguration(pointSize: fontSize + 1, weight: .regular) : nil
+    needsLayout = true
+  }
+
   func configure(_ content: FileHeaderContent, theme: ResolvedTheme) {
     guard content != self.content || theme.generation != themeGeneration else { return }
     self.content = content
@@ -139,7 +158,7 @@ final class FileHeaderView: NSView {
     details.stringValue = ([content.statusName] + content.details).joined(separator: " \u{00B7} ")
     details.textColor = palette.secondaryText.nsColor
     let counts = NSMutableAttributedString()
-    let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+    let font = NSFont.monospacedDigitSystemFont(ofSize: smallSize, weight: .medium)
     if content.added > 0 {
       counts.append(NSAttributedString(string: "+\(content.added)", attributes: [.foregroundColor: palette.addedMark.nsColor, .font: font]))
     }
@@ -158,10 +177,12 @@ final class FileHeaderView: NSView {
     let height = bounds.height
     topLine.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 1)
     bottomLine.frame = CGRect(x: 0, y: height - 1, width: bounds.width, height: 1)
-    let labelHeight: CGFloat = 16
+    // 16 and 22 points at the standard size, as before the size could change.
+    let labelHeight = max(16, ceil(path.font.map { $0.ascender - $0.descender + $0.leading } ?? 16) + 1)
     let y = floor((height - labelHeight) / 2)
-    badge.frame = CGRect(x: 10, y: y, width: 20, height: labelHeight)
-    let buttonSize: CGFloat = 22
+    let badgeWidth = max(20, ceil(badge.attributedStringValue.size().width) + 8)
+    badge.frame = CGRect(x: 10, y: y, width: badgeWidth, height: labelHeight)
+    let buttonSize = max(22, labelHeight + 6)
     commentButton.frame = CGRect(
       x: bounds.width - buttonSize - 8, y: floor((height - buttonSize) / 2), width: buttonSize, height: buttonSize)
     let countsWidth = ceil(counts.attributedStringValue.size().width) + 4

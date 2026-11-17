@@ -920,14 +920,14 @@ extension WindowReviewModel: InlineAttachmentProvider {
   func makeView(for attachment: InlineAttachment, width: CGFloat) -> any InlineAttachmentView {
     let view: HostedAttachmentView
     if let thread = threads.first(where: { Self.attachmentID($0) == attachment.id }) {
-      view = HostedAttachmentView(width: width, content: ThreadView(model: thread))
+      view = HostedAttachmentView(width: width, content: ThreadView(model: thread).followsDiffTextSize())
       view.accessibilityLabelProvider = { [weak thread] in
         guard let thread else { return "Comment thread" }
         let status = thread.anchor.map { $0.status == .current ? "" : ", \($0.status.rawValue)" } ?? ""
         return "Comment thread \(thread.id), \(thread.anchorDescription)\(status)"
       }
     } else if let composer = composers.first(where: { Self.attachmentID($0) == attachment.id }) {
-      view = HostedAttachmentView(width: width, content: ComposerView(model: composer))
+      view = HostedAttachmentView(width: width, content: ComposerView(model: composer).followsDiffTextSize())
       view.accessibilityLabelProvider = { [weak composer] in composer?.title ?? "New comment" }
     } else {
       view = HostedAttachmentView(width: width, content: EmptyView())

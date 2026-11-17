@@ -102,12 +102,12 @@ struct MarkdownBlockView: View {
         .fixedSize(horizontal: false, vertical: true)
     case let .heading(level, text):
       Text(display(text))
-        .font(level <= 1 ? .title3.bold() : level == 2 ? .headline : .subheadline.bold())
+        .commentFont(size: level <= 1 ? 15 : level == 2 ? 13 : 11, weight: .bold)
         .fixedSize(horizontal: false, vertical: true)
     case let .code(_, text):
       ScrollView(.horizontal) {
         Text(verbatim: text)
-          .font(.system(.callout, design: .monospaced))
+          .commentFont(size: 12, design: .monospaced)
           .fixedSize()
           .padding(8)
       }

@@ -11,13 +11,16 @@ public struct ReviewInspector: View {
   let problem: String?
   let select: (ThreadModel) -> Void
   let commentOnReview: () -> Void
+  /// The diff's text scale, for a thread opened here. The list itself follows the system's text size.
+  let threadTextScale: CGFloat
   @State private var opened: Set<CommentID> = []
 
   public init(
-    threads: [ThreadModel], rounds: [RoundSummary] = [], problem: String?, select: @escaping (ThreadModel) -> Void,
-    commentOnReview: @escaping () -> Void
+    threads: [ThreadModel], rounds: [RoundSummary] = [], problem: String?, threadTextScale: CGFloat = 1,
+    select: @escaping (ThreadModel) -> Void, commentOnReview: @escaping () -> Void
   ) {
     self.threads = threads
+    self.threadTextScale = threadTextScale
     self.rounds = rounds
     self.problem = problem
     self.select = select
@@ -47,7 +50,7 @@ public struct ReviewInspector: View {
       ForEach(Self.sections(threads), id: \.status) { section in
         Section(title(section.status)) {
           ForEach(section.threads) { thread in
-            InspectorRow(thread: thread, isOpen: opened.contains(thread.id))
+            InspectorRow(thread: thread, isOpen: opened.contains(thread.id), threadTextScale: threadTextScale)
               .contentShape(Rectangle())
               .onTapGesture { tapped(thread) }
               .accessibilityAddTraits(.isButton)
@@ -102,6 +105,7 @@ public struct ReviewInspector: View {
 struct InspectorRow: View {
   let thread: ThreadModel
   let isOpen: Bool
+  let threadTextScale: CGFloat
 
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
@@ -136,6 +140,7 @@ struct InspectorRow: View {
             .accessibilityLabel("Lines it was written on: \(quoted)")
         }
         ThreadView(model: thread)
+          .environment(\.commentTextScale, threadTextScale)
       }
     }
     .padding(.vertical, 2)

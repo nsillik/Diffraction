@@ -13,7 +13,10 @@ public enum DiffViewBenchmark {
   public static func run(document: DiffDocument, repository: Repository) async -> [String: Any] {
     var results: [String: Any] = [:]
     let lineRows = document.lineRowCount
-    results["config"] = ["diffLines": lineRows, "rows": document.rows.count, "files": document.files.count]
+    results["config"] = [
+      "diffLines": lineRows, "rows": document.rows.count, "files": document.files.count,
+      "fontSize": Double(DiffFont.current.size), "fontFamily": DiffFont.current.family ?? "system",
+    ]
     let memoryBefore = footprintMB()
 
     let window = NSWindow(
@@ -27,7 +30,8 @@ public enum DiffViewBenchmark {
     // Data ready to first frame.
     let start = now()
     let model = DiffViewModel(document: document, repository: repository)
-    let scrollView = DiffScrollView(model: model)
+    // `-DiffFontSize 24` on the command line measures another size, without changing the saved one.
+    let scrollView = DiffScrollView(model: model, font: .current)
     let constructed = now() - start
     scrollView.frame = window.contentView!.bounds
     scrollView.autoresizingMask = [.width, .height]

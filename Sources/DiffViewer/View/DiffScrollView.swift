@@ -16,8 +16,8 @@ public final class DiffScrollView: NSScrollView {
   /// The axis a scroll gesture moves along, decided by its first event and kept until it ends.
   private var gestureAxis: NSEvent.GestureAxis?
 
-  public init(model: DiffViewModel) {
-    diffView = DiffDocumentView(model: model)
+  public init(model: DiffViewModel, font: DiffFont = .standard) {
+    diffView = DiffDocumentView(model: model, font: font)
     super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
     hasVerticalScroller = true
     hasHorizontalScroller = false
@@ -33,6 +33,7 @@ public final class DiffScrollView: NSScrollView {
     NotificationCenter.default.addObserver(
       self, selector: #selector(contentBoundsChanged), name: NSView.boundsDidChangeNotification, object: contentView)
     stickyHeader.takesClicks = true
+    stickyHeader.fontSize = font.size
     stickyHeader.onComment = { [weak self] file in self?.model.commentOnFile(file) }
     stickyHeader.showsCommentButton = model.allowsComments
     stickyHeader.setAccessibilityElement(false)
@@ -63,6 +64,16 @@ public final class DiffScrollView: NSScrollView {
   /// Shows another model, such as when the window loads a new document.
   public func setModel(_ model: DiffViewModel) {
     diffView.setModel(model)
+  }
+
+  /// The diff's font and size. Changing it redraws every row and keeps the reader's place.
+  public var font: DiffFont {
+    get { diffView.metrics.diffFont }
+    set {
+      guard newValue != font else { return }
+      stickyHeader.fontSize = newValue.size
+      diffView.setFont(newValue)
+    }
   }
 
   /// Makes the diff the first responder, so the cursor keys work at once.
@@ -110,6 +121,8 @@ public final class DiffScrollView: NSScrollView {
   }
 
   @objc private func contentBoundsChanged() {
+    // The reader scrolled, so a place held after a font change is theirs to move.
+    if !isScrollingForCommand { diffView.heldPlace = nil }
     diffView.tile()
   }
 

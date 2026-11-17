@@ -11,7 +11,7 @@ import Highlighting
 final class DiffDocumentView: NSView {
   private(set) var model: DiffViewModel
   weak var scrollView: DiffScrollView?
-  let metrics = DiffMetrics()
+  private(set) var metrics: DiffMetrics
   private(set) var renderer: DiffRenderer
   var layout: RowLayout
   private(set) var columns: ColumnLayout
@@ -51,9 +51,15 @@ final class DiffDocumentView: NSView {
   private(set) var replacements = 0
   /// True while a replacement swaps the layout, so nothing tiles at the old scroll position.
   private var isReplacing = false
+  /// After a font change, the row being read and how far below the reading line it sits. Threads take their
+  /// new heights after the change, so the place is held while they grow, until the reader scrolls or moves the
+  /// cursor, or the document changes.
+  var heldPlace: (row: Int, offset: CGFloat)?
 
-  init(model: DiffViewModel) {
+  init(model: DiffViewModel, font: DiffFont = .standard) {
     self.model = model
+    let metrics = DiffMetrics(font: font)
+    self.metrics = metrics
     let theme = ResolvedTheme(
       appearance: NSApp?.effectiveAppearance ?? NSAppearance(named: .aqua)!,
       increaseContrast: DiffScrollView.increasesContrast, generation: 0)
@@ -64,6 +70,9 @@ final class DiffDocumentView: NSView {
     wantsLayer = true
     layerContentsRedrawPolicy = .never
     gutterButton.isHidden = true
+    if font.size > DiffFont.defaultSize {
+      gutterButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: font.size, weight: .regular)
+    }
     gutterButton.target = self
     gutterButton.action = #selector(gutterButtonClicked)
     addSubview(gutterButton)
@@ -90,7 +99,23 @@ final class DiffDocumentView: NSView {
     attachmentViews = [:]
     self.model = model
     model.view = self
+    heldPlace = nil
     documentDidChange()
+  }
+
+  /// Draws the diff in another font or size. Every row and header redraws, and the reader keeps their place:
+  /// the cursor's row stays where it was on screen if it was there, and otherwise the top row does.
+  func setFont(_ font: DiffFont) {
+    guard font != metrics.diffFont else { return }
+    // Where the reader reads, below the sticky header as tall as it was.
+    let reading = scrollView?.readingViewport
+    metrics = DiffMetrics(font: font)
+    renderer.setMetrics(metrics)
+    gutterButton.symbolConfiguration =
+      font.size > DiffFont.defaultSize ? NSImage.SymbolConfiguration(pointSize: font.size, weight: .regular) : nil
+    // Bitmaps are keyed by what they show, not by the font, so every row forgets what it drew.
+    for view in rowViews.values { view.reset() }
+    heldPlace = replaceKeepingPlace(previousCursor: model.cursor, reading: reading, newRow: { $0 })
   }
 
   // MARK: Document
@@ -132,32 +157,48 @@ final class DiffDocumentView: NSView {
   /// The anchor is the cursor's row if it was on screen, and otherwise the top visible row. `newRow` finds
   /// the anchor's row in the new document, which then sits at the same height on screen. The view tiles
   /// once, after the scroll position is restored, so no row is drawn at the old position first.
-  private func replaceKeepingPlace(previousCursor: DiffCursor?, anchorOnTop: Bool = false, newRow: (Int) -> Int?) {
+  ///
+  /// Returns the anchor's new row and its distance below the reading line.
+  @discardableResult
+  private func replaceKeepingPlace(
+    previousCursor: DiffCursor?, anchorOnTop: Bool = false, reading: CGRect? = nil, newRow: (Int) -> Int?
+  ) -> (row: Int, offset: CGFloat)? {
     guard let scrollView else {
       documentDidChange()
-      return
+      return nil
     }
-    let reading = scrollView.readingViewport
-    let visibleTop = scrollView.visibleTop
+    let reading = reading ?? scrollView.readingViewport
     var anchor: (old: Int, new: Int)?
-    if !anchorOnTop, let previousCursor, let cursor = model.cursor,
-      layout.rows(within: reading.minY, reading.maxY).contains(previousCursor.row)
+    // The cursor's row itself must be on screen. Its slot also holds the threads below it, such as an open
+    // composer, which may run past the bottom.
+    if !anchorOnTop, let previousCursor, let cursor = model.cursor, previousCursor.row < layout.rowCount,
+      layout.top(of: previousCursor.row) >= reading.minY, layout.bottom(of: previousCursor.row) <= reading.maxY
     {
       anchor = (previousCursor.row, cursor.row)
     } else if let top = layout.row(at: reading.minY), let new = newRow(top) {
       anchor = (top, new)
     }
-    let offset = anchor.map { layout.top(of: $0.old) - visibleTop }
+    // Measured from the reading line below the sticky header, whose height changes with the font.
+    let offset = anchor.map { layout.top(of: $0.old) - reading.minY }
     isReplacing = true
     rebuildLayout()
     accessibility.documentDidChange()
     if let anchor, let offset, anchor.new < layout.rowCount {
-      scrollView.scroll(toVisibleTop: layout.top(of: anchor.new) - offset, forCommand: true)
+      scrollView.scroll(toVisibleTop: layout.top(of: anchor.new) - offset - metrics.rows.headerHeight, forCommand: true)
     }
     isReplacing = false
     replacements += 1
     tile(forceUpdate: true)
     scrollView.documentDidChange()
+    guard let anchor, let offset, anchor.new < layout.rowCount else { return nil }
+    return (anchor.new, offset)
+  }
+
+  /// Scrolls so the held row sits where it was below the reading line.
+  func restoreHeldPlace() {
+    guard let heldPlace, let scrollView, heldPlace.row < layout.rowCount else { return }
+    scrollView.scroll(
+      toVisibleTop: layout.top(of: heldPlace.row) - heldPlace.offset - metrics.rows.headerHeight, forCommand: true)
   }
 
   private func updateColumns() {
@@ -226,6 +267,7 @@ final class DiffDocumentView: NSView {
         view.rowIndex = index
         view.rowID = row.id
         if view.frame != frame { view.frame = frame }
+        view.fontSize = metrics.headerFontSize
         view.configure(header(forFile: row.fileIndex), theme: renderer.theme)
         keptHeaders[row.id] = view
         continue
@@ -635,10 +677,12 @@ final class DiffDocumentView: NSView {
 
 extension DiffDocumentView: DiffModelView {
   func modelDidReplaceDocument(previousCursor: DiffCursor?, row: (Int) -> Int?) {
+    heldPlace = nil
     replaceKeepingPlace(previousCursor: previousCursor, newRow: row)
   }
 
   func modelDidRevealLines(previousCursor: DiffCursor?, row: (Int) -> Int?) {
+    heldPlace = nil
     replaceKeepingPlace(previousCursor: previousCursor, anchorOnTop: true, newRow: row)
   }
 
@@ -672,10 +716,14 @@ extension DiffDocumentView: DiffModelView {
       if let selection { rows.insert(integersIn: selection.rows.lowerBound..<(selection.rows.upperBound + 1)) }
     }
     updateRows { rows.contains($0) }
-    if from != to { accessibility.cursorDidMove() }
+    if from != to {
+      heldPlace = nil
+      accessibility.cursorDidMove()
+    }
   }
 
   func modelRequestsReveal(_ reveal: DiffViewModel.Reveal) {
+    heldPlace = nil
     scrollView?.reveal(reveal)
   }
 }

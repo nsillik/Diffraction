@@ -27,7 +27,7 @@ struct DiffractionApp: App {
       SettingsView()
     }
     .commands {
-      DiffractionCommands(coordinator: appDelegate.coordinator)
+      DiffractionCommands(coordinator: appDelegate.coordinator, textSize: appDelegate.textSize)
     }
   }
 }
@@ -35,6 +35,7 @@ struct DiffractionApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
   let coordinator = WindowCoordinator()
+  let textSize = DiffTextSize()
   private let reviewStoreWatcher = ReviewStoreWatcher()
   private var receivedURL = false
 
@@ -60,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     logger.info("Finished launching; default launch: \(isDefaultLaunch)")
     @Dependency(\.context) var context
     guard context != .test else { return }
+    textSize.start()
     reviewStoreWatcher.start()
     if let output = SampleLaunch.benchmarkOutput, SampleLaunch.current != nil {
       Task { await SampleLaunch.runBenchmark(writingTo: output) }
@@ -110,6 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 struct DiffractionCommands: Commands {
   let coordinator: WindowCoordinator
+  let textSize: DiffTextSize
 
   var body: some Commands {
     CommandGroup(after: .appSettings) {
@@ -180,6 +183,16 @@ struct DiffractionCommands: Commands {
         Button(expansion.title) { diff?.expandAtCursor(expansion) }
           .disabled(!expansions.contains(expansion))
       }
+      Divider()
+      // The diff's text size, saved as the setting, for every window (see docs/ux.md, "Text size"). The
+      // items stay enabled, because SwiftUI does not rebuild this menu between key presses, so a disabled
+      // state could go stale; at a limit they beep.
+      Button("Bigger") { textSize.bigger() }
+        .keyboardShortcut("+")
+      Button("Smaller") { textSize.smaller() }
+        .keyboardShortcut("-")
+      Button("Actual Size") { textSize.actualSize() }
+        .keyboardShortcut("0")
       Divider()
     }
     SidebarCommands()
