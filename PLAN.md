@@ -46,12 +46,33 @@ The viewer is deliberately incomplete until milestone 4.
 | 2 | Done on 2026-11-15. |
 | 3 | Done on 2026-11-16. |
 | 4 | Done on 2026-11-17. |
+| Bug-fix round | Done on 2026-11-17. |
 | 5 and 6 | Not started. |
 
 Milestone 1 also delivered two things planned for later milestones.
 
 - The staged comparison works, from the URL scheme and from `diffraction --staged`.
 - The CLI opens a commit or range, as `diffraction [path] [revision]`.
+
+A bug-fix round after milestone 4 took the issues the user found in daily use.
+
+- The diff's font face and size, in Settings and View › Bigger, Smaller, and Actual Size, with comment threads following the size (#17).
+- A user's reply reopens an addressed or resolved thread, and the agent answers it as the latest message (#36).
+- Approve closes a round with nothing more to do, tells the agent or only records it, and takes a review comment as its note (#37). A disabled Send or Approve is drawn plainly (#35).
+- The changes since a round take comments on their new side, and removed lines, files back at the base, and a commit's diff say why they take none (#38).
+- The toolbar's search field stays over the diff with the inspector open, and moves to the find bar in narrow windows (#34).
+- Milestone 3's follow-ups: scratch folders removed at quit and abandoned ones at launch, alternates with colons, and rule 5's cost (#27).
+
+It closed milestone 2's gap on a second round where the agent re-reads one thread: a live Haiku session answered the user's reply in round 2.
+
+The bug-fix round left these gaps open.
+
+- The app was rarely the active app while it was checked, because the user was at the machine, so most captures show an inactive window. The active-window tint of Send to Agent was seen once. Hovering with a real pointer, typing in the toolbar's search field, and the Settings pickers were not done by hand; the development driver called the same code.
+- VoiceOver was not run on the new reasons, buttons, or menu items.
+- The frame-budget runs at 20 and 32 points ran at load averages of 7 to 25 and need a rerun on a quiet machine. The long-lines sample misses more horizontal-fling frames at 32 points than at 12.
+- At 32 points in a narrow window, a collapsed row's buttons can run past the right edge.
+- Writing Tools are off in the comment field, because the system's button stayed behind when a thread moved. The user has not yet decided whether to keep that.
+- A review comment cannot be written on an empty diff, so Approve With Note needs a diff with changes. Approving twice with nothing in between makes two approved rounds.
 
 Milestone 4 left these gaps open.
 
@@ -77,7 +98,7 @@ Milestone 2 left these gaps open.
 - The screen was locked throughout, so the hover `+`, the Review menu, the inspector in its pane, IME, undo, and VoiceOver in the comment field were not exercised by hand.
 - Only working-tree and staged comparisons pin their base. Branch and pull request reviews are not pinned yet.
 - A review whose base is gone cannot be re-pinned or closed in the app.
-- The CLI under Claude Code's sandbox, and a second round where the agent re-reads one thread, were not run.
+- The CLI under Claude Code's sandbox was not run.
 
 Milestone 3 closed two of milestone 2's gaps: comments now follow renames, and interactive Claude Code sessions ran end to end through live push.
 

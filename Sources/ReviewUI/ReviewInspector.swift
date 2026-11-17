@@ -80,8 +80,13 @@ public struct ReviewInspector: View {
     var parts = ["\(threads.count) \(threads.count == 1 ? "thread" : "threads")", "\(open) open"]
     if drafts > 0 { parts.append("\(drafts) \(drafts == 1 ? "draft" : "drafts")") }
     if outdated > 0 { parts.append("\(outdated) outdated") }
-    // Rounds are newest first. An approval stands until the next round.
-    if let latest = rounds.first, latest.approved { parts.append("approved in round \(latest.number)") }
+    // Rounds are newest first. An approval stands until the next round, or until the user reopens a thread
+    // from before it; the approval's own notes are open by design.
+    if let latest = rounds.first, latest.approved,
+      !threads.contains(where: { $0.comment.status == .open && !$0.comment.isDraft && $0.comment.roundID != latest.roundID })
+    {
+      parts.append("approved in round \(latest.number)")
+    }
     return parts.joined(separator: ", ")
   }
 

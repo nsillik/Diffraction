@@ -82,7 +82,7 @@ extension ReviewOperationsTests {
 
   @Test func theApprovalPromptSaysWhatWasApproved() {
     let plain = AgentPrompt.approval(
-      review: ReviewID(3), headCommit: "0123456789abcdef", includesUncommitted: true, note: nil)
+      review: ReviewID(3), headCommit: "0123456789abcdef", includesUncommitted: true, notes: [])
     #expect(plain.hasPrefix("This is the user's code review from Diffraction, their diff review app."))
     #expect(
       plain.contains(
@@ -90,10 +90,17 @@ extension ReviewOperationsTests {
       ))
     #expect(plain.contains("There is nothing to do for this review."))
 
-    let range = AgentPrompt.approval(review: ReviewID(3), headCommit: "fedcba", includesUncommitted: false, note: CommentID(9))
+    let range = AgentPrompt.approval(review: ReviewID(3), headCommit: "fedcba", includesUncommitted: false, notes: [CommentID(9)])
     #expect(range.contains("your changes up to commit fedcba, and approved them"))
     #expect(range.contains(#"They left one note, c9. Read it with the diffraction MCP tool show_thread (comment_id "c9")"#))
     #expect(range.contains("`diffraction thread show c9`"))
     #expect(!range.contains("nothing to do"))
+  }
+
+  @Test func severalNotesAreNamedAndReadTogether() {
+    let prompt = AgentPrompt.approval(
+      review: ReviewID(3), headCommit: nil, includesUncommitted: false, notes: [CommentID(4), CommentID(5), CommentID(7)])
+    #expect(prompt.contains(#"They left notes, c4, c5 and c7. Read them with the diffraction MCP tool show_review (review_id "r3")"#))
+    #expect(prompt.contains("`diffraction review show r3`"))
   }
 }

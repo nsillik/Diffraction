@@ -283,6 +283,12 @@ Benchmark runs on 2026-11-17 measured three sizes on `edits:100000` (100,020 dif
 - The new-side policy also names files that cannot take comments at all, each with its reason. The changes since name every file the review's diff does not show, worked out on each comparison, and those files' headers have no comment button.
 - A refused request tells the view, which shows the reason in a transient popover at the line and posts it to VoiceOver. The gutter's button on such a line is a dimmed `nosign` whose tooltip is the reason.
 
+### The toolbar's search field
+
+- The search field is `DiffSearchField`, an `NSSearchField` in a toolbar item of the window's own, not `.searchable`. The system always places a `.searchable` item last among the trailing items, ignoring `DefaultToolbarItem` order, so with the inspector open it sat over the inspector, apart from the diff (issue #34). Moving `.searchable` to the window root, and giving the inspector its own toolbar item, were tried and changed nothing or made it worse.
+- Typing sets the window's search text, Return goes to the next match and gives the keys back to the diff, and Escape or the clear button ends the search. ⌘F and `/` make it first responder through `isSearchFieldFocused`.
+- The window measures its width. Below 1,250 points the toolbar item is a magnifying glass, and the field is in the find bar, which shows while the field is asked for even before anything is typed. 1,250 points fits the field beside "Any Session Here" and Send to Agent with the sidebar shown.
+
 ## Inline threads
 
 A follow-up spike on 2026-11-14 tested comment threads inside the custom view.
@@ -537,6 +543,7 @@ The parser and model must handle these cases:
 - Without the CLI, the LFS filter is replaced with one that fails, so git reports an error instead of writing.
 - A review's snapshot objects are written in process into the review's own folder, never by git, so no process that writes them can see the repository's objects. Reading a snapshot passes the review's folder as `GIT_OBJECT_DIRECTORY` and the repository's objects as `GIT_ALTERNATE_OBJECT_DIRECTORIES`, per command (see [agentic features](agentic-features.md#snapshots)).
 - A `Repository` with `objectDirectories` applies those two variables to every command and `cat-file` the Git module runs for it: the first folder as `GIT_OBJECT_DIRECTORY`, the rest and then the repository's objects as alternates. That is how the changes since a round load.
+- Alternates are separated by colons, so an entry whose path has a colon, or starts with a double quote, is written in double quotes with C escapes, as git reads it (issue #27).
 - Every git call sets `GIT_NO_LAZY_FETCH=1`. Content missing from a partial clone is shown as not available locally, and is never fetched.
 - Reading a split index updates the timestamp of its shared index file. This is accepted, because git offers no way to avoid it.
 - Inherited variables that redirect git, such as `GIT_DIR` and `GIT_CONFIG_PARAMETERS`, are removed from its environment.

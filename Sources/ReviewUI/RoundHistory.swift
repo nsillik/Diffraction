@@ -1,3 +1,4 @@
+import ReviewStore
 import SwiftUI
 
 /// One round of a review, as the inspector lists it (see docs/agentic-features.md, "Changes since my review").
@@ -13,14 +14,17 @@ public struct RoundSummary: Identifiable, Hashable, Sendable {
   public var commentCount: Int
   /// What the user should know about the round's snapshot, each a sentence.
   public var notes: [String]
-  /// Whether the user approved the changes with this round. Its one comment, if any, is the approval's note.
+  /// Whether the user approved the changes with this round. Its comments, if any, are the approval's notes.
   public var approved: Bool
+  /// The round in the store, to tell its comments from others.
+  public var roundID: RoundID?
 
   public init(
     number: Int, sentAt: Date, delivery: String, pickedUp: String? = nil, commentCount: Int = 0, notes: [String] = [],
-    approved: Bool = false
+    approved: Bool = false, roundID: RoundID? = nil
   ) {
     self.approved = approved
+    self.roundID = roundID
     self.number = number
     self.sentAt = sentAt
     self.delivery = delivery

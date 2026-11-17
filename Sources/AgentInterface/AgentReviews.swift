@@ -42,8 +42,16 @@ public struct AgentReviews: Sendable {
     let context = await CodeContext.load(for: review, threads: threads, git: git, store: store)
     let others = try await openReviews(in: store).filter { $0.review.id != review.id }.map(\.review.id.description)
     return ReviewReport(
-      review: review, round: round?.number ?? 0, approvedRound: round?.approved == true ? round?.number : nil,
+      review: review, round: round?.number ?? 0, approvedRound: Self.standingApproval(round, threads: threads),
       threads: threads.map { context.report($0) }, otherOpenReviews: others)
+  }
+
+  /// The latest round's number if it approved the changes and the approval still stands: every open thread
+  /// is a note sent with it. A thread the user reopened since, by replying, asks for more.
+  static func standingApproval(_ round: Round?, threads: [ReviewThread]) -> Int? {
+    guard let round, round.approved else { return nil }
+    let reopened = threads.contains { $0.comment.status == .open && $0.comment.roundID != round.id }
+    return reopened ? nil : round.number
   }
 
   /// One thread with its code, as in ``showReview(_:)``. Reading it records that the agent picked up the
@@ -65,7 +73,9 @@ public struct AgentReviews: Sendable {
     for review in reviews {
       let threads = try await call { try await store.threads(in: review.id, includingDrafts: true) }
       let rounds = try await call { try await store.rounds(of: review.id) }
-      let summary = ReviewSummary(review: review, threads: threads, approved: rounds.last?.approved == true)
+      let sent = threads.filter { !$0.comment.isDraft }
+      let summary = ReviewSummary(
+        review: review, threads: threads, approved: Self.standingApproval(rounds.last, threads: sent) != nil)
       if all || (summary.open > 0 && review.closedAt == nil) { summaries.append(summary) }
     }
     return summaries
