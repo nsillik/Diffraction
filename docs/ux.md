@@ -90,13 +90,15 @@ One search covers the whole diff, every file at once.
 - The search field is at the trailing end of the toolbar. **Edit › Search Diff…** (⌘F), or `/` in the diff, puts the keys in it.
 - Typing searches, ignoring case, after a short pause. Every match is outlined in the scroll, and the first match at or after the cursor, or the top of the screen, becomes current: filled as well as outlined, with the cursor on its line, scrolled into view.
 - Return goes to the next match and gives the keys back to the diff. There, `n` and `N` step forward and back, as do **Edit › Find Next** (⌘G) and **Find Previous** (⇧⌘G) anywhere. Stepping wraps around.
-- The sidebar shows each file's match count, and its footer says where you are, such as "3 of 120 in 8 files". The toolbar has no room for that without pushing Send to Agent into its overflow menu.
-- Clearing the field, or Escape in it, ends the search.
+- While a search is on, a slim find bar sits under the toolbar, above the diff and above any banner. It says where you are, such as "3 of 120 in 8 files, 5 hidden", and has previous and next buttons and Done. It shows with the sidebar hidden too. The toolbar keeps its controls, so Send to Agent stays out of the overflow menu.
+- The sidebar shows each file's match count in a filled badge. A file whose matches are all in collapsed lines gets an outlined badge with their count.
+- Done, clearing the field, or Escape in it, ends the search.
 - The search covers every line the diff shows: removed and added lines, and unchanged lines once. An unchanged line's match is marked on both sides.
-- Lines hidden in collapsed rows are not matches, but each collapsed row says how many it hides, such as "141 unchanged lines · 3 matches", and the status counts them: "3 of 120, 3 hidden", or "No matches in shown lines, 3 hidden". Return on the row shows them.
-- VoiceOver announces the status when the current match changes.
+- Lines hidden in collapsed rows are not matches, but each collapsed row says how many it hides, such as "141 unchanged lines · 3 matches", and the status counts them: "3 of 120 in 8 files, 3 hidden", or "No matches in shown lines, 3 hidden". "No matches" waits until the hidden lines are counted, so it is never said for text that is only hidden.
+- A collapsed row that hides matches is a stop for `n` and `N`, in row order with the matches, so hidden matches are never out of reach. On it, the status says "2 hidden here", and Return shows the lines and makes the first match among them current.
+- VoiceOver announces the status when the current match changes, and on a collapsed row, "2 matches in collapsed lines. Press Return to show them."
 - A search stops at 50,000 matches, and the count then says "50,000+".
-- The search follows the diff: after a live refresh, a reveal, or a layout switch, its matches move with their lines at once, and the search runs again. A match in a file whose text changed waits for the new search. The current match stays current if it is still there.
+- The search follows the diff: after a live refresh, a reveal, or a layout switch, its matches move with their lines at once, and the files that changed are searched again. A match in a file whose text changed waits for the new search. The current match stays current if it is still there.
 - It searches whichever diff is shown, the review's or the changes since a round.
 
 ## Generated files

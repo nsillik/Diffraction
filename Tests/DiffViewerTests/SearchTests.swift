@@ -4,6 +4,7 @@ import Dependencies
 import Foundation
 import Git
 import Highlighting
+import Synchronization
 import Testing
 
 @testable import DiffViewer
@@ -118,12 +119,13 @@ import Testing
     #expect(model.currentMatch == 2)
     #expect(model.cursor == DiffCursor(row: 5, side: .new))
     // Lines 1–4 and new lines 9–19 are hidden, and say "new" too.
-    #expect(model.searchStatus == "3 of 4, 15 hidden")
+    #expect(model.searchStatus == "3 of 4 in 1 file, 15 hidden")
     #expect(view.searchChanges > 0)
     #expect(view.reveals.last == .row(5))
   }
 
-  @Test func stepsThroughMatchesAndWraps() async {
+  /// Matches on rows 2, 3, 5, and 6; collapsed rows 1 and 7 hide more, and are stops in row order.
+  @Test func stepsThroughMatchesAndCollapsedRowsAndWraps() async {
     let clock = TestClock()
     let (model, _) = makeModel(clock: clock)
     model.search("new")
@@ -133,11 +135,126 @@ import Testing
     model.nextMatch()
     model.nextMatch()
     #expect(model.currentMatch == 3)
+    #expect(model.cursor == DiffCursor(row: 6, side: .new))
     model.nextMatch()
-    #expect(model.currentMatch == 0)
+    #expect(model.currentMatch == nil)
+    #expect(model.currentHiddenRow == 7)
+    #expect(model.cursor?.row == 7)
+    #expect(model.searchStatus == "11 hidden here, 4 matches in 1 file, 15 hidden in all")
+    // Wraps to the first stop, the collapsed row above the first match.
+    model.nextMatch()
+    #expect(model.currentHiddenRow == 1)
+    model.nextMatch()
+    #expect(model.currentMatch == 0 && model.currentHiddenRow == nil)
+    model.previousMatch()
+    #expect(model.currentHiddenRow == 1)
+    model.previousMatch()
+    #expect(model.currentHiddenRow == 7)
     model.previousMatch()
     #expect(model.currentMatch == 3)
-    #expect(model.cursor == DiffCursor(row: 6, side: .new))
+  }
+
+  /// With only hidden matches, `n` and `N` stop on the collapsed rows, and showing one makes its first
+  /// match current.
+  @Test func hiddenOnlyMatchesAreStopsAndShowingOneGoesToItsMatch() async {
+    let clock = TestClock()
+    let (model, view) = makeModel(clock: clock)
+    model.search("new 1")
+    await finish(model, clock)
+    #expect(model.canStepThroughMatches)
+    #expect(model.hiddenMatchCountsByFile == [0: 11])
+    model.nextMatch()
+    #expect(model.currentHiddenRow == 1)
+    #expect(model.searchStatus == "1 hidden here, 11 hidden in all")
+    #expect(model.hiddenStopAnnouncement == "1 match in collapsed lines. Press Return to show them.")
+    model.nextMatch()
+    #expect(model.currentHiddenRow == 7)
+    #expect(view.reveals.last == .row(7))
+    model.nextMatch()
+    #expect(model.currentHiddenRow == 1)
+    model.previousMatch()
+    #expect(model.currentHiddenRow == 7)
+
+    #expect(model.expandAtCursor(.all))
+    #expect(model.currentHiddenRow == nil)
+    await model.searchTask?.value
+    #expect(model.searchMatches.count == 10)
+    #expect(model.currentMatch.map { model.document.rows[model.searchMatches[$0].row].newLine } == 10)
+    #expect(model.searchStatus == "1 of 10 in 1 file, 1 hidden")
+  }
+
+  /// "No matches" waits for the hidden lines, so it is never said for text that is only hidden.
+  @Test func noMatchesWaitsForTheHiddenLines() async {
+    let clock = TestClock()
+    let gate = SearchGate()
+    let aLoads = LockIsolated(0)
+    let model = withDependencies {
+      $0.diff = DiffClient(
+        document: { _, _, _ in Fixture.document },
+        content: { _, request in
+          // The shown pass loads a.swift's two sides; the hidden pass, which loads them again, waits.
+          if request.file.path == "a.swift", aLoads.withValue({ $0 += 1; return $0 }) > 2 { await gate.wait() }
+          return Fixture.content(for: request.file.side(request.side)!.blob!)!
+        })
+      $0.highlighter = .preview
+      $0.continuousClock = clock
+    } operation: {
+      DiffViewModel(document: Fixture.document, repository: repository)
+    }
+    model.search("new 1")
+    await clock.advance(by: DiffViewModel.searchDelay)
+    while model.isSearching { await Task.yield() }
+    #expect(model.searchMatches.isEmpty && model.isCountingHidden)
+    #expect(model.searchStatus == "Searching\u{2026}")
+    gate.open()
+    await model.searchTask?.value
+    #expect(model.searchStatus == "No matches in shown lines, 11 hidden")
+  }
+
+  /// A refresh searches only the files whose text or rows changed, and the others keep their matches and
+  /// hidden counts.
+  @Test func aRefreshSearchesOnlyWhatChanged() async {
+    let clock = TestClock()
+    let loads = LockIsolated<[String]>([])
+    let model = withDependencies {
+      $0.diff = DiffClient(
+        document: { _, _, _ in Fixture.document },
+        content: { _, request in
+          loads.withValue { $0.append(request.file.path) }
+          return Fixture.content(for: request.file.side(request.side)!.blob!)!
+        })
+      $0.highlighter = .preview
+      $0.continuousClock = clock
+    } operation: {
+      DiffViewModel(document: Fixture.document, repository: repository)
+    }
+    model.search("e")
+    await finish(model, clock)
+    let matches = model.searchMatches
+    let hidden = model.hiddenMatches
+    #expect(model.matchCountsByFile.keys.sorted() == [0, 1])
+    #expect(!hidden.isEmpty)
+
+    // The same files again: nothing is searched.
+    loads.setValue([])
+    var same = Fixture.document
+    same.generation = 1
+    same.nextRowID = RowID(500)
+    model.replaceDocument(same)
+    #expect(model.searchTask == nil && !model.isSearching)
+    #expect(model.searchMatches == matches)
+    #expect(model.hiddenMatches == hidden)
+    #expect(loads.value.isEmpty)
+
+    // Lines shown in a.swift: only a.swift is searched again, and b.swift keeps its matches.
+    let bMatches = model.matchCountsByFile[1]
+    model.expand(collapsedRow: 7, .all)
+    await model.searchTask?.value
+    // Both sides for the shown lines, then the new side for the hidden ones.
+    #expect(loads.value == ["a.swift", "a.swift", "a.swift"])
+    #expect(model.matchCountsByFile[1] == bMatches)
+    #expect(model.hiddenMatches.keys.allSatisfy { model.document.rows[$0].fileIndex == 0 })
+    #expect(model.searchMatches.map(\.row) == model.searchMatches.map(\.row).sorted())
   }
 
   @Test func aContextMatchIsMarkedOnBothSidesAndTheCurrentOneDiffers() async {
@@ -306,5 +423,29 @@ import Testing
     #expect(result.matches.count == 40)
     #expect(result.matches.map(\.row) == result.matches.map(\.row).sorted())
     #expect(mostInFlight.value <= DiffSearch.concurrentLoads)
+  }
+}
+
+/// Holds loads until the test opens it.
+final class SearchGate: Sendable {
+  private let state = Mutex((isOpen: false, waiters: [CheckedContinuation<Void, Never>]()))
+
+  func open() {
+    let waiters = state.withLock { state in
+      state.isOpen = true
+      defer { state.waiters = [] }
+      return state.waiters
+    }
+    for waiter in waiters { waiter.resume() }
+  }
+
+  func wait() async {
+    await withCheckedContinuation { continuation in
+      let isOpen = state.withLock { state in
+        if !state.isOpen { state.waiters.append(continuation) }
+        return state.isOpen
+      }
+      if isOpen { continuation.resume() }
+    }
   }
 }

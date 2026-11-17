@@ -377,7 +377,7 @@ enum DevelopmentDriver {
           model: sidebar, content: model.content, liveUpdatesProblem: model.liveUpdatesProblem,
           reviewSummary: model.review?.summary, retryLiveUpdates: {},
           toggleViewed: { model.viewedToggled($0) },
-          matchCounts: model.searchMatchCounts, searchSummary: model.searchSummary,
+          matchCounts: model.searchMatchCounts,
           commits: model.commits, selectedCommit: model.commitDiff?.commit.id,
           selection: .constant(model.selectedFilePath))
       }

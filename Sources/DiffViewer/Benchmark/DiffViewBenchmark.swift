@@ -127,6 +127,21 @@ public enum DiffViewBenchmark {
         limit: { max(0, view.layout.height - scrollView.visibleArea.height) },
         apply: { scrollView.scroll(toVisibleTop: $0, forCommand: true) })
     }
+    // A document change with a search on, as a live refresh or a reveal makes: only the changed file is
+    // searched again, both passes.
+    model.search("value")
+    while model.isSearching { await Task.yield() }
+    await model.searchTask?.value
+    var researches: [Double] = []
+    for _ in 0..<10 {
+      let start = Int.random(in: 0..<model.document.rows.count, using: &random)
+      guard let row = model.document.rows[start...].firstIndex(where: { $0.kind == .collapsed }) else { continue }
+      let began = now()
+      model.expand(collapsedRow: row, .all)
+      await model.searchTask?.value
+      researches.append(now() - began)
+    }
+    results["searchAfterRevealMs"] = stats(researches)
     model.endSearch()
 
     // Switching layouts, as the toolbar does: the new document, the layout, and the frame that draws it.

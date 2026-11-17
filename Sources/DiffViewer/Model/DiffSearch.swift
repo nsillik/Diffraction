@@ -42,14 +42,17 @@ nonisolated enum DiffSearch {
   /// slower count of hidden lines, which are most of a typical file.
   ///
   /// `loaded` holds the sides already loaded; `load` reads any other side, off the main actor. A side that
-  /// cannot be loaded is skipped. Cancelling stops the search and returns what it found so far.
+  /// cannot be loaded is skipped. With `only`, just those files are searched, as after a refresh that left
+  /// the others as they were. Cancelling stops the search and returns what it found so far.
   static func search(
     _ query: String, in document: DiffDocument, loaded: [ObjectID: FileContent], pass: Pass = .shown,
-    limit: Int = maximumMatches, load: @escaping @Sendable (DiffFile, DiffSide) async -> FileContent?
+    only: Set<Int>? = nil, limit: Int = maximumMatches,
+    load: @escaping @Sendable (DiffFile, DiffSide) async -> FileContent?
   ) async -> Result {
     guard !query.isEmpty else { return Result(matches: [], isTruncated: false) }
     // The files with lines to search, in order.
     let files = document.files.indices.filter { index in
+      if let only, !only.contains(index) { return false }
       guard case .text = document.files[index].content else { return false }
       return document.files[index].rows.contains { row in
         switch document.rows[row].kind {
@@ -73,7 +76,10 @@ nonisolated enum DiffSearch {
           group.addTask {
             var texts: [FileContent?] = []
             for (offset, side) in DiffSide.allCases.enumerated() {
-              if let content = preloaded[offset] {
+              // Hidden lines are counted on the new side only, so the old side is not read for them.
+              if pass == .hidden, side == .old {
+                texts.append(nil)
+              } else if let content = preloaded[offset] {
                 texts.append(content)
               } else if entry.side(side)?.blob != nil, (entry.side(side)?.lineCount ?? 0) > 0, !Task.isCancelled {
                 texts.append(await load(entry, side))

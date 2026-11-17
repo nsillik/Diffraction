@@ -119,6 +119,7 @@ extension DiffViewModel {
 
     let onRow = cursor?.row == index
     let side = cursor?.side ?? .new
+    if currentHiddenRow == index { selectsMatchAfterReveal = true }
     let newCursor =
       movingCursor || onRow ? DiffCursor(row: target, side: side) : cursor.map { DiffCursor(row: rowMap($0.row) ?? $0.row, side: $0.side) }
     showRevealedLines(revealed, cursor: newCursor, rowMap: rowMap, revealCursor: movingCursor || onRow)

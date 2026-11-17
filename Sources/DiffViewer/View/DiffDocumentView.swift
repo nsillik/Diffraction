@@ -40,6 +40,7 @@ final class DiffDocumentView: NSView {
   private var themeGeneration = 0
   /// The current search match VoiceOver last heard about.
   private var announcedMatch: Int?
+  private var announcedHiddenRow: Int?
   let accessibility = DiffAccessibility()
 
   /// Rows beyond the viewport kept tiled, so a small scroll shows rows that are already drawn.
@@ -644,12 +645,15 @@ extension DiffDocumentView: DiffModelView {
   func modelDidChangeSearch() {
     updateVisibleRows()
     // VoiceOver hears where the search is when the current match changes.
-    if model.currentMatch != announcedMatch {
+    // A collapsed row that hides matches says so, and how to show them.
+    if model.currentMatch != announcedMatch || model.currentHiddenRow != announcedHiddenRow {
       announcedMatch = model.currentMatch
-      if model.currentMatch != nil, let window {
+      announcedHiddenRow = model.currentHiddenRow
+      let announcement = model.currentMatch != nil ? model.searchStatus : model.hiddenStopAnnouncement
+      if let announcement, let window {
         NSAccessibility.post(
           element: window, notification: .announcementRequested,
-          userInfo: [.announcement: model.searchStatus, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+          userInfo: [.announcement: announcement, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
       }
     }
   }

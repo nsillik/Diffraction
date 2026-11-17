@@ -8,6 +8,12 @@ import ReviewStore
 
 private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: "refresh")
 
+/// One file's search matches: on screen, and hidden in collapsed lines.
+struct FileMatchCount: Hashable {
+  var shown = 0
+  var hidden = 0
+}
+
 @MainActor
 @Observable
 final class ComparisonWindowModel {
@@ -45,23 +51,32 @@ final class ComparisonWindowModel {
   /// Whether the search field has the keys. ⌘F and `/` set it.
   var isSearchFieldFocused = false
 
-  /// Each file's match count by path, for the sidebar's rows, while a search is on.
-  var searchMatchCounts: [String: Int] {
+  /// Each file's matches by path, shown and hidden in collapsed lines, for the sidebar's rows, while a
+  /// search is on.
+  var searchMatchCounts: [String: FileMatchCount] {
     guard let diff = activeDiff, !diff.searchQuery.isEmpty else { return [:] }
-    var counts: [String: Int] = [:]
-    for (file, count) in diff.matchCountsByFile where diff.document.files.indices.contains(file) {
-      counts[diff.document.files[file].path] = count
+    let files = diff.document.files
+    var counts: [String: FileMatchCount] = [:]
+    for (file, count) in diff.matchCountsByFile where files.indices.contains(file) {
+      counts[files[file].path, default: FileMatchCount()].shown = count
+    }
+    for (file, count) in diff.hiddenMatchCountsByFile where files.indices.contains(file) {
+      counts[files[file].path, default: FileMatchCount()].hidden = count
     }
     return counts
   }
 
-  /// The search's place in its matches and how many files have them, for the sidebar's footer, such as
-  /// "3 of 120 in 8 files".
+  /// Where the search is, for the find bar, such as "3 of 120 in 8 files", while a search is on.
   var searchSummary: String? {
     guard let diff = activeDiff, !diff.searchQuery.isEmpty else { return nil }
-    guard !diff.searchMatches.isEmpty else { return diff.searchStatus }
-    let files = diff.matchCountsByFile.count
-    return "\(diff.searchStatus) in \(files == 1 ? "1 file" : "\(files) files")"
+    return diff.searchStatus
+  }
+
+  /// Done in the find bar: ends the search, with the keys back in the diff.
+  func searchDone() {
+    searchText = ""
+    isSearchFieldFocused = false
+    activeDiff?.focusDiff()
   }
 
   /// Puts the keys in the search field, as ⌘F and `/` do.

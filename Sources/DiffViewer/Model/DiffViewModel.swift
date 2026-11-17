@@ -59,6 +59,16 @@ public final class DiffViewModel {
   public internal(set) var matchCountsByFile: [Int: Int] = [:]
   /// How many matches each collapsed row hides, by row.
   public internal(set) var hiddenMatches: [Int: Int] = [:]
+  /// The collapsed row the reader stepped to with `n` or `N`, because it hides matches. Never set with
+  /// ``currentMatch``.
+  public internal(set) var currentHiddenRow: Int?
+  /// Whether the lines collapsed rows hide are still being searched.
+  public internal(set) var isCountingHidden = false
+  /// Set when the reader shows the collapsed row they stepped to, so the first match it reveals becomes
+  /// current.
+  @ObservationIgnored var selectsMatchAfterReveal = false
+  /// What the search in flight has yet to finish, so a document change mid-search searches it again.
+  @ObservationIgnored var pendingSearch: SearchScope?
   /// Called when the reader asks to see a collapsed generated file's diff, with its path.
   @ObservationIgnored public var generatedFileShowRequested: ((String) -> Void)?
   /// Called when the reader presses `/` in the diff, to put the keys in the search field.
