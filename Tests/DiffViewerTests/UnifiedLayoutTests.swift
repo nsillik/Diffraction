@@ -40,6 +40,7 @@ import Testing
     func modelRequestsReveal(_ reveal: DiffViewModel.Reveal) {}
     func modelDidChangeAttachments() {}
     func modelRequestsFocus() {}
+    func modelDidChangeSearch() {}
   }
 
   func makeModel(_ document: DiffDocument = Fixture.document) -> (DiffViewModel, RecordingView) {

@@ -108,6 +108,24 @@ public enum DiffViewBenchmark {
     results["expandAllMs"] = stats(expansions)
     results["expandedRows"] = revealedRows
 
+    // Searching the whole diff, then scrolling with every match highlighted.
+    for query in ["value", "e"] {
+      let began = now()
+      model.search(query)
+      while model.isSearching { await model.searchTask?.value }
+      let label = query == "e" ? "searchManyMatches" : "search"
+      // Less the pause that typing waits for.
+      results[label + "Ms"] = round(now() - began - 120)
+      results[label + "Matches"] = model.searchMatches.count
+      scrollView.scroll(toVisibleTop: 0, forCommand: true)
+      frame(window)
+      results[label + "ScrollFast"] = await measureFrames(
+        clock: clock, window: window, view: view, step: 160,
+        limit: { max(0, view.layout.height - scrollView.visibleArea.height) },
+        apply: { scrollView.scroll(toVisibleTop: $0, forCommand: true) })
+    }
+    model.endSearch()
+
     // Switching layouts, as the toolbar does: the new document, the layout, and the frame that draws it.
     var switches: [Double] = []
     for _ in 0..<10 {

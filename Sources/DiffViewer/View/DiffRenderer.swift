@@ -279,6 +279,10 @@ final class DiffRenderer {
     enum Style: Hashable {
       case addedWord
       case removedWord
+      /// A search match: outlined.
+      case match
+      /// The current search match: filled and outlined.
+      case currentMatch
     }
   }
 
@@ -375,14 +379,31 @@ final class DiffRenderer {
     let palette = theme.palette
     for mark in key.marks {
       let start = line.x(at: mark.range.lowerBound)
-      let end = line.x(at: mark.range.upperBound)
+      // An empty match, such as at the end of a line, still gets a sliver.
+      let end = max(line.x(at: mark.range.upperBound), start + 2)
       guard end > start, end >= minX, start <= maxX else { continue }
-      let (fill, underline): (RGB, RGB) =
-        switch mark.style {
-        case .addedWord: (palette.addedWordBackground, palette.addedMark)
-        case .removedWord: (palette.removedWordBackground, palette.removedMark)
-        }
       let rect = CGRect(x: start, y: 1, width: end - start, height: max(0, key.height - 2))
+      let fill: RGB
+      let underline: RGB
+      switch mark.style {
+      case .addedWord:
+        (fill, underline) = (palette.addedWordBackground, palette.addedMark)
+      case .removedWord:
+        (fill, underline) = (palette.removedWordBackground, palette.removedMark)
+      case .match, .currentMatch:
+        // Matches are outlined, and the current one is filled too, so they read by shape as well as colour.
+        let path = CGPath(roundedRect: rect.insetBy(dx: -1, dy: 0), cornerWidth: 3, cornerHeight: 3, transform: nil)
+        if mark.style == .currentMatch {
+          context.setFillColor(theme.cg(palette.matchBackground))
+          context.addPath(path)
+          context.fillPath()
+        }
+        context.setStrokeColor(theme.cg(palette.matchOutline))
+        context.setLineWidth(mark.style == .currentMatch ? 2 : 1.25)
+        context.addPath(path)
+        context.strokePath()
+        continue
+      }
       context.setFillColor(theme.cg(fill))
       context.addPath(CGPath(roundedRect: rect, cornerWidth: 2.5, cornerHeight: 2.5, transform: nil))
       context.fillPath()

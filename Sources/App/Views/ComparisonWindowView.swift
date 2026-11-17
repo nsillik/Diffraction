@@ -5,6 +5,7 @@ import SwiftUI
 
 struct ComparisonWindowView: View {
   @Bindable var model: ComparisonWindowModel
+  @FocusState private var searchFocused: Bool
 
   var body: some View {
     NavigationSplitView {
@@ -16,12 +17,20 @@ struct ComparisonWindowView: View {
         agentWasBusy: model.review?.lastRoundAgentWasBusy == true,
         retryLiveUpdates: { Task { await model.liveUpdatesRetryTapped() } },
         toggleViewed: { model.viewedToggled($0) },
+        matchCounts: model.searchMatchCounts,
+        searchSummary: model.searchSummary,
         selection: Binding(get: { model.selectedFilePath }, set: { model.sidebarFileSelected($0) })
       )
       .navigationSplitViewColumnWidth(min: 200, ideal: 260, max: 420)
     } detail: {
       DiffDetailView(model: model)
+        // One search across the whole diff (see docs/ux.md, "Search").
+        .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search Diff")
+        .searchFocused($searchFocused)
+        .onSubmit(of: .search) { model.searchSubmitted() }
     }
+    .onChange(of: model.isSearchFieldFocused) { if model.isSearchFieldFocused { searchFocused = true } }
+    .onChange(of: searchFocused) { model.isSearchFieldFocused = searchFocused }
     .inspector(isPresented: $model.isInspectorPresented) {
       Group {
         if let review = model.review {
@@ -163,6 +172,10 @@ struct SidebarView: View {
   var agentWasBusy = false
   let retryLiveUpdates: () -> Void
   var toggleViewed: (String) -> Void = { _ in }
+  /// Each file's search matches, by path, while a search is on.
+  var matchCounts: [String: Int] = [:]
+  /// The search's place in its matches, while a search is on.
+  var searchSummary: String?
   @Binding var selection: String?
   /// Whether folders show as a full-depth tree rather than one group per folder (see Settings).
   @AppStorage(SidebarView.fullTreeKey) private var showsFullTree = false
@@ -203,7 +216,8 @@ struct SidebarView: View {
 
   private func row(_ file: SidebarFile) -> some View {
     FileRow(
-      file: file, isUpdated: model.isUpdated(file.path), showsViewed: model.showsViewedMarks,
+      file: file, isUpdated: model.isUpdated(file.path), matchCount: matchCounts[file.path],
+      showsViewed: model.showsViewedMarks,
       isViewed: model.isViewed(file), toggleViewed: { toggleViewed(file.path) }
     )
     .tag(file.path)
@@ -249,6 +263,9 @@ struct SidebarView: View {
                 Button("Clear Filter") { model.clearFilter() }
                   .buttonStyle(.link)
               }
+            }
+            if let searchSummary {
+              Label(searchSummary, systemImage: "magnifyingglass")
             }
             if model.showsViewedMarks, model.viewedCount > 0 {
               Text("\(model.viewedCount) of \(model.files.count) viewed")
@@ -342,6 +359,8 @@ struct FileRow: View {
   let file: SidebarFile
   /// Whether the file changed in the last few seconds, which shows as a dot.
   var isUpdated = false
+  /// How many search matches the file has, while a search is on.
+  var matchCount: Int?
   var showsViewed = false
   var isViewed = false
   var toggleViewed: () -> Void = {}
@@ -366,6 +385,15 @@ struct FileRow: View {
         }
       }
       Spacer(minLength: 0)
+      if let matchCount {
+        Text(matchCount.formatted())
+          .font(.caption2.monospacedDigit())
+          .padding(.horizontal, 5)
+          .padding(.vertical, 1)
+          .background(.quaternary, in: Capsule())
+          .accessibilityLabel(matchCount == 1 ? "1 match" : "\(matchCount) matches")
+          .help(matchCount == 1 ? "1 match" : "\(matchCount) matches")
+      }
       // Monochrome, as chrome is: the signs carry the meaning.
       if let counts = file.counts {
         Text("+\(counts.added) \u{2212}\(counts.removed)")

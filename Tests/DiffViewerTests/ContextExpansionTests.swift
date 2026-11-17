@@ -53,6 +53,7 @@ import Testing
     func modelRequestsReveal(_ reveal: DiffViewModel.Reveal) { reveals.append(reveal) }
     func modelDidChangeAttachments() {}
     func modelRequestsFocus() {}
+    func modelDidChangeSearch() {}
   }
 
   func dependencies(_ values: inout DependencyValues) {

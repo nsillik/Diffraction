@@ -21,6 +21,9 @@ final class ChangesSinceModel {
   private(set) var diff: DiffViewModel?
   /// The window's layout, for the first diff. Later documents follow the one on screen.
   @ObservationIgnored var layout = DiffDocument.Layout.sideBySide
+  /// The window's search, for the first diff.
+  @ObservationIgnored var searchText = ""
+  @ObservationIgnored var searchRequested: (() -> Void)?
   /// The changed files, for the sidebar.
   let sidebar = SidebarModel()
   /// Paths that could not be compared, because one side's content was not kept.
@@ -72,6 +75,8 @@ final class ChangesSinceModel {
         let model = DiffViewModel(document: since.document.laidOut(layout).document, repository: since.repository)
         // Comments belong to the review's diff.
         model.allowsComments = false
+        model.search(searchText)
+        model.searchRequested = { [weak self] in self?.searchRequested?() }
         diff = model
       }
       sidebar.update(from: since.document)

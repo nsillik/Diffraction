@@ -66,6 +66,8 @@ nonisolated struct DiffPalette: Hashable, Sendable {
   var headerBackground: RGB
   var separator: RGB
   var placeholder: RGB
+  /// Around every search match, so a match shows by shape as well as colour.
+  var matchOutline: RGB
 
   var background: RGB { RGB(highlight.background) }
   var text: RGB { RGB(highlight.text) }
@@ -74,6 +76,8 @@ nonisolated struct DiffPalette: Hashable, Sendable {
   /// Behind the words that changed within a changed line.
   var addedWordBackground: RGB { RGB(highlight.insertedWordBackground) }
   var removedWordBackground: RGB { RGB(highlight.deletedWordBackground) }
+  /// Behind the current search match.
+  var matchBackground: RGB { RGB(highlight.matchBackground) }
 
   static func == (lhs: DiffPalette, rhs: DiffPalette) -> Bool { lhs.appearance == rhs.appearance }
   func hash(into hasher: inout Hasher) { hasher.combine(appearance) }
@@ -106,7 +110,7 @@ nonisolated struct DiffPalette: Hashable, Sendable {
   private init(
     _ appearance: HighlightTheme.Appearance, secondaryText: UInt32, addedGutter: UInt32, addedMark: UInt32,
     removedGutter: UInt32, removedMark: UInt32, filler: UInt32, fillerStripe: UInt32, collapsedBackground: UInt32,
-    headerBackground: UInt32, separator: UInt32, placeholder: UInt32
+    headerBackground: UInt32, separator: UInt32, placeholder: UInt32, matchOutline: UInt32
   ) {
     self.appearance = appearance
     highlight = HighlightTheme.standard.palette(for: appearance)
@@ -121,27 +125,30 @@ nonisolated struct DiffPalette: Hashable, Sendable {
     self.headerBackground = RGB(headerBackground)
     self.separator = RGB(separator)
     self.placeholder = RGB(placeholder)
+    self.matchOutline = RGB(matchOutline)
   }
 
   static let light = DiffPalette(
     .light, secondaryText: 0x57606A, addedGutter: 0xCCFFD8, addedMark: 0x116329, removedGutter: 0xFFD7D5,
     removedMark: 0xA40E26, filler: 0xF6F8FA, fillerStripe: 0xE4E8ED, collapsedBackground: 0xEEF3FA,
-    headerBackground: 0xF6F8FA, separator: 0xD0D7DE, placeholder: 0xE6E9ED)
+    headerBackground: 0xF6F8FA, separator: 0xD0D7DE, placeholder: 0xE6E9ED, matchOutline: 0x9A6700)
 
   static let dark = DiffPalette(
     .dark, secondaryText: 0xA8A8AE, addedGutter: 0x22402A, addedMark: 0x56D364, removedGutter: 0x4A282B,
     removedMark: 0xFF7B72, filler: 0x262628, fillerStripe: 0x313134, collapsedBackground: 0x1F2632,
-    headerBackground: 0x28282B, separator: 0x3A3A3E, placeholder: 0x343438)
+    headerBackground: 0x28282B, separator: 0x3A3A3E, placeholder: 0x343438, matchOutline: 0xE3B341)
 
   static let lightHighContrast = DiffPalette(
     .lightIncreasedContrast, secondaryText: 0x30363D, addedGutter: 0xA9E8B8, addedMark: 0x0A4A1C,
     removedGutter: 0xFFBDB5, removedMark: 0x6E0817, filler: 0xEDEFF2, fillerStripe: 0xBFC5CC,
-    collapsedBackground: 0xE2EBF7, headerBackground: 0xEDEFF2, separator: 0x6E7781, placeholder: 0xD5D9DE)
+    collapsedBackground: 0xE2EBF7, headerBackground: 0xEDEFF2, separator: 0x6E7781, placeholder: 0xD5D9DE,
+    matchOutline: 0x7A5200)
 
   static let darkHighContrast = DiffPalette(
     .darkIncreasedContrast, secondaryText: 0xD8D8DC, addedGutter: 0x124222, addedMark: 0x9EF0A4,
     removedGutter: 0x521824, removedMark: 0xFFB8B0, filler: 0x161618, fillerStripe: 0x3A3A40,
-    collapsedBackground: 0x111A28, headerBackground: 0x28282B, separator: 0x8B8B93, placeholder: 0x2C2C31)
+    collapsedBackground: 0x111A28, headerBackground: 0x28282B, separator: 0x8B8B93, placeholder: 0x2C2C31,
+    matchOutline: 0xF2CC60)
 
   static let all: [(name: String, palette: DiffPalette, minimumContrast: Double)] = [
     ("light", .light, 4.5), ("dark", .dark, 4.5),

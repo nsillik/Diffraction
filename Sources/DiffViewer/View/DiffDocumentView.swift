@@ -383,6 +383,7 @@ final class DiffDocumentView: NSView {
       if model.text(file: row.fileIndex, side: side).content != nil {
         let style: DiffRenderer.TextMark.Style = side == .old ? .removedWord : .addedWord
         marks = model.wordChanges(row, side: side).map { DiffRenderer.TextMark(range: $0, style: style) }
+        marks += model.searchMarks(row: index, side: side)
       }
       // Unified, a context row shows both sides' line, so a selection on either side covers it.
       if let selected = model.selection, selected.side == side || (columns.unified && row.kind == .context),
@@ -628,6 +629,10 @@ extension DiffDocumentView: DiffModelView {
     replaceKeepingPlace(previousCursor: previousCursor, anchorOnTop: true, newRow: row)
   }
 
+  func modelDidChangeSearch() {
+    updateVisibleRows()
+  }
+
   func modelDidLoadText(fileIndex: Int) {
     measureWidestLine(fileIndex)
     let file = model.document.files[fileIndex].rows
@@ -675,6 +680,9 @@ extension DiffDocumentView: NSMenuItemValidation {
     case "l": model.switchSide(to: .new)
     case "v": model.toggleLineRange()
     case "c": if !model.commentAtCursor() { NSSound.beep() }
+    case "/": if let searchRequested = model.searchRequested { searchRequested() } else { NSSound.beep() }
+    case "n": if model.canStepThroughMatches { model.nextMatch() } else { NSSound.beep() }
+    case "N": if model.canStepThroughMatches { model.previousMatch() } else { NSSound.beep() }
     case " ":
       if NSApp.currentEvent?.modifierFlags.contains(.shift) == true { scrollPage(.up) } else { scrollPage(.down) }
     default: NSSound.beep()

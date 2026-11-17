@@ -30,6 +30,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `views:/path.txt` | Writes the window's view tree with frames. |
 /// | `snap-inspector:/path.png` | Renders the inspector alone, in a window of its own. |
 /// | `snap-sidebar:/path.png` | Renders the sidebar alone, in a window of its own, since the window's own sidebar does not render in process. |
+/// | `search:text`, `find-next`, `find-previous` | Searches the diff, as typing in the search field does, and steps through the matches. |
 /// | `filter:text`, `filter-type:swift`, `viewed`, `tree:on`, `tree:off` | Filters the sidebar by name or type, marks the current file viewed, or switches the full-depth tree (which writes the preference). |
 /// | `inspector`, `comment-review`, `send` | Toggles the inspector, starts a review comment, or sends the review, without the menu, which needs a key window. |
 /// | `sessions` | Opens the session sheet, as the toolbar's session button does. |
@@ -93,6 +94,9 @@ enum DevelopmentDriver {
       case "snap-inspector": await snapshotInspector(of: model, to: argument)
       case "snap-sidebar": await snapshotSidebar(of: model, to: argument)
       case "filter": model.activeSidebar.filterText = argument
+      case "search": model.searchText = argument
+      case "find-next": model.activeDiff?.nextMatch()
+      case "find-previous": model.activeDiff?.previousMatch()
       case "filter-type": model.activeSidebar.toggleType(argument)
       case "viewed": if let path = model.viewedTarget { model.viewedToggled(path) }
       case "tree": UserDefaults.standard.set(argument == "on", forKey: SidebarView.fullTreeKey)
@@ -370,6 +374,7 @@ enum DevelopmentDriver {
           model: sidebar, content: model.content, liveUpdatesProblem: model.liveUpdatesProblem,
           reviewSummary: model.review?.summary, retryLiveUpdates: {},
           toggleViewed: { model.viewedToggled($0) },
+          matchCounts: model.searchMatchCounts, searchSummary: model.searchSummary,
           selection: .constant(model.selectedFilePath))
       }
       .frame(width: 280, height: 600))

@@ -29,6 +29,7 @@ import Testing
     func modelRequestsReveal(_ reveal: DiffViewModel.Reveal) { reveals.append(reveal) }
     func modelDidChangeAttachments() {}
     func modelRequestsFocus() {}
+    func modelDidChangeSearch() {}
   }
 
   /// A model with clients that serve the fixture and record what is asked of them.

@@ -34,6 +34,45 @@ final class ComparisonWindowModel {
   private(set) var changesSince: ChangesSinceModel?
   /// Whether the diff leaves out whitespace changes, as `git diff -w` does. The toolbar's toggle sets it.
   private(set) var ignoresWhitespace = false
+  /// The search field's text. The active diff searches for it (see docs/ux.md, "Search").
+  var searchText = "" {
+    didSet { activeDiff?.search(searchText) }
+  }
+  /// Whether the search field has the keys. ⌘F and `/` set it.
+  var isSearchFieldFocused = false
+
+  /// Each file's match count by path, for the sidebar's rows, while a search is on.
+  var searchMatchCounts: [String: Int] {
+    guard let diff = activeDiff, !diff.searchQuery.isEmpty else { return [:] }
+    var counts: [String: Int] = [:]
+    for (file, count) in diff.matchCountsByFile where diff.document.files.indices.contains(file) {
+      counts[diff.document.files[file].path] = count
+    }
+    return counts
+  }
+
+  /// The search's place in its matches and how many files have them, for the sidebar's footer, such as
+  /// "3 of 120 in 8 files".
+  var searchSummary: String? {
+    guard let diff = activeDiff, !diff.searchQuery.isEmpty else { return nil }
+    guard !diff.searchMatches.isEmpty else { return diff.searchStatus }
+    let files = diff.matchCountsByFile.count
+    return "\(diff.searchStatus) in \(files == 1 ? "1 file" : "\(files) files")"
+  }
+
+  /// Puts the keys in the search field, as ⌘F and `/` do.
+  func findRequested() {
+    isSearchFieldFocused = true
+  }
+
+  /// Return in the search field: the next match, with the keys back in the diff so `n` and `N` step.
+  func searchSubmitted() {
+    guard let diff = activeDiff else { return }
+    diff.nextMatch()
+    isSearchFieldFocused = false
+    diff.focusDiff()
+  }
+
   /// Side by side or unified, for the review's diff and the changes since a round alike.
   private(set) var layout: DiffDocument.Layout
 
@@ -183,12 +222,15 @@ final class ComparisonWindowModel {
     } else {
       showChangesSince()
     }
+    activeDiff?.search(searchText)
   }
 
   func showChangesSince() {
     guard changesSince == nil, let review, let round = review.rounds.last else { return }
     let model = ChangesSinceModel(round: round, repositoryName: title)
     model.layout = layout
+    model.searchText = searchText
+    model.searchRequested = { [weak self] in self?.findRequested() }
     changesSince = model
     model.reload(review: review)
   }
@@ -196,6 +238,7 @@ final class ComparisonWindowModel {
   /// Goes back to the review's diff, as when the reader picks a thread to read.
   func showWholeReview() {
     changesSince = nil
+    activeDiff?.search(searchText)
   }
 
   /// Compares again after the review's diff or its rounds change.
@@ -292,6 +335,8 @@ final class ComparisonWindowModel {
       } else {
         diff = DiffViewModel(document: document.laidOut(layout).document, repository: repository)
         diff?.documentChangedOnScreen = { [weak self] in self?.restartRefreshWait() }
+        diff?.searchRequested = { [weak self] in self?.findRequested() }
+        diff?.search(searchText)
       }
       if let diff { review?.attach(to: diff) }
       sidebar.repositoryName = repository.name

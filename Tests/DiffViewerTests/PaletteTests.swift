@@ -19,7 +19,10 @@ import Testing
       (palette.background, "background"), (palette.addedBackground, "added"), (palette.removedBackground, "removed"),
     ]
     // Changed words sit behind text, never behind line numbers.
-    let wordBackgrounds = [(palette.addedWordBackground, "added word"), (palette.removedWordBackground, "removed word")]
+    let wordBackgrounds = [
+      (palette.addedWordBackground, "added word"), (palette.removedWordBackground, "removed word"),
+      (palette.matchBackground, "current match"),
+    ]
     let allBackgrounds =
       lineBackgrounds + [
         (palette.addedGutter, "added gutter"), (palette.removedGutter, "removed gutter"), (palette.filler, "filler"),
@@ -31,6 +34,10 @@ import Testing
     check(palette.removedMark, "\u{2212}", on: [(palette.removedGutter, "removed gutter")])
     for style in HighlightStyle.allCases {
       if let color = palette.color(for: style) { check(color, "\(style)", on: lineBackgrounds + wordBackgrounds) }
+    }
+    // A match's outline is a non-text cue, so it needs 3:1 against every line background (WCAG 1.4.11).
+    for (background, label) in lineBackgrounds + wordBackgrounds where palette.matchOutline.contrast(with: background) < 3 {
+      failures.append("match outline on \(label): \(palette.matchOutline.contrast(with: background))")
     }
     #expect(failures.isEmpty, "\(failures)")
   }

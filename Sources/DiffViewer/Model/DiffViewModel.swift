@@ -43,6 +43,26 @@ public final class DiffViewModel {
   /// from the one before.
   @ObservationIgnored public var documentChangedOnScreen: (() -> Void)?
 
+  // MARK: Search state (see DiffViewModel+Search.swift)
+
+  /// The text searched for. Empty when there is no search.
+  public internal(set) var searchQuery = ""
+  /// Every match in the document on screen, in row order.
+  public internal(set) var searchMatches: [SearchMatch] = []
+  /// The match the reader is on, as an index into ``searchMatches``.
+  public internal(set) var currentMatch: Int?
+  /// Whether a search is running.
+  public internal(set) var isSearching = false
+  /// Whether the search stopped at ``DiffSearch/maximumMatches``.
+  public internal(set) var searchIsTruncated = false
+  /// How many matches each file has, by file index.
+  public internal(set) var matchCountsByFile: [Int: Int] = [:]
+  /// Called when the reader presses `/` in the diff, to put the keys in the search field.
+  @ObservationIgnored public var searchRequested: (() -> Void)?
+  @ObservationIgnored var searchTask: Task<Void, Never>?
+  /// The current match by file, side, line, and position, so it survives a refresh that moves its row.
+  @ObservationIgnored var currentMatchKey: SearchMatchKey?
+
   /// The view that shows this model. It is told about changes it must draw or scroll to.
   @ObservationIgnored weak var view: (any DiffModelView)?
   /// The rows on screen and not covered by the sticky header, as the view last reported them.
@@ -129,6 +149,7 @@ public final class DiffViewModel {
   }
 
   isolated deinit {
+    searchTask?.cancel()
     for task in loading.values { task.cancel() }
     for task in wordTasks.values { task.cancel() }
     highlightTask?.cancel()
@@ -208,6 +229,7 @@ public final class DiffViewModel {
     priorityOfFile = [:]
     pruneCaches(keeping: used)
     prepare(fallbacks: fallbacks)
+    searchDocumentChanged()
   }
 
   private func usedBlobs() -> Set<ObjectID> {
@@ -229,6 +251,22 @@ public final class DiffViewModel {
     for (key, task) in wordTasks where !used.contains(key.old) || !used.contains(key.new) {
       task.cancel()
       wordTasks[key] = nil
+    }
+  }
+
+  /// The injected clock, for the search's pause.
+  var searchClock: any Clock<Duration> { clock }
+
+  /// The text loaded so far, by blob, for a search to start from.
+  var loadedContents: [ObjectID: FileContent] { contents }
+
+  /// Loads any side of a document's file off the main actor, for a search.
+  func searchLoader() -> @Sendable (DiffFile, DiffSide) async -> FileContent? {
+    let client = diffClient
+    let repository = repository
+    let comparison = document.comparison
+    return { file, side in
+      try? await Self.loadContent(client, repository, ContentRequest(comparison: comparison, file: file, side: side))
     }
   }
 
@@ -479,7 +517,7 @@ public final class DiffViewModel {
   /// Calls the clients off the main actor. With approachable concurrency, a client's async closure runs on
   /// its caller's actor, and a client may do its work when called, as the preview highlighter does.
   @concurrent
-  nonisolated private static func loadContent(
+  nonisolated static func loadContent(
     _ client: DiffClient, _ repository: Repository, _ request: ContentRequest
   ) async throws -> FileContent {
     try await client.content(repository, request)
@@ -612,6 +650,7 @@ public final class DiffViewModel {
     if newSelection == nil { isExtendingLines = false }
     view?.modelDidRevealLines(previousCursor: previousCursor, row: rowMap)
     if revealCursor, let newCursor { view?.modelRequestsReveal(.row(newCursor.row)) }
+    searchDocumentChanged()
     documentChangedOnScreen?()
   }
 
@@ -647,6 +686,7 @@ public final class DiffViewModel {
     if newSelection == nil { isExtendingLines = false }
     let side = previousCursor?.side ?? .new
     view?.modelDidReplaceDocument(previousCursor: previousCursor) { map.row($0, side: side) }
+    searchDocumentChanged()
     documentChangedOnScreen?()
   }
 
@@ -1030,7 +1070,7 @@ public final class DiffViewModel {
     setCursor(target, selection: selection.flatMap { $0.isEmpty ? nil : $0 }, reveal: false)
   }
 
-  private func setCursor(_ cursor: DiffCursor?, selection: DiffSelection?, reveal: Bool) {
+  func setCursor(_ cursor: DiffCursor?, selection: DiffSelection?, reveal: Bool) {
     if cursor != self.cursor { displacedCursor = nil }
     let oldCursor = self.cursor
     let oldSelection = self.selection
@@ -1142,6 +1182,8 @@ protocol DiffModelView: AnyObject {
   func modelDidChangeAttachments()
   /// Make the diff the first responder, such as after a comment is saved.
   func modelRequestsFocus()
+  /// The search's matches or its current match changed, so rows on screen may draw differently.
+  func modelDidChangeSearch()
 }
 
 /// Finds, in a replacement document, the row that shows what a row of the previous one showed: the same
