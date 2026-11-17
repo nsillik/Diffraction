@@ -34,6 +34,7 @@ public final class DiffScrollView: NSScrollView {
       self, selector: #selector(contentBoundsChanged), name: NSView.boundsDidChangeNotification, object: contentView)
     stickyHeader.takesClicks = true
     stickyHeader.onComment = { [weak self] file in self?.model.commentOnFile(file) }
+    stickyHeader.showsCommentButton = model.allowsComments
     stickyHeader.setAccessibilityElement(false)
     addSubview(stickyHeader)
     setAccessibilityElement(false)

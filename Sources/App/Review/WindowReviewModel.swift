@@ -109,6 +109,7 @@ final class WindowReviewModel {
   @ObservationIgnored @Dependency(\.reviewStore) private var connection
   @ObservationIgnored @Dependency(\.agentSessions) private var agentSessions
   @ObservationIgnored @Dependency(\.snapshots) private var snapshots
+  @ObservationIgnored @Dependency(\.changesSince) private var changesSinceClient
   @ObservationIgnored @Dependency(\.continuousClock) private var clock
   /// Set in development to a throwaway folder: a push to a session working anywhere else is refused, and the
   /// prompt is copied instead.
@@ -379,6 +380,30 @@ final class WindowReviewModel {
   @concurrent
   private static func capture(_ client: SnapshotClient, _ request: SnapshotRequest) async throws -> SnapshotResult {
     try await client.capture(request)
+  }
+
+  // MARK: Changes since
+
+  /// The diff from a round's snapshot to the diff on screen now, snapshotted the way a send does.
+  func changesSince(round: Round, previous: DiffDocument?) async throws -> ChangesSince {
+    guard let diff, let review else { throw ChangesSinceError.noSnapshot(round: round.number) }
+    let store = try await connection.store()
+    let document = diff.document
+    let texts = await Self.newSides(of: document, in: diff)
+    let request = ChangesSinceRequest(
+      round: round,
+      current: SnapshotRequest(
+        document: document, repository: diff.repository, texts: texts,
+        objectDirectory: store.objects.directory(for: review), format: review.objectFormat),
+      previous: previous)
+    return try await Self.loadChangesSince(changesSinceClient, request)
+  }
+
+  @concurrent
+  private static func loadChangesSince(_ client: ChangesSinceClient, _ request: ChangesSinceRequest) async throws
+    -> ChangesSince
+  {
+    try await client.load(request)
   }
 
   /// Records how a round was delivered. The round is sent either way, so a failure is only logged.

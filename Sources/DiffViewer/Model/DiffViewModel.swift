@@ -33,6 +33,10 @@ public final class DiffViewModel {
   /// Called when the reader asks to comment: `c`, a click on a line number, the gutter's `+`, or a file
   /// header's comment button.
   @ObservationIgnored public var commentRequested: ((CommentRequest) -> Void)?
+  /// Whether the diff offers comments: the gutter's `+`, a click on a line number, and each header's button.
+  /// A diff that is not a review's, such as the changes since a round, offers none. Set it before the view
+  /// appears.
+  @ObservationIgnored public var allowsComments = true
 
   /// The view that shows this model. It is told about changes it must draw or scroll to.
   @ObservationIgnored weak var view: (any DiffModelView)?

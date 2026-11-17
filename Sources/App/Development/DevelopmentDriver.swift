@@ -32,6 +32,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `inspector`, `comment-review`, `send` | Toggles the inspector, starts a review comment, or sends the review, without the menu, which needs a key window. |
 /// | `sessions` | Opens the session sheet, as the toolbar's session button does. |
 /// | `state:/path.txt` | Writes what the sidebar's footer and the session button say about sending. |
+/// | `since` | Shows the changes since the latest round, or the whole review again, as ⌥⌘R does. |
 /// | `choose:1`, `choose:copy`, `choose:auto`, `choose:cancel` | Answers the session sheet: the session at that index, copying the prompt, choosing automatically, or Cancel. |
 /// | `ax:/path.txt` | Writes the window's accessibility tree, as assistive apps would read it. |
 /// | `run:command` | Runs a shell command and waits for it, such as an edit for live refresh to pick up. |
@@ -91,6 +92,7 @@ enum DevelopmentDriver {
       case "sessions": await model.review?.chooseSessionTapped()
       case "choose": await answerSessionChoice(argument, in: model)
       case "state": writeSendState(of: model, to: argument)
+      case "since": model.changesSinceToggled()
       case "ax": writeAccessibilityTree(of: window, to: argument)
       case "run": runShell(argument)
       case "quit": NSApp.terminate(nil)
@@ -120,6 +122,11 @@ enum DevelopmentDriver {
     for round in review.roundSummaries {
       lines.append("Round \(round.number): \(round.delivery); \(round.pickedUp ?? "not picked up"); \(round.commentCount) comments")
       lines += round.notes.map { "  \($0)" }
+    }
+    if let since = model.changesSince {
+      lines.append("Changes since round \(since.round.number): \(since.problem ?? (since.isLoading ? "loading" : "loaded"))")
+      for file in since.diff?.document.files ?? [] { lines.append("  \(file.status.code) \(file.path)") }
+      lines += since.notes.map { "  \($0)" }
     }
     try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
   }

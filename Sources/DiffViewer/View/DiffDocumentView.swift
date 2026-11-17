@@ -263,6 +263,7 @@ final class DiffDocumentView: NSView {
     }
     let view = FileHeaderView(frame: .zero)
     view.onComment = { [weak self] file in self?.model.commentOnFile(file) }
+    view.showsCommentButton = model.allowsComments
     addSubview(view, positioned: .below, relativeTo: gutterButton)
     return view
   }
@@ -671,7 +672,8 @@ extension DiffDocumentView: NSMenuItemValidation {
     let row = model.document.rows[hit.row]
     let hasLine = row.cell(on: hit.side) != nil
     // A click on a line number starts a comment on that line (see docs/ux.md, "Adding a comment").
-    if hasLine, event.clickCount == 1, event.modifierFlags.intersection([.shift, .command, .option]).isEmpty,
+    if model.allowsComments, hasLine, event.clickCount == 1,
+      event.modifierFlags.intersection([.shift, .command, .option]).isEmpty,
       point.y < layout.bottom(of: hit.row), isInGutter(point, side: hit.side)
     {
       model.commentOnLine(row: hit.row, side: hit.side)
