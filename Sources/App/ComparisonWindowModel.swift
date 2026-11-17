@@ -408,8 +408,11 @@ final class ComparisonWindowModel {
     viewedMarksLoad = Task { [weak self] in
       do {
         let versions = try await Self.viewedFiles(connection, key)
-        // Marks made while the store was being read win.
-        self?.sidebar.viewedVersions.merge(versions) { mine, _ in mine }
+        guard let self else { return }
+        // Marks made or cleared while the store was being read win.
+        for (path, version) in versions where !self.viewedToggledPaths.contains(path) {
+          self.sidebar.viewedVersions[path] = version
+        }
       } catch {
         logger.error("Could not read viewed marks: \(String(describing: error), privacy: .public)")
       }
@@ -423,16 +426,26 @@ final class ComparisonWindowModel {
     guard let file = sidebar.files.first(where: { $0.path == path }), let review else { return nil }
     let version: String? = sidebar.isViewed(file) ? nil : file.version
     sidebar.viewedVersions[path] = version
+    viewedToggledPaths.insert(path)
     let connection = storeConnection
     let key = review.key
-    return Task {
+    // Saves run in order, so a quick mark and unmark leave the store as the window shows it.
+    let previous = viewedSave
+    let save = Task {
+      await previous?.value
       do {
         try await Self.setViewed(connection, path: path, version: version, key: key)
       } catch {
         logger.error("Could not save a viewed mark: \(String(describing: error), privacy: .public)")
       }
     }
+    viewedSave = save
+    return save
   }
+
+  @ObservationIgnored private var viewedSave: Task<Void, Never>?
+  /// Paths marked or cleared in this window, whose marks the store's first read does not overwrite.
+  @ObservationIgnored private var viewedToggledPaths: Set<String> = []
 
   /// The task reading the comparison's viewed marks, for tests.
   @ObservationIgnored private(set) var viewedMarksLoad: Task<Void, Never>?

@@ -55,6 +55,12 @@ import Testing
       let key = ReviewKey(repository: repository, comparison: .workingTree)
       #expect(try await store.viewedFiles(for: key) == [path: file.version])
 
+      // A quick mark and unmark of another file leaves the store as the window shows it.
+      let other2 = SampleDiff.document.files[3].path
+      model.viewedToggled(other2)
+      await model.viewedToggled(other2)?.value
+      #expect(try await store.viewedFiles(for: key) == [path: file.version])
+
       // A new window reads the mark back.
       let other = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
       await other.load()
