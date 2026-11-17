@@ -13,6 +13,7 @@ struct ComparisonWindowView: View {
         reviewSummary: model.review?.summary,
         lastSend: model.review?.lastSend,
         deliveryState: model.review?.deliveryState,
+        agentWasBusy: model.review?.lastRoundAgentWasBusy == true,
         retryLiveUpdates: { Task { await model.liveUpdatesRetryTapped() } },
         selection: Binding(get: { model.selectedFilePath }, set: { model.sidebarFileSelected($0) })
       )
@@ -24,7 +25,8 @@ struct ComparisonWindowView: View {
       Group {
         if let review = model.review {
           ReviewInspector(
-            threads: review.threads, problem: review.problem, select: { review.jump(to: $0) },
+            threads: review.threads, rounds: review.roundSummaries, problem: review.problem,
+            select: { review.jump(to: $0) },
             commentOnReview: { review.commentOnReview() })
         } else {
           InspectorPlaceholderView()
@@ -123,6 +125,8 @@ struct SidebarView: View {
   var lastSend: WindowReviewModel.SendOutcome?
   /// Whether the last pushed round has reached the agent.
   var deliveryState: WindowReviewModel.DeliveryState?
+  /// Whether the agent was working when the last round was sent.
+  var agentWasBusy = false
   let retryLiveUpdates: () -> Void
   @Binding var selection: String?
 
@@ -149,7 +153,9 @@ struct SidebarView: View {
           }
           switch lastSend {
           case let .pushed(round, session)?:
-            Label(Self.pushedText(round: round, session: session, state: deliveryState), systemImage: "paperplane")
+            Label(
+              Self.pushedText(round: round, session: session, state: deliveryState, agentWasBusy: agentWasBusy),
+              systemImage: "paperplane")
           case let .copied(round, _, reason)?:
             Label(
               "Round \(round) sent. The prompt is on the clipboard: paste it into your agent's session. \(reason.explanation)",
@@ -181,7 +187,14 @@ struct SidebarView: View {
 }
 
 extension SidebarView {
-  static func pushedText(round: Int, session: String, state: WindowReviewModel.DeliveryState?) -> String {
+  static func pushedText(
+    round: Int, session: String, state: WindowReviewModel.DeliveryState?, agentWasBusy: Bool = false
+  ) -> String {
+    let text = pushedState(round: round, session: session, state: state)
+    return agentWasBusy && state != .pickedUp ? text + " " + WindowReviewModel.busyNote : text
+  }
+
+  private static func pushedState(round: Int, session: String, state: WindowReviewModel.DeliveryState?) -> String {
     switch state {
     case .pickedUp?: "Round \(round) was picked up by \(session)."
     case .waitingOnPermission?:

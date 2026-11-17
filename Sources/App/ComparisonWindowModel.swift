@@ -149,7 +149,10 @@ final class ComparisonWindowModel {
   func sendToAgentTapped() async {
     let git = git
     let path = repositoryPath
-    await review?.sendToAgent { try? await Self.locateRepository(git, path).head.commit }
+    let refresher = refresher
+    await review?.sendToAgent(
+      headCommit: { try? await Self.locateRepository(git, path).head.commit },
+      unseenChanges: { await refresher?.unseenChanges() ?? [] })
   }
 
   /// The sidebar's selection: the file the reader is in.

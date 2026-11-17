@@ -6,16 +6,19 @@ import SwiftUI
 /// An outdated thread has no place in the diff, so it opens here instead, with the lines it was written on.
 public struct ReviewInspector: View {
   let threads: [ThreadModel]
+  /// The review's rounds, newest first.
+  let rounds: [RoundSummary]
   let problem: String?
   let select: (ThreadModel) -> Void
   let commentOnReview: () -> Void
   @State private var opened: Set<CommentID> = []
 
   public init(
-    threads: [ThreadModel], problem: String?, select: @escaping (ThreadModel) -> Void,
+    threads: [ThreadModel], rounds: [RoundSummary] = [], problem: String?, select: @escaping (ThreadModel) -> Void,
     commentOnReview: @escaping () -> Void
   ) {
     self.threads = threads
+    self.rounds = rounds
     self.problem = problem
     self.select = select
     self.commentOnReview = commentOnReview
@@ -50,6 +53,11 @@ public struct ReviewInspector: View {
               .accessibilityAddTraits(.isButton)
               .accessibilityAction { tapped(thread) }
           }
+        }
+      }
+      if !rounds.isEmpty {
+        Section("Rounds") {
+          ForEach(rounds) { round in RoundRow(round: round) }
         }
       }
     }

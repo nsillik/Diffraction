@@ -108,6 +108,7 @@ final class WindowReviewModel {
   @ObservationIgnored private var unsavedText: [ComposerModel.Target: String] = [:]
   @ObservationIgnored @Dependency(\.reviewStore) private var connection
   @ObservationIgnored @Dependency(\.agentSessions) private var agentSessions
+  @ObservationIgnored @Dependency(\.snapshots) private var snapshots
   @ObservationIgnored @Dependency(\.continuousClock) private var clock
   /// Set in development to a throwaway folder: a push to a session working anywhere else is refused, and the
   /// prompt is copied instead.
@@ -118,7 +119,7 @@ final class WindowReviewModel {
     UserDefaults.standard.bool(forKey: SettingsModel.allowsUntestedClaudeCodeKey)
   }
   /// The send waiting for the user to choose a session.
-  @ObservationIgnored private var pendingSend: (@Sendable () async -> String?)?
+  @ObservationIgnored private var pendingSend: SendContext?
   /// Lists sessions after a push until the round is picked up, for the delivery state.
   @ObservationIgnored private var deliveryWatch: Task<Void, Never>?
 
@@ -258,21 +259,25 @@ final class WindowReviewModel {
   ///
   /// The prompt is pushed to the review's session, or to the one session working in the worktree. With
   /// several, the user chooses first, and nothing is sent until they do. Anything else copies the prompt.
-  func sendToAgent(headCommit: @escaping @Sendable () async -> String?) async {
+  func sendToAgent(
+    headCommit: @escaping @Sendable () async -> String?,
+    unseenChanges: @escaping @Sendable () async -> [String] = { [] }
+  ) async {
     guard let review, canSend else { return }
     isSending = true
     defer { isSending = false }
+    let context = SendContext(headCommit: headCommit, unseenChanges: unseenChanges)
     let listing = await Self.plan(
       agentSessions, review: review, known: tiedSession, worktree: key.worktree)
     if let live = listing.live { liveSessions = live }
     switch listing.plan {
     case let .choose(sessions):
-      pendingSend = headCommit
+      pendingSend = context
       sessionChoice = SessionChoice(sessions: sessions, purpose: .send, configDirectory: listing.configDirectory)
     case let .push(session):
-      await deliver(review, to: .push(session, configDirectory: listing.configDirectory), headCommit: headCommit)
+      await deliver(review, to: .push(session, configDirectory: listing.configDirectory), context: context)
     case let .copy(reason):
-      await deliver(review, to: .copy(reason), headCommit: headCommit)
+      await deliver(review, to: .copy(reason), context: context)
     }
   }
 
@@ -281,12 +286,25 @@ final class WindowReviewModel {
     case copy(CopyReason)
   }
 
-  /// Closes the round, then pushes the prompt or copies it. A failed push copies it.
-  private func deliver(_ review: Review, to target: Target, headCommit: @Sendable () async -> String?) async {
+  /// What a send reads at the moment it closes the round.
+  struct SendContext: Sendable {
+    /// HEAD now, since the agent may have committed since the window loaded.
+    var headCommit: @Sendable () async -> String?
+    /// Paths that changed after the diff on screen was computed.
+    var unseenChanges: @Sendable () async -> [String]
+  }
+
+  /// Closes the round with a snapshot of the diff on screen, then pushes the prompt or copies it. A failed
+  /// push copies it.
+  private func deliver(_ review: Review, to target: Target, context: SendContext) async {
     do {
-      let head = await headCommit()
+      let head = await context.headCommit()
+      let unseen = await context.unseenChanges()
       let store = try await connection.store()
-      let round = try await store.send(review.id, headCommit: head)
+      var roundRecord = await snapshot(of: review, in: store)
+      roundRecord.changedAfterViewing = unseen
+      if case let .push(session, _) = target { roundRecord.agentBusy = session.status.map { $0 == "busy" } }
+      let round = try await store.send(review.id, headCommit: head, record: roundRecord)
       let open = try await store.threads(in: review.id, includingDrafts: false).count { $0.comment.status == .open }
       let prompt = AgentPrompt.text(review: review.id, openComments: open)
       let reason: CopyReason
@@ -317,6 +335,48 @@ final class WindowReviewModel {
     }
   }
 
+  /// The snapshot of the diff on screen, written into the review's object folder before the round's row (see
+  /// docs/agentic-features.md, "Snapshots"). A send never waits or retries for it: if it cannot be written,
+  /// the round is sent without it and says why.
+  private func snapshot(of review: Review, in store: ReviewStore) async -> ReviewStore.RoundRecord {
+    guard let diff else { return ReviewStore.RoundRecord(snapshotProblem: "The diff had not loaded.") }
+    let document = diff.document
+    let texts = await Self.newSides(of: document, in: diff)
+    let request = SnapshotRequest(
+      document: document, repository: diff.repository, texts: texts,
+      objectDirectory: store.objects.directory(for: review), format: review.objectFormat)
+    let started = ContinuousClock.now
+    do {
+      let result = try await Self.capture(snapshots, request)
+      logger.info(
+        "Snapshot \(result.tree.short, privacy: .public) of \(document.files.count) files: \(result.objectsWritten) objects written, \(result.contentNotKept.count) not kept, \((ContinuousClock.now - started).description, privacy: .public)")
+      return ReviewStore.RoundRecord(snapshot: result)
+    } catch {
+      logger.error("Could not record the snapshot: \(Self.message(error), privacy: .public)")
+      return ReviewStore.RoundRecord(snapshotProblem: Self.message(error))
+    }
+  }
+
+  /// The new side of each changed text file, as the diff shows it, loading what has not loaded. Unchanged
+  /// sides, such as a pure rename's, are in the base already.
+  private static func newSides(of document: DiffDocument, in diff: DiffViewModel) async -> [String: FileContent] {
+    var texts: [String: FileContent] = [:]
+    for file in document.files {
+      guard case .text = file.content, let new = file.new, let blob = new.blob, blob != file.old?.blob,
+        !new.mode.isSubmodule
+      else { continue }
+      if let content = await diff.content(of: file, side: .new, in: document), content.id == blob {
+        texts[new.path] = content
+      }
+    }
+    return texts
+  }
+
+  @concurrent
+  private static func capture(_ client: SnapshotClient, _ request: SnapshotRequest) async throws -> SnapshotResult {
+    try await client.capture(request)
+  }
+
   /// Records how a round was delivered. The round is sent either way, so a failure is only logged.
   private func record(_ delivery: Delivery, of round: Round, to session: String?, in store: ReviewStore) async {
     do {
@@ -325,6 +385,50 @@ final class WindowReviewModel {
       logger.error("Could not record the delivery of round \(round.number): \(Self.message(error), privacy: .public)")
     }
   }
+
+  /// The rounds for the inspector, newest first.
+  var roundSummaries: [RoundSummary] {
+    rounds.reversed().map { round in
+      let delivery: String
+      switch round.delivery {
+      case .pushed?: delivery = "Pushed to \(round.deliveredTo.map(displayName(forSession:)) ?? "a session")"
+      case .copied?: delivery = "Prompt copied"
+      case nil: delivery = "Sent"
+      }
+      let pickedUp = round.pickedUpAt.map { time in
+        let who = round.pickedUpBy.map(displayName(forSession:)) ?? "an agent"
+        return "Picked up by \(who) at \(time.formatted(.dateTime.hour().minute()))"
+      }
+      let comments = threads.count { $0.comment.roundID == round.id }
+      return RoundSummary(
+        number: round.number, sentAt: round.sentAt, delivery: delivery, pickedUp: pickedUp, commentCount: comments,
+        notes: Self.notes(for: round))
+    }
+  }
+
+  /// What a round's snapshot means for "changes since" (see docs/agentic-features.md, "Consistency").
+  static func notes(for round: Round) -> [String] {
+    var notes: [String] = []
+    if round.agentBusy == true { notes.append(busyNote) }
+    let unseen = round.changedAfterViewing.count
+    if unseen > 0 {
+      notes.append("\(unseen == 1 ? "1 file" : "\(unseen) files") changed after you last looked, before you sent.")
+    }
+    if !round.contentNotKept.isEmpty {
+      notes.append("Content not kept: \(round.contentNotKept.joined(separator: ", ")).")
+    }
+    if let problem = round.snapshotProblem {
+      notes.append("The diff you sent could not be recorded. \(problem)")
+    } else if round.snapshotTree == nil {
+      notes.append("Sent before Diffraction recorded rounds' diffs.")
+    }
+    return notes
+  }
+
+  static let busyNote = "The agent was still working when you sent this. Its later edits appear under Changes since."
+
+  /// Whether the agent was working when the latest round was sent.
+  var lastRoundAgentWasBusy: Bool { rounds.last?.agentBusy == true }
 
   /// Where the latest round stands, if it was pushed.
   var deliveryState: DeliveryState? {
@@ -398,18 +502,18 @@ final class WindowReviewModel {
   func sessionChosen(_ session: ClaudeSession?) async {
     guard let choice = sessionChoice, let review else { return }
     // Taken before the first suspension, so the sheet's dismissal cannot lose the send that waited.
-    let headCommit = choice.purpose == .send ? pendingSend : nil
+    let context = choice.purpose == .send ? pendingSend : nil
     sessionChoice = nil
     pendingSend = nil
     let environment = session.map {
       SessionEnvironment(id: $0.id, socketPath: $0.socketPath, configDirectory: choice.configDirectory)
     }
     await tie(to: environment, by: .user)
-    guard let headCommit, canSend else { return }
+    guard let context, canSend else { return }
     isSending = true
     defer { isSending = false }
     let target: Target = session.map { .push($0, configDirectory: choice.configDirectory) } ?? .copy(.userChoseCopy)
-    await deliver(review, to: target, headCommit: headCommit)
+    await deliver(review, to: target, context: context)
   }
 
   /// The user chose to let each send match sessions by directory again.
