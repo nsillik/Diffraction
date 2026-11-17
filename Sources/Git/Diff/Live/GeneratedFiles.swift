@@ -23,13 +23,27 @@ public enum GeneratedFiles {
 }
 
 extension Git {
+  /// Paths per `check-attr` call are bounded by bytes, well under the system's argument limit. Starting
+  /// git costs most of a call, so most loads need one.
+  static let attributeQueryBytes = 128 << 10
+
   /// The paths among these that are generated: marked `linguist-generated`, or named like a lockfile and
-  /// not marked `-linguist-generated`. One `check-attr` per 200 paths, which writes nothing.
+  /// not marked `-linguist-generated`. As few `check-attr` calls as the byte bound allows, which write nothing.
   func generatedPaths(_ paths: [String], in repository: Repository) async -> Set<String> {
     var generated = Set<String>()
     var decided = Set<String>()
-    for start in stride(from: 0, to: paths.count, by: 200) {
-      let chunk = Array(paths[start..<min(start + 200, paths.count)])
+    var chunks: [[String]] = [[]]
+    var bytes = 0
+    for path in paths {
+      let size = path.utf8.count + 1
+      if bytes + size > Git.attributeQueryBytes, !chunks[chunks.count - 1].isEmpty {
+        chunks.append([])
+        bytes = 0
+      }
+      chunks[chunks.count - 1].append(path)
+      bytes += size
+    }
+    for chunk in chunks where !chunk.isEmpty {
       guard let output = try? await run(["check-attr", "-z", "linguist-generated", "--"] + chunk, in: repository),
         output.status == 0
       else { continue }

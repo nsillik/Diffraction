@@ -19,7 +19,9 @@ The code is in `Sources/Git/Diff` and `Sources/Highlighting`.
 - `ResolvedComparison` pins both sides: a base commit, merge base, or empty tree, and a head commit, the index, or the working tree.
 - A `rev` with `...` compares the merge base with the right side. A `rev` with `..` compares the left side with the right side. Any other `rev` is one commit against its first parent, or the empty tree for a root commit.
 - A document lists files in display order, which is also the sidebar's order.
-- A file's `content` says whether it has text rows or is shown as a notice: binary, too large, a collapsed untracked directory, a submodule, or not available locally.
+- A file's `content` says whether it has text rows or is shown as a notice: binary, too large, a collapsed untracked directory, a submodule, not available locally, or generated.
+- A generated file, `.generated(added:removed:)`, keeps its counts but not its hunks. The loader marks a text file generated if `git check-attr` says `linguist-generated`, or if it has a lockfile's name (`GeneratedFiles.names`) and the attribute is not unset. `Repository.shownGeneratedPaths` lists the ones the reader chose to see, which load as text.
+- `lineCounts()` counts a generated file's counts with the rest.
 - Untracked files have status `untracked` and no old side.
 - A rename or copy keeps its source in the status and in the old side's path.
 

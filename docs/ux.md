@@ -30,7 +30,10 @@ A window has three panes.
 
 ## Sidebar
 
-- The top section lists "All changes" followed by each commit in the range.
+- For a range of commits, a Commits section at the top lists "All Changes", then each commit of the range, oldest first, with its subject, short id, and author.
+- Choosing a commit shows its diff against its first parent in place of the range's, with a banner that names it and has Show All Changes. **Navigate › Next Commit** (⌃⌘]), **Previous Commit** (⌃⌘[), and **All Changes** (⌃⌘0) step through them.
+- A commit's diff has no comments, since comments belong to the range's review. Search, the layout, and hiding whitespace work in it as in the range.
+- A single commit, the working tree, and staged changes have no Commits section.
 - Files are grouped by directory with compacted paths by default.
 - **Settings › General › Show folders as a full tree** switches to a full-depth directory tree. Folders start expanded, including ones that appear later, such as a folder an agent creates; only folders the reader collapses stay collapsed.
 - Each file shows its status, its lines added and removed, such as `+12 −3`, and a "viewed" button.
@@ -95,6 +98,13 @@ One search covers the whole diff, every file at once.
 - A search stops at 50,000 matches, and the count then says "50,000+".
 - The search follows the diff: after a live refresh, a reveal, or a layout switch, its matches move with their lines at once, and the search runs again. A match in a file whose text changed waits for the new search. The current match stays current if it is still there.
 - It searches whichever diff is shown, the review's or the changes since a round.
+
+## Generated files
+
+- Lockfiles, such as `package-lock.json`, `yarn.lock`, `Package.resolved`, `Cargo.lock`, and `go.sum`, and files `.gitattributes` marks `linguist-generated`, are collapsed: the file's header, then one row with its counts and a Show Diff button.
+- `-linguist-generated` in `.gitattributes` shows a lockfile in full.
+- They stay in the sidebar with their counts and a Generated label, count in the totals, and can be marked viewed.
+- A click on the row, its button, or Return shows the diff, and it stays shown in that window across live refresh. VoiceOver offers Show Diff as an action.
 
 ## Expanding context
 

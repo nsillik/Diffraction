@@ -11,6 +11,7 @@ Fetching a PR and storing review snapshots do write git objects, and snapshots a
 - Working tree against HEAD, and staged changes.
 - Untracked files that are not git-ignored appear in the working-tree comparison as added files, marked "untracked" in the sidebar.
 - Untracked files are left out of the staged comparison.
+- An untracked folder that took the place of a deleted tracked file is listed, file by file, beside the deletion. `git status` leaves it out, because the index still names the file (issue #24).
 - A wholly untracked directory over 1,000 files or 20 MB is collapsed into one sidebar row, with its file count and size and a "Show files" option.
 - Untracked directories that also hold tracked files, and single new files, are never collapsed.
 - An untracked or changed file over 10 MB is shown as a row with its size, without its content.
@@ -46,7 +47,7 @@ Image diff matters mainly for snapshot-test images.
 - Keyboard navigation between changes and between files, with standard and vim-style keys.
 - Filter the file list by path and by file type. The filter applies to the sidebar, not the diff.
 - One search across the whole changeset: ⌘F and `/` search the whole diff, matches highlight in the scroll, `n`/`N` and ⌘G step through them, and the sidebar shows match counts per file (see [user experience](ux.md#search)). If this does not hold up in use, a find limited to one file can be added.
-- Generated files and lockfiles, such as `package-lock.json`, `Package.resolved`, and files marked `linguist-generated` in `.gitattributes`, are collapsed to one row with their counts and a "Show diff" button. They stay in the sidebar and count as changed.
+- Generated files and lockfiles, such as `package-lock.json`, `Package.resolved`, and files marked `linguist-generated` in `.gitattributes`, are collapsed to one row with their counts and a "Show diff" button. They stay in the sidebar and count as changed (see [user experience](ux.md#generated-files)).
 
 ### Entry points
 
