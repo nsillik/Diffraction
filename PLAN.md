@@ -59,7 +59,7 @@ Milestone 4 left these gaps open.
 - VoiceOver was not run. That covers the search announcements, the collapsed row's announcement, the Show Diff action, and the commit list.
 - A too-large file's viewed mark is keyed to its byte count, so an edit that keeps the size keeps the mark.
 - A range of more than 500 commits lists the newest 500. With git older than 2.40, a range's generated files are decided by the working tree's `.gitattributes`.
-- Re-searching after a refresh was measured on `edits:100000` (about 20 ms against 240 ms for the whole diff), but not on the 387 MB random-text case. There a search peaks at 546 MB of footprint in Debug.
+- On the 387 MB random-text case, a search peaks at 546 MB of footprint in Debug. Re-searching after a one-file edit there took 1.8 s of CPU against 7.6 s for the first search; on `edits:100000` it took about 20 ms against 240 ms.
 
 Milestone 4 closed milestone 3's gap on issue #24: an untracked folder that replaces a deleted tracked file is listed, and is in the round's snapshot.
 
