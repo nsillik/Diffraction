@@ -65,7 +65,8 @@ public final class ThreadModel: Identifiable {
     case .review: return "Review"
     case .file: return comment.path ?? ""
     case .line:
-      let path = comment.path ?? ""
+      // A comment whose code moved to another file names that file.
+      let path = anchor?.path ?? comment.path ?? ""
       guard let lines = anchor?.lines ?? comment.lines else { return path }
       let span = lines.count == 1 ? "line \(lines.lowerBound)" : "lines \(lines.lowerBound)\u{2013}\(lines.upperBound)"
       return "\(path), \(span), \(comment.side == .old ? "old" : "new")"

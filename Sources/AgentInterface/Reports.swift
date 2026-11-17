@@ -74,6 +74,8 @@ public struct CodeNow: Encodable, Sendable, Equatable {
   /// `unchanged`, `moved`, `changed`, `outdated`, `file_gone`, or `unknown` when the code cannot be read.
   public var status: String
   public var lines: LineSpan?
+  /// The file the code is in now, when it moved to another file or the file was renamed.
+  public var path: String?
 }
 
 /// One line of the diff around a comment.
@@ -196,13 +198,17 @@ struct CodeContext: Sendable {
     guard let document, let path = comment.path, let side = comment.side, let lines = comment.lines,
       let version = comment.fileVersion.flatMap(ObjectID.init(validating:))
     else { return (CodeNow(status: "unknown", lines: nil), nil) }
-    guard let fileIndex = document.files.firstIndex(where: { $0.path == path }) else {
-      return (CodeNow(status: "file_gone", lines: nil), nil)
-    }
-    let file = document.files[fileIndex]
-    let current = text(of: file, side: side.diffSide)
     guard let stored = storedVersions[version] else { return (CodeNow(status: "unknown", lines: nil), nil) }
-    let anchor = Reanchoring.anchor(lines: lines, in: stored, to: current)
+    // The comment's file, following a rename, as the app does.
+    let fileIndex = document.fileIndex(following: path, side: side.diffSide)
+    let current = fileIndex.flatMap { text(of: document.files[$0], side: side.diffSide) }
+    var anchor = Reanchoring.Context(original: stored, current: current)
+      .anchor(lines: lines, elsewhere: side == .new ? elsewhere : [], path: fileIndex.map { document.files[$0].path })
+    var placedIn = fileIndex
+    if anchor.status != .outdated, anchor.path == nil, let fileIndex, document.files[fileIndex].path != path {
+      anchor.path = document.files[fileIndex].path
+    }
+    if let moved = anchor.path { placedIn = document.files.firstIndex { $0.path == moved } }
     let status =
       switch anchor.status {
       case .current: "unchanged"
@@ -210,11 +216,22 @@ struct CodeContext: Sendable {
       case .changed: "changed"
       case .outdated: current == nil ? "file_gone" : "outdated"
       }
-    guard let span = anchor.lines else { return (CodeNow(status: status, lines: nil), nil) }
+    guard let span = anchor.lines, let placedIn else { return (CodeNow(status: status, lines: nil), nil) }
     return (
-      CodeNow(status: status, lines: LineSpan(span)),
-      diff(around: span, side: side.diffSide, in: document, file: fileIndex)
+      CodeNow(status: status, lines: LineSpan(span), path: anchor.path),
+      diff(around: span, side: side.diffSide, in: document, file: placedIn)
     )
+  }
+
+  /// The new side of every changed text file, with its base, for rule 5. Loaded only when a comment needs it.
+  var elsewhere: [Reanchoring.OtherFile] {
+    guard let document else { return [] }
+    return document.files.compactMap { file in
+      guard case .text = file.content, let new = file.new, new.blob != file.old?.blob,
+        let current = text(of: file, side: .new)
+      else { return nil }
+      return Reanchoring.OtherFile(path: new.path, current: current, base: text(of: file, side: .old))
+    }
   }
 
   private func text(of file: DiffFile, side: DiffSide) -> FileContent? {
@@ -276,17 +293,15 @@ struct CodeContext: Sendable {
 extension CodeContext {
   /// Loads both sides of every file with line comments, and each comment's stored version.
   mutating func loadTexts(for threads: [ReviewThread]) async {
-    if let git, let repository, let document {
-      let cache = ContentCache()
-      let paths = Set(threads.compactMap { $0.comment.scope == .line ? $0.comment.path : nil })
-      for file in document.files where paths.contains(file.path) {
-        for side in DiffSide.allCases where file.side(side)?.blob != nil {
-          let request = ContentRequest(comparison: document.comparison, file: file, side: side)
-          if let content = try? await git.content(request, in: repository, cache: cache) {
-            contents[content.id] = content
-          }
-        }
+    let cache = ContentCache()
+    if let document {
+      // Each commented file, following a rename.
+      var indices = Set<Int>()
+      for thread in threads where thread.comment.scope == .line {
+        guard let path = thread.comment.path, let side = thread.comment.side else { continue }
+        if let index = document.fileIndex(following: path, side: side.diffSide) { indices.insert(index) }
       }
+      await loadSides(of: indices, cache: cache)
     }
     let folder = store.objects.directory(for: review)
     for thread in threads {
@@ -295,5 +310,40 @@ extension CodeContext {
       else { continue }
       storedVersions[version] = FileContent(id: version, decoding: bytes)
     }
+    // Rule 5 searches the other changed files, so they are loaded only if a comment may have moved to one.
+    if let document, threads.contains(where: mightHaveMovedElsewhere) {
+      let changed = document.files.indices.filter { index in
+        let file = document.files[index]
+        guard case .text = file.content, let new = file.new else { return false }
+        return new.blob != file.old?.blob
+      }
+      await loadSides(of: Set(changed), cache: cache)
+    }
+  }
+
+  /// Loads both sides of these files of the document.
+  private mutating func loadSides(of indices: Set<Int>, cache: ContentCache) async {
+    guard let git, let repository, let document else { return }
+    for index in indices.sorted() {
+      let file = document.files[index]
+      for side in DiffSide.allCases where file.side(side)?.blob != nil {
+        guard let blob = file.side(side)?.blob, contents[blob] == nil else { continue }
+        let request = ContentRequest(comparison: document.comparison, file: file, side: side)
+        if let content = try? await git.content(request, in: repository, cache: cache) {
+          contents[content.id] = content
+        }
+      }
+    }
+  }
+
+  /// Whether a new-side line comment is outdated in its own file, with a block that rule 5 could follow.
+  private func mightHaveMovedElsewhere(_ thread: ReviewThread) -> Bool {
+    let comment = thread.comment
+    guard let document, comment.scope == .line, comment.side == .new, let path = comment.path, let lines = comment.lines,
+      let stored = comment.fileVersion.flatMap(ObjectID.init(validating:)).flatMap({ storedVersions[$0] })
+    else { return false }
+    let current = document.fileIndex(following: path, side: .new).flatMap { text(of: document.files[$0], side: .new) }
+    let context = Reanchoring.Context(original: stored, current: current)
+    return context.anchor(lines: lines).status == .outdated && context.mightHaveMovedElsewhere(lines: lines)
   }
 }
