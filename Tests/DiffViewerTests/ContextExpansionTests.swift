@@ -154,7 +154,7 @@ import Testing
     let row = Self.document.rows[Self.changedRow]
     #expect(model.wordChanges(row, side: .old) == [])
 
-    model.viewportChanged(visibleRows: 0..<Self.document.rows.count, topFile: 0, byUser: true)
+    model.viewportChanged(visibleRows: 0..<Self.document.rows.count, readingFile: 0, byUser: true)
     await model.settle()
 
     // "let value50 = 50" against "let value50 = 500".

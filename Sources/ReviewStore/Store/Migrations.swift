@@ -8,7 +8,7 @@ import SQLiteData
 /// in one statement. Migrations that may have reached a user's database are never edited.
 enum Schema {
   /// The schema this build reads and writes.
-  static let version = 4
+  static let version = 5
 
   static func migrator() -> DatabaseMigrator {
     var migrator = DatabaseMigrator()
@@ -159,6 +159,25 @@ enum Schema {
       )
       .execute(db)
       try #sql("PRAGMA user_version = 4").execute(db)
+    }
+    migrator.registerMigration("5: viewed files") { db in
+      // A file the reader marked viewed, in one comparison of one worktree, with the version they saw. The
+      // mark shows only while the file is still at that version.
+      try #sql(
+        """
+        CREATE TABLE "viewedFiles" (
+          "commonDirectory" TEXT NOT NULL,
+          "worktree" TEXT NOT NULL,
+          "comparison" TEXT NOT NULL,
+          "path" TEXT NOT NULL,
+          "version" TEXT NOT NULL,
+          "viewedAt" TEXT NOT NULL,
+          PRIMARY KEY ("commonDirectory", "worktree", "comparison", "path")
+        ) STRICT
+        """
+      )
+      .execute(db)
+      try #sql("PRAGMA user_version = 5").execute(db)
     }
     return migrator
   }

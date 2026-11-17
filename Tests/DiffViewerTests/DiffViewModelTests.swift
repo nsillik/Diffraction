@@ -69,7 +69,7 @@ import Testing
     let (model, view) = makeModel(requests: requests)
     model.maximumConcurrentLoads = 1
 
-    model.viewportChanged(visibleRows: 9..<12, topFile: 1, byUser: true)
+    model.viewportChanged(visibleRows: 9..<12, readingFile: 1, byUser: true)
     await model.settle()
 
     #expect(requests.value == ["b.swift new", "a.swift old", "a.swift new"])
@@ -85,7 +85,7 @@ import Testing
     let (model, _) = makeModel(requests: requests)
     model.prefetchScreens = 0
 
-    model.viewportChanged(visibleRows: 2..<4, topFile: 0, byUser: true)
+    model.viewportChanged(visibleRows: 2..<4, readingFile: 0, byUser: true)
     await model.settle()
 
     #expect(requests.value.sorted() == ["a.swift new", "a.swift old"])
@@ -96,7 +96,7 @@ import Testing
     let requests = LockIsolated<[String]>([])
     let (model, _) = makeModel(requests: requests)
 
-    model.viewportChanged(visibleRows: 12..<14, topFile: 2, byUser: true)
+    model.viewportChanged(visibleRows: 12..<14, readingFile: 2, byUser: true)
     await model.settle()
 
     #expect(!requests.value.contains { $0.hasPrefix("c.png") })
@@ -106,9 +106,9 @@ import Testing
     let requests = LockIsolated<[String]>([])
     let (model, _) = makeModel(requests: requests, failing: [Fixture.newB.id])
 
-    model.viewportChanged(visibleRows: 9..<12, topFile: 1, byUser: true)
+    model.viewportChanged(visibleRows: 9..<12, readingFile: 1, byUser: true)
     await model.settle()
-    model.viewportChanged(visibleRows: 9..<12, topFile: 1, byUser: true)
+    model.viewportChanged(visibleRows: 9..<12, readingFile: 1, byUser: true)
     await model.settle()
 
     #expect(model.text(file: 1, side: .new).failed)
@@ -117,7 +117,7 @@ import Testing
 
   @Test func theFirstKeyStartsAtTheTopOfTheViewport() {
     let (model, view) = makeModel()
-    model.viewportChanged(visibleRows: 5..<12, topFile: 0, byUser: true)
+    model.viewportChanged(visibleRows: 5..<12, readingFile: 0, byUser: true)
 
     model.moveCursor(.down)
 
@@ -127,11 +127,11 @@ import Testing
 
   @Test func aCursorScrolledOutOfViewRestartsFromTheViewport() {
     let (model, _) = makeModel()
-    model.viewportChanged(visibleRows: 1..<8, topFile: 0, byUser: true)
+    model.viewportChanged(visibleRows: 1..<8, readingFile: 0, byUser: true)
     model.moveCursor(.down)
     #expect(model.cursor == DiffCursor(row: 1, side: .new))
 
-    model.viewportChanged(visibleRows: 9..<14, topFile: 1, byUser: true)
+    model.viewportChanged(visibleRows: 9..<14, readingFile: 1, byUser: true)
     model.moveCursor(.up)
 
     #expect(model.cursor == DiffCursor(row: 13, side: .new))
@@ -139,7 +139,7 @@ import Testing
 
   @Test func shiftAndVExtendAWholeLineRange() {
     let (model, _) = makeModel()
-    model.viewportChanged(visibleRows: 0..<14, topFile: 0, byUser: true)
+    model.viewportChanged(visibleRows: 0..<14, readingFile: 0, byUser: true)
     model.click(row: 2, side: .old)
 
     model.moveCursor(.down, extending: true)
@@ -162,7 +162,7 @@ import Testing
 
   @Test func switchingSidesEndsARange() {
     let (model, _) = makeModel()
-    model.viewportChanged(visibleRows: 0..<14, topFile: 0, byUser: true)
+    model.viewportChanged(visibleRows: 0..<14, readingFile: 0, byUser: true)
     model.click(row: 3, side: .old)
     model.toggleLineRange()
 
@@ -195,7 +195,7 @@ import Testing
 
   @Test func nextAndPreviousChangeMoveAndReveal() {
     let (model, view) = makeModel()
-    model.viewportChanged(visibleRows: 0..<6, topFile: 0, byUser: true)
+    model.viewportChanged(visibleRows: 0..<6, readingFile: 0, byUser: true)
     #expect(model.canGoToNextChange)
 
     model.nextChange()
@@ -217,11 +217,15 @@ import Testing
     #expect(view.reveals.last == .fileHeader(2))
 
     // The last file cannot reach the top, so the view reports the file above it.
-    model.viewportChanged(visibleRows: 9..<14, topFile: 1, byUser: false)
+    model.viewportChanged(visibleRows: 9..<14, readingFile: 1, byUser: false)
     #expect(model.currentFileIndex == 2)
 
-    model.viewportChanged(visibleRows: 8..<14, topFile: 1, byUser: true)
-    #expect(model.currentFileIndex == 1)
+    // Once the reader scrolls, the cursor, still on screen, decides.
+    model.viewportChanged(visibleRows: 8..<14, readingFile: 1, byUser: true)
+    #expect(model.currentFileIndex == 2)
+    // With the cursor scrolled away, the reading line does.
+    model.viewportChanged(visibleRows: 2..<8, readingFile: 0, byUser: true)
+    #expect(model.currentFileIndex == 0)
   }
 
   @Test func nextAndPreviousFile() {
@@ -286,7 +290,7 @@ import Testing
 
   @Test func aReloadReleasesTextNoFileUses() async {
     let (model, _) = makeModel()
-    model.viewportChanged(visibleRows: 0..<14, topFile: 0, byUser: true)
+    model.viewportChanged(visibleRows: 0..<14, readingFile: 0, byUser: true)
     await model.settle()
     #expect(model.cachedBlobCount == (3, 3))
 
@@ -321,7 +325,7 @@ import Testing
       DiffViewModel(document: Fixture.document, repository: repository)
     }
 
-    model.viewportChanged(visibleRows: 0..<14, topFile: 0, byUser: true)
+    model.viewportChanged(visibleRows: 0..<14, readingFile: 0, byUser: true)
     await model.settle()
 
     #expect(threads.value == ["content main=false", "highlight main=false"])
@@ -330,12 +334,12 @@ import Testing
   @Test func replacingTheDocumentKeepsLoadedText() async {
     let requests = LockIsolated<[String]>([])
     let (model, view) = makeModel(requests: requests)
-    model.viewportChanged(visibleRows: 0..<14, topFile: 0, byUser: true)
+    model.viewportChanged(visibleRows: 0..<14, readingFile: 0, byUser: true)
     await model.settle()
     model.click(row: 3, side: .old)
 
     model.replaceDocument(Fixture.document)
-    model.viewportChanged(visibleRows: 0..<14, topFile: 0, byUser: true)
+    model.viewportChanged(visibleRows: 0..<14, readingFile: 0, byUser: true)
     await model.settle()
 
     #expect(requests.value.count == 3)

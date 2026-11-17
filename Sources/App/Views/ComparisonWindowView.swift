@@ -15,6 +15,7 @@ struct ComparisonWindowView: View {
         deliveryState: model.review?.deliveryState,
         agentWasBusy: model.review?.lastRoundAgentWasBusy == true,
         retryLiveUpdates: { Task { await model.liveUpdatesRetryTapped() } },
+        toggleViewed: { model.viewedToggled($0) },
         selection: Binding(get: { model.selectedFilePath }, set: { model.sidebarFileSelected($0) })
       )
       .navigationSplitViewColumnWidth(min: 200, ideal: 260, max: 420)
@@ -149,7 +150,7 @@ struct ComparisonWindowView: View {
 }
 
 struct SidebarView: View {
-  let model: SidebarModel
+  @Bindable var model: SidebarModel
   let content: ComparisonWindowModel.Content
   let liveUpdatesProblem: ComparisonWindowModel.LiveUpdatesProblem?
   /// The draft's comment count, or why comments are unavailable.
@@ -161,23 +162,98 @@ struct SidebarView: View {
   /// Whether the agent was working when the last round was sent.
   var agentWasBusy = false
   let retryLiveUpdates: () -> Void
+  var toggleViewed: (String) -> Void = { _ in }
   @Binding var selection: String?
+  /// Whether folders show as a full-depth tree rather than one group per folder (see Settings).
+  @AppStorage(SidebarView.fullTreeKey) private var showsFullTree = false
+  @State private var expandedFolders: Set<String>?
+
+  static let fullTreeKey = "SidebarFullTree"
 
   var body: some View {
-    List(selection: $selection) {
-      ForEach(model.groups) { group in
-        Section(model.title(for: group)) {
-          ForEach(group.files) { file in
-            FileRow(file: file, isUpdated: model.isUpdated(file.path))
+    list
+      .searchable(text: $model.filterText, placement: .sidebar, prompt: "Filter by Name")
+      .safeAreaInset(edge: .top) {
+        if model.files.count > 1 { typeFilter }
+      }
+      .safeAreaInset(edge: .bottom) { footer }
+  }
+
+  @ViewBuilder private var list: some View {
+    if showsFullTree {
+      List(selection: $selection) {
+        ForEach(model.tree) { node in
+          TreeRow(node: node, expanded: expandedBinding, row: row)
+        }
+      }
+    } else {
+      List(selection: $selection) {
+        ForEach(model.groups) { group in
+          Section(model.title(for: group)) {
+            ForEach(group.files) { file in row(file) }
           }
         }
       }
     }
-    .safeAreaInset(edge: .bottom) {
+  }
+
+  /// Folders start expanded, and stay as the reader leaves them.
+  private var expandedBinding: Binding<Set<String>> {
+    Binding(get: { expandedFolders ?? model.folderIDs }, set: { expandedFolders = $0 })
+  }
+
+  private func row(_ file: SidebarFile) -> some View {
+    FileRow(
+      file: file, isUpdated: model.isUpdated(file.path), showsViewed: model.showsViewedMarks,
+      isViewed: model.isViewed(file), toggleViewed: { toggleViewed(file.path) }
+    )
+    .tag(file.path)
+  }
+
+  /// Filters by file type: a menu of the types present, with their counts.
+  private var typeFilter: some View {
+    HStack {
+      Menu {
+        ForEach(model.types, id: \.type) { entry in
+          Toggle(
+            "\(entry.type) (\(entry.count))",
+            isOn: Binding(get: { model.filterTypes.contains(entry.type) }, set: { _ in model.toggleType(entry.type) }))
+        }
+        Divider()
+        Button("Show All Types") { model.filterTypes = [] }
+          .disabled(model.filterTypes.isEmpty)
+      } label: {
+        Label(
+          model.filterTypes.isEmpty ? "All Types" : model.filterTypes.sorted().joined(separator: ", "),
+          systemImage: model.filterTypes.isEmpty
+            ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+      }
+      .menuStyle(.borderlessButton)
+      .fixedSize()
+      .help("Show only files of chosen types")
+      Spacer(minLength: 0)
+    }
+    .font(.caption)
+    .padding(.horizontal, 12)
+    .padding(.vertical, 4)
+  }
+
+  @ViewBuilder private var footer: some View {
       if content == .loaded && (!model.files.isEmpty || liveUpdatesProblem != nil) {
         VStack(alignment: .leading, spacing: 2) {
           if !model.files.isEmpty {
             Text(model.summary)
+            if let filtered = model.filterSummary {
+              HStack(alignment: .firstTextBaseline) {
+                Text(filtered)
+                Spacer(minLength: 4)
+                Button("Clear Filter") { model.clearFilter() }
+                  .buttonStyle(.link)
+              }
+            }
+            if model.showsViewedMarks, model.viewedCount > 0 {
+              Text("\(model.viewedCount) of \(model.files.count) viewed")
+            }
           }
           switch reviewSummary {
           case let .drafts(count)?: Text(count == 1 ? "1 draft comment" : "\(count) draft comments")
@@ -215,6 +291,32 @@ struct SidebarView: View {
         // Rows scroll under the footer, so it needs its own background.
         .background(.bar)
       }
+  }
+}
+
+/// A folder of the full-depth tree, or a file in it.
+struct TreeRow<Row: View>: View {
+  let node: SidebarModel.Node
+  @Binding var expanded: Set<String>
+  let row: (SidebarFile) -> Row
+
+  var body: some View {
+    if let file = node.file {
+      row(file)
+    } else {
+      DisclosureGroup(
+        isExpanded: Binding(
+          get: { expanded.contains(node.id) },
+          set: { isExpanded in
+            if isExpanded { expanded.insert(node.id) } else { expanded.remove(node.id) }
+          })
+      ) {
+        ForEach(node.children ?? []) { child in
+          TreeRow(node: child, expanded: $expanded, row: row)
+        }
+      } label: {
+        Label(node.name, systemImage: "folder")
+      }
     }
   }
 }
@@ -238,9 +340,12 @@ extension SidebarView {
 }
 
 struct FileRow: View {
-  let file: ChangedFile
+  let file: SidebarFile
   /// Whether the file changed in the last few seconds, which shows as a dot.
   var isUpdated = false
+  var showsViewed = false
+  var isViewed = false
+  var toggleViewed: () -> Void = {}
 
   var body: some View {
     HStack(spacing: 6) {
@@ -262,6 +367,17 @@ struct FileRow: View {
         }
       }
       Spacer(minLength: 0)
+      // Monochrome, as chrome is: the signs carry the meaning.
+      if let counts = file.counts {
+        Text("+\(counts.added) \u{2212}\(counts.removed)")
+          .font(.caption.monospacedDigit())
+          .foregroundStyle(.secondary)
+          .accessibilityLabel("\(counts.added) added, \(counts.removed) removed")
+      } else if let kind = file.kind {
+        Text(kind)
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+      }
       if isUpdated {
         Circle()
           .fill(.tint)
@@ -278,7 +394,18 @@ struct FileRow: View {
           .padding(.vertical, 1)
           .background(.quaternary, in: Capsule())
       }
+      if showsViewed {
+        Button(action: toggleViewed) {
+          Image(systemName: isViewed ? "checkmark.circle.fill" : "circle")
+            .foregroundStyle(isViewed ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isViewed ? "Viewed" : "Not viewed")
+        .accessibilityAddTraits(.isToggle)
+        .help(isViewed ? "Mark as not viewed (⌥⌘V)" : "Mark as viewed (⌥⌘V)")
+      }
     }
+    .opacity(isViewed ? 0.7 : 1)
     .help(file.path)
     .animation(.default, value: isUpdated)
   }

@@ -613,6 +613,7 @@ The code is in `Sources/ReviewStore/Store`.
 - A failed open is logged and not kept. The app tries again whenever it becomes active, and every caller of the connection tries again too, so the store becomes available once a lock is released. Until then the diff viewer works without comments.
 - A store's folder is resolved to its real path, so every process that names the same store through a symlink derives the same signal. A relative `DIFFRACTION_STORE` names the same folder only from the same working directory.
 - Migration 1's checks give each comment scope exactly its own columns. A line comment needs its range, quoted lines, and file version.
+- Migration 5 adds `viewedFiles`: one row per file marked viewed, keyed by common directory, worktree, comparison, and path, with the version marked. The version is both sides' blobs and modes, and for a file shown as a notice, what the notice says. A mark shows only while the file is at that version, so a change resets it with nothing to clean up.
 - A round cannot be deleted while comments belong to it, so a sent comment never turns back into a draft. The check is deferred to the commit, so deleting a whole review still removes both.
 
 ## URL scheme

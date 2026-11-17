@@ -202,6 +202,13 @@ struct DiffractionCommands: Commands {
       Button("Comment on Review") { model?.review?.commentOnReview() }
         .disabled(!commenting || diff == nil)
       Divider()
+      let viewed = model?.viewedTarget.flatMap { path in model?.sidebar.files.first { $0.path == path } }
+      Button(viewed.map { model?.sidebar.isViewed($0) == true } == true ? "Mark as Not Viewed" : "Mark as Viewed") {
+        if let path = viewed?.path { model?.viewedToggled(path) }
+      }
+      .keyboardShortcut("v", modifiers: [.command, .option])
+      .disabled(viewed == nil || model?.review == nil)
+      Divider()
       Button(model?.changesSince == nil ? "Show Changes Since Last Round" : "Show Whole Review") {
         model?.changesSinceToggled()
       }

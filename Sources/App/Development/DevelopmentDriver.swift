@@ -29,6 +29,8 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `snap-sheet:/path.png` | Renders the window's sheet, such as the session sheet, in process. |
 /// | `views:/path.txt` | Writes the window's view tree with frames. |
 /// | `snap-inspector:/path.png` | Renders the inspector alone, in a window of its own. |
+/// | `snap-sidebar:/path.png` | Renders the sidebar alone, in a window of its own, since the window's own sidebar does not render in process. |
+/// | `filter:text`, `filter-type:swift`, `viewed`, `tree:on`, `tree:off` | Filters the sidebar by name or type, marks the current file viewed, or switches the full-depth tree (which writes the preference). |
 /// | `inspector`, `comment-review`, `send` | Toggles the inspector, starts a review comment, or sends the review, without the menu, which needs a key window. |
 /// | `sessions` | Opens the session sheet, as the toolbar's session button does. |
 /// | `state:/path.txt` | Writes what the sidebar's footer and the session button say about sending. |
@@ -89,6 +91,11 @@ enum DevelopmentDriver {
       case "inspector": model.inspectorButtonTapped()
       case "views": writeViewTree(of: window, to: argument)
       case "snap-inspector": await snapshotInspector(of: model, to: argument)
+      case "snap-sidebar": await snapshotSidebar(of: model, to: argument)
+      case "filter": model.activeSidebar.filterText = argument
+      case "filter-type": model.activeSidebar.toggleType(argument)
+      case "viewed": if let path = model.viewedTarget { model.viewedToggled(path) }
+      case "tree": UserDefaults.standard.set(argument == "on", forKey: SidebarView.fullTreeKey)
       case "comment-review": model.review?.commentOnReview()
       case "send": await model.sendToAgentTapped()
       case "sessions": await model.review?.chooseSessionTapped()
@@ -348,6 +355,27 @@ enum DevelopmentDriver {
       ).frame(width: 300, height: 700))
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 300, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+    window.contentView = view
+    window.orderFront(nil)
+    try? await Task.sleep(for: .seconds(1))
+    snapshot(window, to: path)
+    window.orderOut(nil)
+  }
+
+  private static func snapshotSidebar(of model: ComparisonWindowModel, to path: String) async {
+    let sidebar = model.activeSidebar
+    let view = NSHostingView(
+      rootView: NavigationStack {
+        SidebarView(
+          model: sidebar, content: model.content, liveUpdatesProblem: model.liveUpdatesProblem,
+          reviewSummary: model.review?.summary, retryLiveUpdates: {},
+          toggleViewed: { model.viewedToggled($0) },
+          selection: .constant(model.selectedFilePath))
+      }
+      .frame(width: 280, height: 600))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 280, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+    window.appearance = NSApp.appearance
     window.contentView = view
     window.orderFront(nil)
     try? await Task.sleep(for: .seconds(1))

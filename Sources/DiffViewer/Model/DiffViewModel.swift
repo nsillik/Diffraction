@@ -19,8 +19,9 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 public final class DiffViewModel {
   public private(set) var document: DiffDocument
   public private(set) var repository: Repository
-  /// The file the reader is in, for the sidebar's selection: the file under the sticky header, or the file
-  /// last chosen in the sidebar until the reader scrolls.
+  /// The file the reader is in, for the sidebar's selection and Comment on File: the cursor's file while the
+  /// cursor is on screen, otherwise the file under a reading line a third of the way down the viewport, or
+  /// the file last chosen in the sidebar until the reader scrolls (see docs/ux.md, "Keyboard").
   public private(set) var currentFileIndex: Int?
   public private(set) var cursor: DiffCursor?
   public private(set) var selection: DiffSelection?
@@ -46,6 +47,8 @@ public final class DiffViewModel {
   @ObservationIgnored weak var view: (any DiffModelView)?
   /// The rows on screen and not covered by the sticky header, as the view last reported them.
   @ObservationIgnored private(set) var visibleRows: Range<Int> = 0..<0
+  /// The file at the reading line, as the view last reported it.
+  @ObservationIgnored private var readingFile: Int?
   @ObservationIgnored private(set) var changeStarts: [Int] = []
   @ObservationIgnored private var holdsFileSelection = false
 
@@ -287,14 +290,32 @@ public final class DiffViewModel {
 
   /// Called by the view after it scrolls or resizes.
   ///
-  /// `visibleRows` are the rows wholly on screen below the sticky header. `byUser` is false while the
-  /// view scrolls for a command, so a file chosen in the sidebar stays selected even if it cannot reach
-  /// the top of the viewport.
-  func viewportChanged(visibleRows: Range<Int>, topFile: Int?, byUser: Bool) {
+  /// `visibleRows` are the rows wholly on screen below the sticky header, and `readingFile` is the file at
+  /// the reading line, a third of the way down them. `byUser` is false while the view scrolls for a
+  /// command, so a file chosen in the sidebar stays selected even if it cannot reach the top of the viewport.
+  func viewportChanged(visibleRows: Range<Int>, readingFile: Int?, byUser: Bool) {
     self.visibleRows = visibleRows
+    self.readingFile = readingFile
     if byUser { holdsFileSelection = false }
-    if !holdsFileSelection, let topFile, topFile != currentFileIndex { currentFileIndex = topFile }
+    updateCurrentFile()
     requestText(near: visibleRows)
+  }
+
+  /// How far down the reading viewport the reading line is, which picks the current file when the cursor
+  /// is off screen. A file barely on screen at the top no longer counts as the one being read.
+  static let readingLine: CGFloat = 1.0 / 3
+
+  /// The cursor's file if the cursor is on screen, otherwise the reading line's, unless the sidebar's
+  /// choice holds.
+  private func updateCurrentFile() {
+    guard !holdsFileSelection else { return }
+    let file: Int?
+    if let cursor, visibleRows.contains(cursor.row), document.rows.indices.contains(cursor.row) {
+      file = document.rows[cursor.row].fileIndex
+    } else {
+      file = readingFile
+    }
+    if let file, file != currentFileIndex, document.files.indices.contains(file) { currentFileIndex = file }
   }
 
   /// Orders the files near the viewport by distance and starts loading the nearest.
@@ -961,7 +982,10 @@ public final class DiffViewModel {
       moveCursor(.down)
       return
     }
-    guard let target = DiffNavigation.switchSide(cursor, to: side, in: document) else { return }
+    guard var target = DiffNavigation.switchSide(cursor, to: side, in: document) else { return }
+    // Unified, an unchanged line shows only its new side, so switching on one changes nothing.
+    target = DiffNavigation.normalized(target, in: document.rows, unified: isUnified)
+    guard target != cursor else { return }
     isExtendingLines = false
     setCursor(target, selection: nil, reveal: true)
   }
@@ -1016,6 +1040,7 @@ public final class DiffViewModel {
       view?.modelDidMoveCursor(from: oldCursor, to: cursor, selection: oldSelection, to: selection)
     }
     if reveal, let cursor { view?.modelRequestsReveal(.row(cursor.row)) }
+    updateCurrentFile()
   }
 
   /// The selected text, or the selection's lines when nothing finer is selected. Loads any text the

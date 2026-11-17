@@ -142,7 +142,7 @@ import Testing
 
   @Test func textNoFileUsesIsReleased() async {
     let model = makeModel()
-    model.viewportChanged(visibleRows: 0..<14, topFile: 0, byUser: true)
+    model.viewportChanged(visibleRows: 0..<14, readingFile: 0, byUser: true)
     await model.settle()
     #expect(model.cachedBlobCount.contents == 3)
 
@@ -165,7 +165,7 @@ import Testing
   @Test func prefetchLoadsTheVisibleFilesBeforeTheSwap() async {
     let requests = LockIsolated<[String]>([])
     let model = makeModel(requests: requests)
-    model.viewportChanged(visibleRows: 0..<8, topFile: 0, byUser: true)
+    model.viewportChanged(visibleRows: 0..<8, readingFile: 0, byUser: true)
     await model.settle()
     requests.setValue([])
     let update = Self.shiftedUpdate(Fixture.document)
@@ -246,7 +246,7 @@ import Testing
     } operation: {
       DiffViewModel(document: Fixture.document, repository: repository)
     }
-    model.viewportChanged(visibleRows: 0..<14, topFile: 0, byUser: true)
+    model.viewportChanged(visibleRows: 0..<14, readingFile: 0, byUser: true)
     await model.settle()
     var links = [FileLink?](repeating: nil, count: 3)
     links[0] = FileLink(file: 0, map: LineMap(from: Fixture.newA, to: changed), renamed: false)
@@ -257,7 +257,7 @@ import Testing
         oldLinks: [FileLink?](repeating: nil, count: 3), newLinks: links))
 
     #expect(model.apply(update))
-    model.viewportChanged(visibleRows: 0..<14, topFile: 0, byUser: true)
+    model.viewportChanged(visibleRows: 0..<14, readingFile: 0, byUser: true)
     await model.settle()
 
     let side = model.text(file: 0, side: .new)
@@ -324,7 +324,7 @@ import Testing
     } operation: {
       DiffViewModel(document: Fixture.document, repository: repository)
     }
-    model.viewportChanged(visibleRows: 9..<12, topFile: 1, byUser: true)
+    model.viewportChanged(visibleRows: 9..<12, readingFile: 1, byUser: true)
     // b.swift's load is waiting at the gate when the refresh arrives; the new document still shows it.
     while !requests.value.contains("b.swift") { await Task.yield() }
 
@@ -373,7 +373,7 @@ import Testing
     } operation: {
       DiffViewModel(document: Fixture.document, repository: repository)
     }
-    model.viewportChanged(visibleRows: 0..<8, topFile: 0, byUser: true)
+    model.viewportChanged(visibleRows: 0..<8, readingFile: 0, byUser: true)
     await model.settle()
     let update = Self.shiftedUpdate(Fixture.document)
     var fates = update.mapping.fates

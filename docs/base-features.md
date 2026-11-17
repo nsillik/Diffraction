@@ -44,7 +44,7 @@ Image diff matters mainly for snapshot-test images.
 - Sidebar files grouped by directory, with a preference for a full-depth tree.
 - All files in one continuous scroll with sticky file headers.
 - Keyboard navigation between changes and between files, with standard and vim-style keys.
-- Filter the file list by path.
+- Filter the file list by path and by file type. The filter applies to the sidebar, not the diff.
 - One search across the whole changeset (decided in milestone 4): ⌘F and `/` search the whole diff, matches highlight in the scroll, `n`/`N` and ⌘G step through them, and the sidebar shows match counts per file. If this does not hold up in use, a find limited to one file can be added.
 - Generated files and lockfiles, such as `package-lock.json`, `Package.resolved`, and files marked `linguist-generated` in `.gitattributes`, are collapsed to one row with their counts and a "Show diff" button. They stay in the sidebar and count as changed.
 

@@ -7,6 +7,9 @@ struct SettingsView: View {
 
   var body: some View {
     TabView {
+      Tab("General", systemImage: "gearshape") {
+        GeneralSettingsView()
+      }
       Tab("Tools", systemImage: "hammer") {
         ToolsSettingsView(model: model)
       }
@@ -143,6 +146,26 @@ struct CommandLineSettingsView: View {
     case let .linkedElsewhere(path): "Linked to another copy at \(path)"
     case .blocked: "A file that is not a link is in the way"
     }
+  }
+}
+
+/// How the window shows the diff.
+struct GeneralSettingsView: View {
+  @AppStorage(SidebarView.fullTreeKey) private var showsFullTree = false
+
+  var body: some View {
+    Form {
+      Section {
+        Toggle("Show folders as a full tree", isOn: $showsFullTree)
+      } footer: {
+        Text(
+          "The sidebar groups files by folder, one group per folder. With this on, it shows every folder level as a tree you can expand and collapse."
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      }
+    }
+    .formStyle(.grouped)
   }
 }
 
