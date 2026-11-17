@@ -8,6 +8,10 @@ import Security
 /// The app accepts a URL as the user's own request only if the token file exists, names the same
 /// repository, is recent, and is owned by this user. The app deletes the file, so a token works once.
 /// A web page can invoke the URL scheme but cannot create files in the user's Application Support folder.
+///
+/// A token issued inside a Claude Code session also carries that session (``SessionEnvironment``), so the
+/// window's review is tied to the agent that opened it. The session travels only in the file, never in the
+/// URL, so a link from elsewhere cannot choose where a review is pushed.
 public struct Handoff: Sendable {
   /// The folder that holds token files.
   public var directory: URL
@@ -44,8 +48,21 @@ public struct Handoff: Sendable {
     token.utf8.count == 64 && token.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
   }
 
-  /// Writes a token file for `repositoryPath` and returns the token. Called by the CLI.
-  public func issue(for repositoryPath: String, now: Date = Date()) throws(Failure) -> String {
+  /// What a redeemed token tells the app.
+  public struct Grant: Equatable, Sendable {
+    /// The Claude Code session the CLI ran in, if it ran in one.
+    public var session: SessionEnvironment?
+
+    public init(session: SessionEnvironment? = nil) {
+      self.session = session
+    }
+  }
+
+  /// Writes a token file for `repositoryPath` and returns the token. Called by the CLI, with the Claude Code
+  /// session it runs in, if any.
+  public func issue(
+    for repositoryPath: String, session: SessionEnvironment? = nil, now: Date = Date()
+  ) throws(Failure) -> String {
     try prepareDirectory()
     removeExpired(now: now)
 
@@ -53,8 +70,8 @@ public struct Handoff: Sendable {
     guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { throw .randomFailed }
     let token = bytes.map { String(format: "%02x", $0) }.joined()
 
-    let record = Record(repository: repositoryPath, created: now.timeIntervalSince1970)
-    // JSONEncoder cannot fail on two plain values.
+    let record = Record(repository: repositoryPath, created: now.timeIntervalSince1970, session: session)
+    // JSONEncoder cannot fail on plain strings and numbers.
     let data = try! JSONEncoder().encode(record)
     let path = directory.appendingPathComponent(token).path
     let fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
@@ -66,33 +83,49 @@ public struct Handoff: Sendable {
   }
 
   /// Consumes a token. Returns true only if it was issued for `repositoryPath`, is unexpired, and is this
-  /// user's file. The token file is deleted either way. Called by the app.
+  /// user's file. The token file is deleted either way.
   public func redeem(_ token: String, for repositoryPath: String, now: Date = Date()) -> Bool {
-    guard Handoff.isWellFormedToken(token), directoryIsSafe() else { return false }
+    redeemGrant(token, for: repositoryPath, now: now) != nil
+  }
+
+  /// Consumes a token, as ``redeem(_:for:now:)`` does, and returns what it carries, or nil if it is not valid.
+  /// Called by the app.
+  public func redeemGrant(_ token: String, for repositoryPath: String, now: Date = Date()) -> Grant? {
+    guard Handoff.isWellFormedToken(token), directoryIsSafe() else { return nil }
     let path = directory.appendingPathComponent(token).path
     let fd = open(path, O_RDONLY | O_NOFOLLOW)
-    guard fd >= 0 else { return false }
+    guard fd >= 0 else { return nil }
     defer {
       close(fd)
       unlink(path)
     }
     var info = stat()
     guard fstat(fd, &info) == 0, info.st_uid == getuid(), (info.st_mode & S_IFMT) == S_IFREG,
-      info.st_size < 4096
-    else { return false }
+      info.st_size < 16384
+    else { return nil }
     var buffer = [UInt8](repeating: 0, count: Int(info.st_size))
     guard read(fd, &buffer, buffer.count) == buffer.count,
       let record = try? JSONDecoder().decode(Record.self, from: Data(buffer))
-    else { return false }
+    else { return nil }
 
     let age = now.timeIntervalSince1970 - record.created
     let lifetimeSeconds = Double(lifetime.components.seconds)
-    return record.repository == repositoryPath && age >= -5 && age <= lifetimeSeconds
+    guard record.repository == repositoryPath && age >= -5 && age <= lifetimeSeconds else { return nil }
+    // A session whose values could not be real is dropped, and the token still opens the repository.
+    let session = record.session.flatMap { session in
+      SessionEnvironment(environment: [
+        "CLAUDE_CODE_SESSION_ID": session.id,
+        "CLAUDE_CODE_MESSAGING_SOCKET": session.socketPath ?? "",
+        "CLAUDE_CONFIG_DIR": session.configDirectory ?? "",
+      ])
+    }
+    return Grant(session: session)
   }
 
   private struct Record: Codable {
     var repository: String
     var created: Double
+    var session: SessionEnvironment?
   }
 
   /// Creates the folder with owner-only permissions, or checks an existing one.

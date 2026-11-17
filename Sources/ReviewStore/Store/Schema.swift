@@ -25,10 +25,15 @@ import SQLiteData
   public var createdAt: Date
   /// When the review was closed. A closed review is no longer the draft for its comparison.
   public var closedAt: Date?
+  /// The agent session sends go to, by its id in ``AgentSession``. Nil with a user tie means "copy the prompt".
+  public var agentSession: String?
+  /// Why the review is tied to ``agentSession``, or nil if it is not tied.
+  public var agentTie: AgentTie?
 
   public init(
     id: ReviewID, repositoryKey: String, commonDirectory: String, worktree: String, comparison: String,
-    base: String, objectFormat: ObjectFormat, createdAt: Date, closedAt: Date? = nil
+    base: String, objectFormat: ObjectFormat, createdAt: Date, closedAt: Date? = nil, agentSession: String? = nil,
+    agentTie: AgentTie? = nil
   ) {
     self.id = id
     self.repositoryKey = repositoryKey
@@ -39,6 +44,8 @@ import SQLiteData
     self.objectFormat = objectFormat
     self.createdAt = createdAt
     self.closedAt = closedAt
+    self.agentSession = agentSession
+    self.agentTie = agentTie
   }
 }
 
@@ -60,10 +67,15 @@ import SQLiteData
   public var pickedUpAt: Date?
   /// The agent session that picked the round up, from `CLAUDE_CODE_SESSION_ID`.
   public var pickedUpBy: String?
+  /// How the prompt reached the agent, once the send has delivered it.
+  public var delivery: Delivery?
+  /// The session the prompt was pushed to.
+  public var deliveredTo: String?
 
   public init(
     id: RoundID, reviewID: ReviewID, number: Int, sentAt: Date, headCommit: String? = nil,
-    snapshotTree: String? = nil, pickedUpAt: Date? = nil, pickedUpBy: String? = nil
+    snapshotTree: String? = nil, pickedUpAt: Date? = nil, pickedUpBy: String? = nil, delivery: Delivery? = nil,
+    deliveredTo: String? = nil
   ) {
     self.id = id
     self.reviewID = reviewID
@@ -73,6 +85,40 @@ import SQLiteData
     self.snapshotTree = snapshotTree
     self.pickedUpAt = pickedUpAt
     self.pickedUpBy = pickedUpBy
+    self.delivery = delivery
+    self.deliveredTo = deliveredTo
+  }
+}
+
+/// A Claude Code session that Diffraction has heard from: through the CLI handoff, or when it read a review.
+///
+/// The socket and configuration folder are what the session reported about itself, so a push can reach it
+/// even when Claude Code's own registry file is missing.
+@Table public struct AgentSession: Identifiable, Hashable, Sendable {
+  /// The session's UUID, from `CLAUDE_CODE_SESSION_ID`.
+  public let id: String
+  /// The session's inbox socket, from `CLAUDE_CODE_MESSAGING_SOCKET`.
+  public var socketPath: String?
+  /// Claude Code's configuration folder, from `CLAUDE_CONFIG_DIR`, when the session set one.
+  public var configDirectory: String?
+  /// When Diffraction last heard from the session.
+  public var seenAt: Date
+
+  public init(id: String, socketPath: String? = nil, configDirectory: String? = nil, seenAt: Date) {
+    self.id = id
+    self.socketPath = socketPath
+    self.configDirectory = configDirectory
+    self.seenAt = seenAt
+  }
+
+  public init(_ environment: SessionEnvironment, seenAt: Date) {
+    self.init(
+      id: environment.id, socketPath: environment.socketPath, configDirectory: environment.configDirectory,
+      seenAt: seenAt)
+  }
+
+  public var environment: SessionEnvironment {
+    SessionEnvironment(id: id, socketPath: socketPath, configDirectory: configDirectory)
   }
 }
 
@@ -258,6 +304,24 @@ public enum CommentStatus: String, Hashable, Sendable, QueryBindable, CaseIterab
 public enum Author: String, Hashable, Sendable, QueryBindable, CaseIterable {
   case user
   case agent
+}
+
+/// Why a review is tied to an agent session (see docs/agentic-features.md, "Choosing the session").
+public enum AgentTie: String, Hashable, Sendable, QueryBindable, CaseIterable {
+  /// The session ran `diffraction` to open the window.
+  case launch
+  /// The session was the first to read the review.
+  case reader
+  /// The user chose the session, or chose to copy the prompt.
+  case user
+}
+
+/// How a round's prompt reached the agent.
+public enum Delivery: String, Hashable, Sendable, QueryBindable, CaseIterable {
+  /// Written to the session's inbox socket.
+  case pushed
+  /// Put on the clipboard for the user to paste.
+  case copied
 }
 
 /// The hash a repository uses for object ids.
