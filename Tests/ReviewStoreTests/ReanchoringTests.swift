@@ -4,7 +4,9 @@ import Testing
 
 @testable import ReviewStore
 
-/// The milestone 2 re-anchoring rules: 0, 1, 2, 3, and 6 of docs/agentic-features.md, "Re-anchoring".
+/// The re-anchoring rules of docs/agentic-features.md, "Re-anchoring". Rules 4 and 5 follow the row-identity
+/// spike's synthetic edit types: editAll, replaceUnrelated, moveToOtherFile, deleteWithDuplicate, and short
+/// cross-file moves.
 @Suite struct ReanchoringTests {
   static let original = content(
     """
@@ -123,6 +125,118 @@ import Testing
         #expect(context.anchor(lines: start...end) == Reanchoring.anchor(lines: start...end, in: Self.original, to: edited))
       }
     }
+  }
+
+  // MARK: Rule 4
+
+  /// editAll: every significant line of the range was edited, so nothing survives, but the replacement is
+  /// similar. The comment follows it, as changed.
+  @Test func linesReplacedBySimilarOnesAreChanged() {
+    let edited = Self.original.text
+      .replacingOccurrences(of: "  func tax(rate: Decimal) -> Decimal {", with: "  func taxAmount(rate: Decimal) -> Decimal {")
+      .replacingOccurrences(of: "    subtotal() * rate\n", with: "    subtotalAmount() * rate\n")
+    #expect(anchor(10...11, to: edited) == LineAnchor(status: .changed, lines: 10...11))
+  }
+
+  /// A single line rewritten, such as a renamed call, follows its replacement.
+  @Test func aSingleEditedLineFollowsItsReplacement() {
+    let edited = Self.original.text.replacingOccurrences(of: "    subtotal() * rate\n", with: "    subtotal() * taxRate\n")
+    #expect(anchor(11...11, to: edited) == LineAnchor(status: .changed, lines: 11...11))
+  }
+
+  /// replaceUnrelated: lines replaced by unrelated code are outdated, not attached to it.
+  @Test func linesReplacedByUnrelatedOnesAreOutdated() {
+    let replaced = Self.original.text.replacingOccurrences(
+      of: "  func tax(rate: Decimal) -> Decimal {\n    subtotal() * rate\n",
+      with: "  var isEmpty: Bool {\n    items.count == 0\n")
+    #expect(anchor(10...11, to: replaced).status == .outdated)
+  }
+
+  /// A replacement far longer than the range is not a like-for-like rewrite.
+  @Test func aMuchLongerReplacementIsNotFollowed() {
+    let filler = (1...20).map { "    let line\($0) = subtotal() * rate\($0)\n" }.joined()
+    let replaced = Self.original.text.replacingOccurrences(of: "    subtotal() * rate\n", with: filler)
+    #expect(anchor(11...11, to: replaced).status == .outdated)
+  }
+
+  @Test func diceMeasuresSharedBigrams() {
+    #expect(Reanchoring.dice(Array("abcd".utf8), Array("abcd".utf8)) == 1)
+    #expect(Reanchoring.dice(Array("abcd".utf8), Array("wxyz".utf8)) == 0)
+    #expect(Reanchoring.dice(Array("night".utf8), Array("nacht".utf8)) == 0.25)
+    #expect(Reanchoring.dice([], []) == 1)
+    #expect(Reanchoring.squeezed(Array(" a\tb \r".utf8)[...]) == Array("ab".utf8))
+  }
+
+  // MARK: Rule 5
+
+  /// subtotal() and its body, 54 identifier characters, as the block that moves. tax() alone has 37, under
+  /// rule 5's 40.
+  static let movedBlock =
+    "  func subtotal() -> Decimal {\n    items.reduce(0) { $0 + $1.price * Decimal($1.quantity) }\n  }\n"
+  static let withoutTax = original.text.replacingOccurrences(of: "\n" + movedBlock, with: "")
+
+  func elsewhere(_ files: [(String, String, String?)]) -> [Reanchoring.OtherFile] {
+    files.map { Reanchoring.OtherFile(path: $0.0, current: content($0.1), base: $0.2.map(content)) }
+  }
+
+  func anchor(_ lines: ClosedRange<Int>, to text: String?, elsewhere files: [(String, String, String?)]) -> LineAnchor {
+    Reanchoring.Context(original: Self.original, current: text.map(content))
+      .anchor(lines: lines, elsewhere: elsewhere(files), path: "Cart.swift")
+  }
+
+  /// moveToOtherFile: the exact block now sits in another changed file, and was not there before.
+  @Test func aBlockMovedToAnotherFileFollowsIt() {
+    let tax = "import Foundation\n\nextension Cart {\n" + Self.movedBlock + "}\n"
+    let result = anchor(6...8, to: Self.withoutTax, elsewhere: [("Tax.swift", tax, nil), ("Other.swift", "let x = 1\n", "")])
+    #expect(result == LineAnchor(status: .moved, lines: 4...6, path: "Tax.swift"))
+  }
+
+  /// A move that also changes indentation is still the same block, ignoring whitespace.
+  @Test func aMovedBlockMayBeReindented() {
+    let tax = "enum Tax {\n  " + Self.movedBlock.replacingOccurrences(of: "\n  ", with: "\n    ") + "}\n"
+    let result = anchor(6...8, to: Self.withoutTax, elsewhere: [("Tax.swift", tax, "enum Tax {\n}\n")])
+    #expect(result.status == .moved)
+    #expect(result.path == "Tax.swift")
+    #expect(result.lines == 2...4)
+  }
+
+  /// A file that is gone can still have moved whole.
+  @Test func aGoneFilesBlockFollowsItsMove() {
+    let tax = Self.movedBlock
+    #expect(anchor(6...8, to: nil, elsewhere: [("Tax.swift", tax, nil)]) == LineAnchor(status: .moved, lines: 1...3, path: "Tax.swift"))
+  }
+
+  /// deleteWithDuplicate: a copy that was already in the other file's base is no evidence of a move.
+  @Test func aBlockAlreadyInTheOtherFilesBaseIsNotFollowed() {
+    let tax = "// old copy\n" + Self.movedBlock
+    let result = anchor(6...8, to: Self.withoutTax, elsewhere: [("Tax.swift", tax + "// more\n", tax)])
+    #expect(result.status == .outdated)
+    #expect(result.path == nil)
+  }
+
+  /// Two other files with the block, or two copies in one, are ambiguous.
+  @Test func anAmbiguousMoveIsNotFollowed() {
+    let two = anchor(6...8, to: Self.withoutTax, elsewhere: [("A.swift", Self.movedBlock, nil), ("B.swift", Self.movedBlock, nil)])
+    #expect(two.status == .outdated)
+    let twice = anchor(6...8, to: Self.withoutTax, elsewhere: [("A.swift", Self.movedBlock + Self.movedBlock, nil)])
+    #expect(twice.status == .outdated)
+  }
+
+  /// A short block, under 40 identifier characters, is not followed to another file, as `git blame -C`.
+  @Test func aShortBlockIsNotFollowedToAnotherFile() {
+    let context = Reanchoring.Context(original: Self.original, current: content(Self.withoutTax))
+    #expect(!context.mightHaveMovedElsewhere(lines: 7...7))
+    #expect(!context.mightHaveMovedElsewhere(lines: 10...12))
+    #expect(context.mightHaveMovedElsewhere(lines: 6...8))
+    let line = "    items.reduce(0) { $0 + $1.price * Decimal($1.quantity) }\n"
+    let result = anchor(7...7, to: Self.withoutTax, elsewhere: [("Tax.swift", line, nil)])
+    #expect(result.status == .outdated)
+  }
+
+  /// The comment's own file is never searched as "another" file.
+  @Test func theCommentsOwnFileIsNotAnotherFile() {
+    let result = anchor(6...8, to: Self.withoutTax, elsewhere: [("Cart.swift", Self.original.text, nil)])
+    #expect(result.status == .outdated)
   }
 
   @Test func guardsCountIdentifierCharactersAndUniqueness() {
