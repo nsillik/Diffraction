@@ -16,6 +16,8 @@ struct RowContent {
   var new: Side?
   /// For collapsed and notice rows.
   var label: String?
+  /// For collapsed rows: the ways to show the hidden lines, each drawn as a button.
+  var expansions: [ContextExpansion] = []
 
   struct Side {
     var line: Int
@@ -179,10 +181,17 @@ final class RowView: NSView {
       span.backgroundColor = theme.cg(background)
       let x = content.columns.gutterWidth + renderer.metrics.textInset
       let labelSize = CGSize(width: max(0, content.size.width - x), height: height)
-      let key = AnyHashable([AnyHashable(content.label ?? ""), AnyHashable(labelSize.width), AnyHashable(height), AnyHashable(theme.generation)])
+      let key = AnyHashable([
+        AnyHashable(content.label ?? ""), AnyHashable(content.expansions), AnyHashable(labelSize.width), AnyHashable(height),
+        AnyHashable(theme.generation),
+      ])
       if key != spanKey {
         spanKey = key
-        let image = content.label.flatMap { renderer.label($0, size: labelSize) }
+        let image = content.label.flatMap { label in
+          content.kind == .collapsed
+            ? renderer.collapsed(label, expansions: content.expansions, size: labelSize)
+            : renderer.label(label, size: labelSize)
+        }
         spanLabel.contents = image
         spanLabel.contentsScale = renderer.scale
         let width = image.map { CGFloat($0.width) / renderer.scale } ?? 0

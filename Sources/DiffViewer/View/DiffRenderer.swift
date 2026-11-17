@@ -177,6 +177,65 @@ final class DiffRenderer {
     }
   }
 
+  // MARK: Collapsed rows
+
+  /// Where a collapsed row's label and buttons sit, from the label's leading edge.
+  struct CollapsedLayout {
+    var label: CTLine
+    var buttons: [(expansion: ContextExpansion, title: CTLine, frame: CGRect)]
+    var width: CGFloat
+  }
+
+  /// Lays out a collapsed row: its label, then a button for each way to show its lines. Drawing and
+  /// hit-testing share it, so a click lands on the button that is drawn.
+  func collapsedLayout(label: String, expansions: [ContextExpansion], height: CGFloat) -> CollapsedLayout {
+    let secondary = theme.cg(theme.palette.secondaryText)
+    let text = theme.cg(theme.palette.text)
+    func line(_ string: String, color: CGColor) -> CTLine {
+      CTLineCreateWithAttributedString(
+        NSAttributedString(
+          string: string,
+          attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): metrics.font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
+          ]))
+    }
+    func width(_ line: CTLine) -> CGFloat { ceil(CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))) }
+    let labelLine = line(label, color: secondary)
+    var x = width(labelLine) + 16
+    let buttonHeight = min(height - 4, metrics.lineHeight + 2)
+    var buttons: [(ContextExpansion, CTLine, CGRect)] = []
+    for expansion in expansions {
+      let title = line(expansion.shortTitle, color: text)
+      let frame = CGRect(x: x, y: floor((height - buttonHeight) / 2), width: width(title) + 16, height: buttonHeight)
+      buttons.append((expansion, title, frame))
+      x = frame.maxX + 6
+    }
+    return CollapsedLayout(label: labelLine, buttons: buttons, width: buttons.last.map { $0.2.maxX + 1 } ?? x - 16)
+  }
+
+  /// A collapsed row's label and buttons. Buttons are always drawn, so showing lines never depends on hover.
+  func collapsed(_ label: String, expansions: [ContextExpansion], size: CGSize) -> CGImage? {
+    let layout = collapsedLayout(label: label, expansions: expansions, height: size.height)
+    let palette = theme.palette
+    return image(size: CGSize(width: min(size.width, layout.width + 2), height: size.height), opaque: false) { context in
+      context.textPosition = CGPoint(x: 0, y: metrics.baseline(inRowOfHeight: size.height))
+      CTLineDraw(layout.label, context)
+      for button in layout.buttons {
+        let path = CGPath(roundedRect: button.frame.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 5, cornerHeight: 5, transform: nil)
+        context.setFillColor(theme.cg(palette.background))
+        context.addPath(path)
+        context.fillPath()
+        context.setStrokeColor(theme.cg(palette.separator))
+        context.setLineWidth(1)
+        context.addPath(path)
+        context.strokePath()
+        context.textPosition = CGPoint(x: button.frame.minX + 8, y: metrics.baseline(inRowOfHeight: size.height))
+        CTLineDraw(button.title, context)
+      }
+    }
+  }
+
   // MARK: Text
 
   /// What one side's text bitmap shows.
@@ -198,8 +257,21 @@ final class DiffRenderer {
     func hash(into hasher: inout Hasher) { hasher.combine(fingerprint) }
   }
 
+  /// A span of a line highlighted behind its text, such as a word that changed.
+  struct TextMark: Hashable {
+    var range: Range<Int>
+    var style: Style
+
+    enum Style: Hashable {
+      case addedWord
+      case removedWord
+    }
+  }
+
   struct TextKey: Hashable {
     var content: TextContent
+    /// Spans highlighted behind the text, in order.
+    var marks: [TextMark] = []
     var selection: Range<Int>?
     var selectionContinues: Bool
     var focused: Bool
@@ -248,6 +320,7 @@ final class DiffRenderer {
       switch key.content {
       case .line:
         guard let line else { return }
+        drawMarks(key, line: line, context: context, minX: minX, maxX: maxX)
         drawSelection(key, line: line, context: context, maxX: maxX)
         let baseline = metrics.baseline(inRowOfHeight: key.height)
         for segment in line.segments(overlapping: minX, maxX) {
@@ -275,6 +348,27 @@ final class DiffRenderer {
       }
     }
     return RenderedText(image: image, minX: minX, maxX: maxX, isComplete: isComplete)
+  }
+
+  /// Fills each mark's span with a rounded tint, a point inside the row's top and bottom so marks on
+  /// neighbouring rows stay apart.
+  private func drawMarks(_ key: TextKey, line: TypesetLine, context: CGContext, minX: CGFloat, maxX: CGFloat) {
+    guard !key.marks.isEmpty else { return }
+    let palette = theme.palette
+    for mark in key.marks {
+      let start = line.x(at: mark.range.lowerBound)
+      let end = line.x(at: mark.range.upperBound)
+      guard end > start, end >= minX, start <= maxX else { continue }
+      let color: RGB =
+        switch mark.style {
+        case .addedWord: palette.addedWordBackground
+        case .removedWord: palette.removedWordBackground
+        }
+      context.setFillColor(theme.cg(color))
+      let rect = CGRect(x: start, y: 1, width: end - start, height: max(0, key.height - 2))
+      context.addPath(CGPath(roundedRect: rect, cornerWidth: 2.5, cornerHeight: 2.5, transform: nil))
+      context.fillPath()
+    }
   }
 
   private func drawSelection(_ key: TextKey, line: TypesetLine, context: CGContext, maxX: CGFloat) {

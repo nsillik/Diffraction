@@ -67,6 +67,10 @@ public struct HighlightTheme: Sendable {
     /// must keep its line tints at least this light (light appearances) or this dark (dark appearances).
     public var insertedBackground: SRGBColor
     public var deletedBackground: SRGBColor
+    /// Backgrounds of the words that changed within a changed line. Every colour is checked against these
+    /// too. They are as light (or as dark) as contrast allows, and more saturated than the line's tint.
+    public var insertedWordBackground: SRGBColor
+    public var deletedWordBackground: SRGBColor
     public var styles: [HighlightStyle: SRGBColor]
 
     /// The colour for a style. Styles without their own colour use the text colour.
@@ -79,7 +83,9 @@ public struct HighlightTheme: Sendable {
       HighlightStyle.allCases.map { color(for: $0).cgColor }
     }
 
-    public var backgrounds: [SRGBColor] { [background, insertedBackground, deletedBackground] }
+    public var backgrounds: [SRGBColor] {
+      [background, insertedBackground, deletedBackground, insertedWordBackground, deletedWordBackground]
+    }
   }
 
   public var name: String
@@ -97,43 +103,47 @@ public struct HighlightTheme: Sendable {
 
 extension HighlightTheme {
   /// The first theme, in the spirit of Xcode's default colours. Each colour was adjusted only as far as
-  /// needed to reach 4.6:1 against every background, or 7.1:1 with Increase Contrast, a little above the
-  /// WCAG targets. `HighlightThemeTests` checks every ratio.
+  /// needed to reach 4.55:1 against every background, word backgrounds included, or 7.05:1 with Increase
+  /// Contrast, a little above the WCAG targets. `HighlightThemeTests` checks every ratio.
   public static let standard = HighlightTheme(
     name: "Standard",
     palettes: [
       .light: Palette(
         text: SRGBColor(0x1D1D1F), background: SRGBColor(0xFFFFFF),
         insertedBackground: SRGBColor(0xE6FFEC), deletedBackground: SRGBColor(0xFFEBE9),
+        insertedWordBackground: SRGBColor(0xBDFAC6), deletedWordBackground: SRGBColor(0xFFD9D5),
         styles: styles(
-          comment: 0x5D6C79, keyword: 0x9B2393, string: 0xC41A16, stringEscape: 0x1C00CF, stringSpecial: 0xA0450B,
-          number: 0x1C00CF, constant: 0x326D74, function: 0x326D74, functionBuiltin: 0x6C36A9, type: 0x0B4F79,
-          attribute: 0x815F03, label: 0x643820, link: 0x0E0EFF, inserted: 0x1A7B35, deleted: 0xCF222E,
-          error: 0xCB2D1B)),
+          comment: 0x576571, keyword: 0x9B2393, string: 0xC41A16, stringEscape: 0x1C00CF, stringSpecial: 0xA0450B,
+          number: 0x1C00CF, constant: 0x326C73, function: 0x326C73, functionBuiltin: 0x6C36A9, type: 0x0B4F79,
+          attribute: 0x805E03, label: 0x643820, link: 0x0E0EFF, inserted: 0x187332, deleted: 0xC2202B,
+          error: 0xBE2A19)),
       .dark: Palette(
         text: SRGBColor(0xDFDFE0), background: SRGBColor(0x1E1E1E),
         insertedBackground: SRGBColor(0x203224), deletedBackground: SRGBColor(0x342322),
+        insertedWordBackground: SRGBColor(0x0E3F19), deletedWordBackground: SRGBColor(0x5E1219),
         styles: styles(
-          comment: 0x8B98A4, keyword: 0xFF7AB2, string: 0xFF8170, stringEscape: 0xD9C97C, stringSpecial: 0xFFA14F,
-          number: 0xD9C97C, constant: 0x67B7A4, function: 0x67B7A4, functionBuiltin: 0xB281EB, type: 0x5DD8FF,
-          attribute: 0xCC9768, label: 0xFFA14F, link: 0x6699FF, inserted: 0x7BD88F, deleted: 0xFF6B6B,
-          error: 0xFF6161, typeBuiltin: 0xDABAFF)),
+          comment: 0x95A1AC, keyword: 0xFF7AB2, string: 0xFF8170, stringEscape: 0xD9C97C, stringSpecial: 0xFFA14F,
+          number: 0xD9C97C, constant: 0x67B7A4, function: 0x67B7A4, functionBuiltin: 0xB88BED, type: 0x5DD8FF,
+          attribute: 0xCC9768, label: 0xFFA14F, link: 0x6D9EFF, inserted: 0x7BD88F, deleted: 0xFF7373,
+          error: 0xFF7373, typeBuiltin: 0xDABAFF)),
       .lightIncreasedContrast: Palette(
         text: SRGBColor(0x000000), background: SRGBColor(0xFFFFFF),
         insertedBackground: SRGBColor(0xE6FFEC), deletedBackground: SRGBColor(0xFFEBE9),
+        insertedWordBackground: SRGBColor(0xC4FBCC), deletedWordBackground: SRGBColor(0xFFDFDC),
         styles: styles(
-          comment: 0x42515E, keyword: 0x87217F, string: 0x9C1A16, stringEscape: 0x1C00CF, stringSpecial: 0x84370B,
-          number: 0x1C00CF, constant: 0x26555C, function: 0x26555C, functionBuiltin: 0x6832A1, type: 0x0B4F79,
-          attribute: 0x694703, label: 0x643820, link: 0x0E0EFF, inserted: 0x165B25, deleted: 0x972224,
-          error: 0x97231B)),
+          comment: 0x3E4C58, keyword: 0x801F78, string: 0x931815, stringEscape: 0x1C00CF, stringSpecial: 0x7D340A,
+          number: 0x1C00CF, constant: 0x245057, function: 0x245057, functionBuiltin: 0x622F98, type: 0x0B4E78,
+          attribute: 0x654403, label: 0x643820, link: 0x0D0DF4, inserted: 0x155523, deleted: 0x8E2022,
+          error: 0x8E2119)),
       .darkIncreasedContrast: Palette(
         text: SRGBColor(0xFFFFFF), background: SRGBColor(0x1E1E1E),
         insertedBackground: SRGBColor(0x203224), deletedBackground: SRGBColor(0x342322),
+        insertedWordBackground: SRGBColor(0x0C3A16), deletedWordBackground: SRGBColor(0x58101A),
         styles: styles(
-          comment: 0xB2BDC9, keyword: 0xFF9EC6, string: 0xFFA4A3, stringEscape: 0xD9C97C, stringSpecial: 0xFFA864,
-          number: 0xD9C97C, constant: 0x89C8B5, function: 0x89C8B5, functionBuiltin: 0xCAB1EC, type: 0x5DD8FF,
-          attribute: 0xE3B196, label: 0xFFA864, link: 0x9CBDFF, inserted: 0x7BD88F, deleted: 0xFFA4A4,
-          error: 0xFFA3A3, typeBuiltin: 0xDABAFF)),
+          comment: 0xB7C2CD, keyword: 0xFFA6CB, string: 0xFFAAA9, stringEscape: 0xD9C97C, stringSpecial: 0xFFAE6E,
+          number: 0xD9C97C, constant: 0x91CCBA, function: 0x91CCBA, functionBuiltin: 0xCEB6ED, type: 0x5DD8FF,
+          attribute: 0xE5B79E, label: 0xFFAE6E, link: 0xA1C1FF, inserted: 0x7BD88F, deleted: 0xFFAAAA,
+          error: 0xFFAAAA, typeBuiltin: 0xDABAFF)),
     ]
   )
 

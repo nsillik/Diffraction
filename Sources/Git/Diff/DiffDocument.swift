@@ -15,34 +15,54 @@ public struct DiffDocument: Sendable {
   public var rows: [DiffRow]
   /// The next unused row id. A refresh continues from here, so new rows never reuse an old id.
   public var nextRowID: RowID
+  /// Unchanged lines the reader chose to show, by file index: old-side line numbers, as sorted ranges that
+  /// neither overlap nor touch. They show as context rows wherever a collapsed row would hide them (see
+  /// ``revealing(_:)``), and a refresh carries them to the next document through the old side's line map.
+  public var revealedLines: [Int: [Range<Int>]]
+  /// Whether whitespace changes were left out, as `git diff -w` leaves them out. Lines that differ only in
+  /// whitespace then show as unchanged.
+  public var ignoresWhitespace: Bool
 
   public init(
     comparison: ResolvedComparison,
     generation: Int,
     files: [DiffFile],
     rows: [DiffRow],
-    nextRowID: RowID
+    nextRowID: RowID,
+    revealedLines: [Int: [Range<Int>]] = [:],
+    ignoresWhitespace: Bool = false
   ) {
     self.comparison = comparison
     self.generation = generation
     self.files = files
     self.rows = rows
     self.nextRowID = nextRowID
+    self.revealedLines = revealedLines
+    self.ignoresWhitespace = ignoresWhitespace
   }
 
   public func file(of row: DiffRow) -> DiffFile { files[row.fileIndex] }
 
   /// The lines a collapsed row hides on each side. Unchanged regions hide the same number on both sides.
+  ///
+  /// A region ends at the next row that shows an old-side line, which is the next hunk or a line the reader
+  /// revealed, or else at the end of the file.
   public func hiddenLines(collapsedRow index: Int) -> (old: ClosedRange<Int>?, new: ClosedRange<Int>?) {
     let row = rows[index]
     precondition(row.kind == .collapsed, "Row \(index) is not collapsed")
     let file = files[row.fileIndex]
-    let count: Int
-    if let next = file.hunks.first(where: { $0.rows.lowerBound > index }) {
-      count = next.oldLines.lowerBound - (row.oldLine ?? next.oldLines.lowerBound)
+    let start = row.oldLine ?? 1
+    let end: Int
+    if index + 1 < file.rows.upperBound, let next = rows[index + 1].oldLine,
+      rows[index + 1].kind == .context || rows[index + 1].kind == .change
+    {
+      end = next
+    } else if let next = file.hunks.first(where: { $0.rows.lowerBound > index }) {
+      end = next.oldLines.lowerBound
     } else {
-      count = (file.old?.lineCount ?? 0) + 1 - (row.oldLine ?? 1)
+      end = (file.old?.lineCount ?? 0) + 1
     }
+    let count = end - start
     func range(_ start: Int?) -> ClosedRange<Int>? {
       guard let start, count > 0 else { return nil }
       return start...(start + count - 1)

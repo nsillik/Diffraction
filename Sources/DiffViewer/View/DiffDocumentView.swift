@@ -129,7 +129,7 @@ final class DiffDocumentView: NSView {
   /// The anchor is the cursor's row if it was on screen, and otherwise the top visible row. `newRow` finds
   /// the anchor's row in the new document, which then sits at the same height on screen. The view tiles
   /// once, after the scroll position is restored, so no row is drawn at the old position first.
-  private func replaceKeepingPlace(previousCursor: DiffCursor?, newRow: (Int) -> Int?) {
+  private func replaceKeepingPlace(previousCursor: DiffCursor?, anchorOnTop: Bool = false, newRow: (Int) -> Int?) {
     guard let scrollView else {
       documentDidChange()
       return
@@ -137,7 +137,7 @@ final class DiffDocumentView: NSView {
     let reading = scrollView.readingViewport
     let visibleTop = scrollView.visibleTop
     var anchor: (old: Int, new: Int)?
-    if let previousCursor, let cursor = model.cursor,
+    if !anchorOnTop, let previousCursor, let cursor = model.cursor,
       layout.rows(within: reading.minY, reading.maxY).contains(previousCursor.row)
     {
       anchor = (previousCursor.row, cursor.row)
@@ -335,6 +335,7 @@ final class DiffDocumentView: NSView {
       content.new = side(of: row, index: index, side: .new, height: height)
     case .collapsed:
       content.label = collapsedLabel(index)
+      content.expansions = model.expansions(forCollapsedRow: index)
     case .notice:
       content.label = noticeLabel(document.files[row.fileIndex])
     case .fileHeader:
@@ -346,6 +347,7 @@ final class DiffDocumentView: NSView {
   private func side(of row: DiffRow, index: Int, side: DiffSide, height: CGFloat) -> RowContent.Side? {
     guard let cell = row.cell(on: side) else { return nil }
     let content: DiffRenderer.TextContent
+    var marks: [DiffRenderer.TextMark] = []
     var selection: Range<Int>?
     var continues = false
     if let source = drawnLine(row: row, side: side) {
@@ -361,6 +363,11 @@ final class DiffDocumentView: NSView {
         hasher.combine(run.style)
       }
       content = .line(DiffRenderer.Line(key: key, fingerprint: hasher.finalize()))
+      // Changed words are marked only on the line's own text, not on a previous version shown meanwhile.
+      if model.text(file: row.fileIndex, side: side).content != nil {
+        let style: DiffRenderer.TextMark.Style = side == .old ? .removedWord : .addedWord
+        marks = model.wordChanges(row, side: side).map { DiffRenderer.TextMark(range: $0, style: style) }
+      }
       if let selected = model.selection, selected.side == side, selected.rows.contains(index) {
         let length = typesetLine(key)?.length ?? 0
         selection = selected.range(onRow: index, lineLength: length)
@@ -374,7 +381,8 @@ final class DiffDocumentView: NSView {
     return RowContent.Side(
       line: cell.line, role: cell.role,
       text: DiffRenderer.TextKey(
-        content: content, selection: selection, selectionContinues: continues, focused: isFocused, height: height,
+        content: content, marks: marks, selection: selection, selectionContinues: continues, focused: isFocused,
+        height: height,
         theme: renderer.theme.generation))
   }
 
@@ -406,6 +414,15 @@ final class DiffDocumentView: NSView {
         ?? (source.content.line(key.line) as NSString)
       return TypesetLine(text: text, runs: runs, attributes: renderer.attributes)
     }
+  }
+
+  /// The button of a collapsed row under a point, if any.
+  func collapsedButton(at point: CGPoint, row index: Int) -> ContextExpansion? {
+    let x = point.x - columns.gutterWidth - metrics.textInset
+    let y = point.y - layout.top(of: index)
+    let drawn = renderer.collapsedLayout(
+      label: collapsedLabel(index), expansions: model.expansions(forCollapsedRow: index), height: layout.height(of: index))
+    return drawn.buttons.first { $0.frame.contains(CGPoint(x: x, y: y)) }?.expansion
   }
 
   func collapsedLabel(_ index: Int) -> String {
@@ -582,6 +599,10 @@ extension DiffDocumentView: DiffModelView {
     replaceKeepingPlace(previousCursor: previousCursor, newRow: row)
   }
 
+  func modelDidRevealLines(previousCursor: DiffCursor?, row: (Int) -> Int?) {
+    replaceKeepingPlace(previousCursor: previousCursor, anchorOnTop: true, newRow: row)
+  }
+
   func modelDidLoadText(fileIndex: Int) {
     measureWidestLine(fileIndex)
     let file = model.document.files[fileIndex].rows
@@ -635,6 +656,11 @@ extension DiffDocumentView: NSMenuItemValidation {
     }
   }
 
+  /// Return shows the hidden lines of the collapsed row under the cursor.
+  override func insertNewline(_ sender: Any?) {
+    if !model.expandAtCursor(.all) { NSSound.beep() }
+  }
+
   override func moveDown(_ sender: Any?) { model.moveCursor(.down) }
   override func moveUp(_ sender: Any?) { model.moveCursor(.up) }
   override func moveDownAndModifySelection(_ sender: Any?) { model.moveCursor(.down, extending: true) }
@@ -671,6 +697,13 @@ extension DiffDocumentView: NSMenuItemValidation {
     guard let hit = position(at: point) else { return }
     let row = model.document.rows[hit.row]
     let hasLine = row.cell(on: hit.side) != nil
+    // A click on a collapsed row shows its lines: all of them, or what the button under the pointer says.
+    if row.kind == .collapsed, event.clickCount == 1, point.y < layout.bottom(of: hit.row),
+      event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty
+    {
+      model.expand(collapsedRow: hit.row, collapsedButton(at: point, row: hit.row) ?? .all, movingCursor: true)
+      return
+    }
     // A click on a line number starts a comment on that line (see docs/ux.md, "Adding a comment").
     if model.allowsComments, hasLine, event.clickCount == 1,
       event.modifierFlags.intersection([.shift, .command, .option]).isEmpty,

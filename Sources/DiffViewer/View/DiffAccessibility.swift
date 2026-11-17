@@ -180,6 +180,41 @@ nonisolated final class DiffCellElement: NSAccessibilityElement {
     }
   }
 
+  /// A collapsed row offers its expansions as actions, the same as its buttons (see docs/ux.md, "Expanding
+  /// context").
+  override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+    let (owner, row) = (owner, row)
+    let expansions = MainActor.assumeIsolated { () -> [ContextExpansion] in
+      guard let owner, row < owner.model.document.rows.count else { return [] }
+      return owner.model.expansions(forCollapsedRow: row)
+    }
+    guard !expansions.isEmpty else { return nil }
+    return expansions.map { expansion in
+      let selector =
+        switch expansion {
+        case .all: #selector(showAllHiddenLines)
+        case .first: #selector(showFirstHiddenLines)
+        case .last: #selector(showLastHiddenLines)
+        }
+      return NSAccessibilityCustomAction(name: expansion.title, target: self, selector: selector)
+    }
+  }
+
+  @objc private func showAllHiddenLines() -> Bool { expand(.all) }
+  @objc private func showFirstHiddenLines() -> Bool { expand(.first(ContextExpansion.step)) }
+  @objc private func showLastHiddenLines() -> Bool { expand(.last(ContextExpansion.step)) }
+
+  private func expand(_ expansion: ContextExpansion) -> Bool {
+    let (owner, row) = (owner, row)
+    return MainActor.assumeIsolated {
+      guard let owner, row < owner.model.document.rows.count, owner.model.document.rows[row].kind == .collapsed else {
+        return false
+      }
+      owner.model.expand(collapsedRow: row, expansion, movingCursor: true)
+      return true
+    }
+  }
+
   /// Focusing a cell from an assistive app moves the cursor there.
   override func setAccessibilityFocused(_ focused: Bool) {
     let (owner, row, side) = (owner, row, key.side)
