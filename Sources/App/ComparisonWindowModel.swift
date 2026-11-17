@@ -32,6 +32,10 @@ final class ComparisonWindowModel {
   private(set) var liveUpdatesProblem: LiveUpdatesProblem?
   /// "Changes since my review", while it is shown in place of the review's diff.
   private(set) var changesSince: ChangesSinceModel?
+  /// The commits a range spans, oldest first, for stepping through them. Empty for anything else.
+  private(set) var commits: [CommitSummary] = []
+  /// One commit of the range, while it is shown in place of the whole range.
+  private(set) var commitDiff: CommitDiffModel?
   /// Whether the diff leaves out whitespace changes, as `git diff -w` does. The toolbar's toggle sets it.
   private(set) var ignoresWhitespace = false
   /// The search field's text. The active diff searches for it (see docs/ux.md, "Search").
@@ -149,6 +153,9 @@ final class ComparisonWindowModel {
   }
 
   var subtitle: String {
+    if let commitDiff {
+      return "Commit \(commitDiff.commit.id.short) of \(comparison.title)"
+    }
     if let changesSince {
       return "Changes since round \(changesSince.round.number)"
     }
@@ -212,10 +219,10 @@ final class ComparisonWindowModel {
   var canShowChangesSince: Bool { review?.rounds.isEmpty == false && diff != nil }
 
   /// The diff the window shows now: the changes since the latest round, or the review's diff.
-  var activeDiff: DiffViewModel? { changesSince.map(\.diff) ?? diff }
+  var activeDiff: DiffViewModel? { commitDiff.map(\.diff) ?? changesSince.map(\.diff) ?? diff }
 
   /// The sidebar the window shows now.
-  var activeSidebar: SidebarModel { changesSince?.sidebar ?? sidebar }
+  var activeSidebar: SidebarModel { commitDiff?.sidebar ?? changesSince?.sidebar ?? sidebar }
 
   /// Shows the changes since the latest round in place of the review's diff, or goes back to the review.
   func changesSinceToggled() {
@@ -353,6 +360,7 @@ final class ComparisonWindowModel {
       sidebar.repositoryName = repository.name
       sidebar.update(from: document)
       content = .loaded
+      loadCommits(of: document)
       documentLoadedContinuation.yield()
     } catch let GitError.unsupportedComparison(comparison) {
       content = .unsupported(comparison)
@@ -523,10 +531,81 @@ final class ComparisonWindowModel {
     try await connection.store().setViewed(path: path, version: version, for: key)
   }
 
+  // MARK: Commits
+
+  /// Lists the range's commits, off the main actor. A range whose commits cannot be listed simply has none.
+  private func loadCommits(of document: DiffDocument) {
+    guard case .revision = comparison, let repository else { return }
+    let git = git
+    let resolved = document.comparison
+    Task { [weak self] in
+      do {
+        let commits = try await Self.commits(git, repository, resolved)
+        guard let self else { return }
+        self.commits = commits
+        // A commit that left the range, such as after a rebase, goes back to all changes.
+        if let shown = self.commitDiff, !commits.contains(where: { $0.id == shown.commit.id }) { self.commitDiff = nil }
+      } catch {
+        logger.error("Could not list commits: \(error.localizedDescription, privacy: .public)")
+      }
+    }
+  }
+
+  @concurrent
+  nonisolated private static func commits(_ git: GitClient, _ repository: Repository, _ comparison: ResolvedComparison)
+    async throws -> [CommitSummary]
+  {
+    try await git.commits(repository, comparison)
+  }
+
+  /// Shows one commit of the range, or with nil, all of its changes again.
+  func commitSelected(_ id: ObjectID?) {
+    guard let id, let commit = commits.first(where: { $0.id == id }), let repository else {
+      commitDiff = nil
+      activeDiff?.search(searchText)
+      return
+    }
+    guard commitDiff?.commit.id != id else { return }
+    let model = CommitDiffModel(commit: commit, repositoryName: title)
+    commitDiff = model
+    let layout = layout
+    let searchText = searchText
+    Task {
+      await model.load(repository: repository, layout: layout, searchText: searchText) { [weak self] diff in
+        diff.searchRequested = { [weak self] in self?.findRequested() }
+        diff.generatedFileShowRequested = { [weak self] path in
+          guard let self else { return }
+          Task { await self.generatedFileShown(path) }
+        }
+      }
+    }
+  }
+
+  /// Where the reader is in the range: 0 for all changes, then each commit from the oldest.
+  private var commitPosition: Int {
+    commitDiff.flatMap { shown in commits.firstIndex { $0.id == shown.commit.id }.map { $0 + 1 } } ?? 0
+  }
+
+  var canGoToNextCommit: Bool { !commits.isEmpty && commitPosition < commits.count }
+  var canGoToPreviousCommit: Bool { commitPosition > 0 }
+
+  /// The next commit, from all changes to the oldest commit and on to the newest.
+  func nextCommit() {
+    guard canGoToNextCommit else { return }
+    commitSelected(commits[commitPosition].id)
+  }
+
+  /// The previous commit, and from the oldest commit, all changes again.
+  func previousCommit() {
+    guard canGoToPreviousCommit else { return }
+    commitSelected(commitPosition == 1 ? nil : commits[commitPosition - 2].id)
+  }
+
   /// Shows the diff side by side or unified, keeping the reader's line in place.
   func layoutChosen(_ layout: DiffDocument.Layout) {
     self.layout = layout
     diff?.setLayout(layout)
+    commitDiff?.diff?.setLayout(layout)
     changesSince?.layout = layout
     changesSince?.diff?.setLayout(layout)
   }
