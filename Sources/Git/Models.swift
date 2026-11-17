@@ -49,6 +49,9 @@ public struct Repository: Hashable, Sendable {
   /// Whether documents leave out whitespace changes, as `git diff -w` does. The window's whitespace toggle
   /// sets it. Content and line maps are unaffected: only which lines count as changed.
   public var ignoresWhitespace = false
+  /// Generated files and lockfiles the reader chose to see, by path. Every other one is collapsed to its
+  /// counts (see ``GeneratedFiles``).
+  public var shownGeneratedPaths: Set<String> = []
 
   public init(
     topLevel: String,

@@ -198,6 +198,18 @@ struct DiffractionCommands: Commands {
       Button("Previous File") { diff?.previousFile() }
         .keyboardShortcut(.upArrow, modifiers: [.command, .control])
         .disabled(diff?.canGoToPreviousFile != true)
+      Divider()
+      // A range's commits, one at a time (see docs/ux.md, "Sidebar").
+      let window = coordinator.keyWindowModel
+      Button("Next Commit") { window?.nextCommit() }
+        .keyboardShortcut("]", modifiers: [.command, .control])
+        .disabled(window?.canGoToNextCommit != true)
+      Button("Previous Commit") { window?.previousCommit() }
+        .keyboardShortcut("[", modifiers: [.command, .control])
+        .disabled(window?.canGoToPreviousCommit != true)
+      Button("All Changes") { window?.commitSelected(nil) }
+        .keyboardShortcut("0", modifiers: [.command, .control])
+        .disabled(window?.commitDiff == nil)
     }
     CommandMenu("Review") {
       let model = coordinator.keyWindowModel

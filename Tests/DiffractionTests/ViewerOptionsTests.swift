@@ -233,4 +233,80 @@ extension LiveRefreshTests {
       #expect(model.searchMatchCounts.isEmpty)
     }
   }
+
+  /// A range's commits step one at a time, and All Changes goes back.
+  @Test func stepsThroughARangesCommits() async {
+    let repository = repository
+    let first = CommitSummary(id: ObjectID(String(repeating: "1", count: 40)), subject: "First", author: "A", date: .now)
+    let second = CommitSummary(id: ObjectID(String(repeating: "2", count: 40)), subject: "Second", author: "B", date: .now)
+    let loaded = LockIsolated<[Comparison]>([])
+    await withDependencies {
+      $0.git = GitClient(
+        locateRepository: { _ in repository }, changedFiles: { _, _ in [] }, commits: { _, _ in [first, second] })
+      $0.diff = DiffClient(
+        document: { _, comparison, following in
+          loaded.withValue { $0.append(comparison) }
+          return SampleDiff.document(following: following)
+        },
+        content: { _, _ in throw CancellationError() })
+      $0.highlighter = .preview
+      $0.refresh = RefreshClient { _, _ in ScriptedRefresher([]) }
+      $0.continuousClock = TestClock()
+    } operation: {
+      let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .revision("main..feature"))
+      await model.load()
+      await eventually("the commits are listed") { model.commits.count == 2 }
+      #expect(!model.canGoToPreviousCommit)
+
+      model.nextCommit()
+      #expect(model.commitDiff?.commit == first)
+      await eventually("the commit loads") { model.commitDiff?.diff != nil }
+      #expect(model.activeDiff === model.commitDiff?.diff)
+      #expect(model.activeDiff?.allowsComments == false)
+      #expect(loaded.value.last == .revision(first.id.rawValue))
+      #expect(model.subtitle.hasPrefix("Commit 1111111"))
+
+      model.nextCommit()
+      #expect(model.commitDiff?.commit == second)
+      #expect(!model.canGoToNextCommit)
+      // Show Diff from a commit's diff reloads that commit too.
+      await model.generatedFileShown("package-lock.json")
+      #expect(loaded.value.last == .revision(second.id.rawValue))
+      #expect(model.repository?.shownGeneratedPaths == ["package-lock.json"])
+      model.previousCommit()
+      model.previousCommit()
+      #expect(model.commitDiff == nil)
+      #expect(model.activeDiff === model.diff)
+    }
+  }
+
+  /// Show Diff on a generated file reloads with it shown, and later documents keep it shown.
+  @Test func showingAGeneratedFileReloadsWithIt() async {
+    let documents = LockIsolated<[Set<String>]>([])
+    let refreshers = LockIsolated<[Set<String>]>([])
+    let repository = repository
+    await withDependencies {
+      $0.git = GitClient(locateRepository: { _ in repository }, changedFiles: { _, _ in [] })
+      $0.diff = DiffClient(
+        document: { repository, _, following in
+          documents.withValue { $0.append(repository.shownGeneratedPaths) }
+          return SampleDiff.document(following: following)
+        },
+        content: { _, _ in throw CancellationError() })
+      $0.highlighter = .preview
+      $0.refresh = RefreshClient { repository, _ in
+        refreshers.withValue { $0.append(repository.shownGeneratedPaths) }
+        return ScriptedRefresher([])
+      }
+      $0.continuousClock = TestClock()
+    } operation: {
+      let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
+      await model.load()
+      await model.generatedFileShown("package-lock.json")
+      await model.generatedFileShown("package-lock.json")
+      await model.reloadButtonTapped()
+    }
+    #expect(documents.value == [[], ["package-lock.json"], ["package-lock.json"]])
+    #expect(refreshers.value == [[], ["package-lock.json"]])
+  }
 }

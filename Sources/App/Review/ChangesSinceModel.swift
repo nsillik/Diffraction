@@ -24,6 +24,7 @@ final class ChangesSinceModel {
   /// The window's search, for the first diff.
   @ObservationIgnored var searchText = ""
   @ObservationIgnored var searchRequested: (() -> Void)?
+  @ObservationIgnored var generatedFileShowRequested: ((String) -> Void)?
   /// The changed files, for the sidebar.
   let sidebar = SidebarModel()
   /// Paths that could not be compared, because one side's content was not kept.
@@ -77,6 +78,7 @@ final class ChangesSinceModel {
         model.allowsComments = false
         model.search(searchText)
         model.searchRequested = { [weak self] in self?.searchRequested?() }
+        model.generatedFileShowRequested = { [weak self] path in self?.generatedFileShowRequested?(path) }
         diff = model
       }
       sidebar.update(from: since.document)

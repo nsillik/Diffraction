@@ -196,13 +196,13 @@ final class DiffRenderer {
   /// Where a collapsed row's label and buttons sit, from the label's leading edge.
   struct CollapsedLayout {
     var label: CTLine
-    var buttons: [(expansion: ContextExpansion, title: CTLine, frame: CGRect)]
+    var buttons: [(button: RowButton, title: CTLine, frame: CGRect)]
     var width: CGFloat
   }
 
   /// Lays out a collapsed row: its label, then a button for each way to show its lines. Drawing and
   /// hit-testing share it, so a click lands on the button that is drawn.
-  func collapsedLayout(label: String, expansions: [ContextExpansion], height: CGFloat) -> CollapsedLayout {
+  func collapsedLayout(label: String, buttons rowButtons: [RowButton], height: CGFloat) -> CollapsedLayout {
     let secondary = theme.cg(theme.palette.secondaryText)
     let text = theme.cg(theme.palette.text)
     func line(_ string: String, color: CGColor) -> CTLine {
@@ -218,19 +218,19 @@ final class DiffRenderer {
     let labelLine = line(label, color: secondary)
     var x = width(labelLine) + 16
     let buttonHeight = min(height - 4, metrics.lineHeight + 2)
-    var buttons: [(ContextExpansion, CTLine, CGRect)] = []
-    for expansion in expansions {
-      let title = line(expansion.shortTitle, color: text)
+    var buttons: [(RowButton, CTLine, CGRect)] = []
+    for button in rowButtons {
+      let title = line(button.shortTitle, color: text)
       let frame = CGRect(x: x, y: floor((height - buttonHeight) / 2), width: width(title) + 16, height: buttonHeight)
-      buttons.append((expansion, title, frame))
+      buttons.append((button, title, frame))
       x = frame.maxX + 6
     }
     return CollapsedLayout(label: labelLine, buttons: buttons, width: buttons.last.map { $0.2.maxX + 1 } ?? x - 16)
   }
 
   /// A collapsed row's label and buttons. Buttons are always drawn, so showing lines never depends on hover.
-  func collapsed(_ label: String, expansions: [ContextExpansion], size: CGSize) -> CGImage? {
-    let layout = collapsedLayout(label: label, expansions: expansions, height: size.height)
+  func collapsed(_ label: String, buttons: [RowButton], size: CGSize) -> CGImage? {
+    let layout = collapsedLayout(label: label, buttons: buttons, height: size.height)
     let palette = theme.palette
     return image(size: CGSize(width: min(size.width, layout.width + 2), height: size.height), opaque: false) { context in
       context.textPosition = CGPoint(x: 0, y: metrics.baseline(inRowOfHeight: size.height))

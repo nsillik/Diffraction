@@ -26,7 +26,8 @@ extension ViewedFile {
     }
     let content: String =
       switch file.content {
-      case .text: "text"
+      // A generated file is text collapsed, so showing its diff keeps its mark.
+      case .text, .generated: "text"
       case .binary: "binary"
       case let .tooLarge(byteCount): "large \(byteCount)"
       case let .untrackedDirectory(fileCount, byteCount): "folder \(fileCount) \(byteCount)"

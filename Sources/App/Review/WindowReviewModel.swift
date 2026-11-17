@@ -88,6 +88,10 @@ final class WindowReviewModel {
   @ObservationIgnored private weak var diff: DiffViewModel?
   /// Called when the review's pinned base is first known, or changes, so the window compares against it.
   @ObservationIgnored var baseChanged: ((ObjectID?) -> Void)?
+  /// Called with the paths that have line comments, when they change, so the window shows those files in
+  /// full even if they are generated: a collapsed file has no lines for a thread to sit on.
+  @ObservationIgnored var lineCommentPathsChanged: ((Set<String>) -> Void)?
+  @ObservationIgnored private var lineCommentPaths: Set<String> = []
   @ObservationIgnored private var threadsByID: [CommentID: ThreadModel] = [:]
   /// Where each composer sits after refreshes, by composer.
   @ObservationIgnored private var composerAnchors: [UUID: LineAnchor] = [:]
@@ -176,6 +180,14 @@ final class WindowReviewModel {
     }
     if snapshot.review?.base != previousBase {
       baseChanged?(snapshot.review.flatMap { ObjectID(validating: $0.base) })
+    }
+    var paths = Set<String>()
+    for thread in snapshot.threads where thread.comment.scope == .line {
+      if let path = thread.comment.path { paths.insert(path) }
+    }
+    if paths != lineCommentPaths {
+      lineCommentPaths = paths
+      lineCommentPathsChanged?(paths)
     }
     var models: [ThreadModel] = []
     var byID: [CommentID: ThreadModel] = [:]

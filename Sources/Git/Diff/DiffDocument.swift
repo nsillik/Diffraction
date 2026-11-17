@@ -255,6 +255,9 @@ public struct DiffFile: Hashable, Sendable, Identifiable {
     /// Content missing from a partial clone, which is never fetched, or an LFS file that cannot be read
     /// without writing into `.git/lfs`.
     case unavailable
+    /// A generated file or a lockfile, such as `package-lock.json` or a file marked `linguist-generated`,
+    /// collapsed to its counts until the reader asks to see its diff (see ``GeneratedFiles``).
+    case generated(added: Int, removed: Int)
   }
 }
 
@@ -355,6 +358,9 @@ extension DiffDocument {
   /// Each file's line counts, in file order. One pass over the rows.
   public func lineCounts() -> [LineCounts] {
     var counts = Array(repeating: LineCounts(), count: files.count)
+    for (index, file) in files.enumerated() {
+      if case let .generated(added, removed) = file.content { counts[index] = LineCounts(added: added, removed: removed) }
+    }
     for row in rows where row.kind == .change {
       if row.oldLine != nil { counts[row.fileIndex].removed += 1 }
       if row.newLine != nil { counts[row.fileIndex].added += 1 }

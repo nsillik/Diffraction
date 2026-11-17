@@ -19,6 +19,9 @@ struct ComparisonWindowView: View {
         toggleViewed: { model.viewedToggled($0) },
         matchCounts: model.searchMatchCounts,
         searchSummary: model.searchSummary,
+        commits: model.commits,
+        selectedCommit: model.commitDiff?.commit.id,
+        selectCommit: { model.commitSelected($0) },
         selection: Binding(get: { model.selectedFilePath }, set: { model.sidebarFileSelected($0) })
       )
       .navigationSplitViewColumnWidth(min: 200, ideal: 260, max: 420)
@@ -176,6 +179,10 @@ struct SidebarView: View {
   var matchCounts: [String: Int] = [:]
   /// The search's place in its matches, while a search is on.
   var searchSummary: String?
+  /// A range's commits, oldest first, listed above the files for stepping through.
+  var commits: [CommitSummary] = []
+  var selectedCommit: ObjectID?
+  var selectCommit: (ObjectID?) -> Void = { _ in }
   @Binding var selection: String?
   /// Whether folders show as a full-depth tree rather than one group per folder (see Settings).
   @AppStorage(SidebarView.fullTreeKey) private var showsFullTree = false
@@ -199,12 +206,14 @@ struct SidebarView: View {
   @ViewBuilder private var list: some View {
     if showsFullTree {
       List(selection: $selection) {
+        commitSection
         ForEach(model.tree) { node in
           TreeRow(node: node, collapsed: $collapsedFolders, row: row)
         }
       }
     } else {
       List(selection: $selection) {
+        commitSection
         ForEach(model.groups) { group in
           Section(model.title(for: group)) {
             ForEach(group.files) { file in row(file) }
@@ -221,6 +230,26 @@ struct SidebarView: View {
       isViewed: model.isViewed(file), toggleViewed: { toggleViewed(file.path) }
     )
     .tag(file.path)
+  }
+
+  /// "All Changes", then each commit of a range, oldest first (see docs/ux.md, "Sidebar").
+  @ViewBuilder private var commitSection: some View {
+    if !commits.isEmpty {
+      Section("Commits") {
+        CommitRow(title: "All Changes", detail: "\(commits.count) \(commits.count == 1 ? "commit" : "commits")", isSelected: selectedCommit == nil) {
+          selectCommit(nil)
+        }
+        ForEach(commits) { commit in
+          CommitRow(
+            title: commit.subject.isEmpty ? commit.id.short : commit.subject,
+            detail: "\(commit.id.short) \u{00B7} \(commit.author)\(commit.isMerge ? " \u{00B7} merge" : "")",
+            isSelected: selectedCommit == commit.id
+          ) {
+            selectCommit(commit.id)
+          }
+        }
+      }
+    }
   }
 
   /// Filters by file type: a menu of the types present, with their counts.
@@ -310,6 +339,40 @@ struct SidebarView: View {
   }
 }
 
+/// A row of the Commits section: a button, since the list's selection is the current file.
+struct CommitRow: View {
+  let title: String
+  let detail: String
+  let isSelected: Bool
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 6) {
+        Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
+          .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+          .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 1) {
+          Text(title)
+            .fontWeight(isSelected ? .semibold : .regular)
+            .lineLimit(1)
+            .truncationMode(.tail)
+          Text(detail)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+        }
+        Spacer(minLength: 0)
+      }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+    .help(title)
+  }
+}
+
 /// A folder of the full-depth tree, or a file in it.
 struct TreeRow<Row: View>: View {
   let node: SidebarModel.Node
@@ -395,12 +458,14 @@ struct FileRow: View {
           .help(matchCount == 1 ? "1 match" : "\(matchCount) matches")
       }
       // Monochrome, as chrome is: the signs carry the meaning.
-      if let counts = file.counts {
-        Text("+\(counts.added) \u{2212}\(counts.removed)")
+      // Zero counts are left out, as the file headers leave them out.
+      if let counts = file.counts, counts.added > 0 || counts.removed > 0 {
+        Text([counts.added > 0 ? "+\(counts.added)" : nil, counts.removed > 0 ? "\u{2212}\(counts.removed)" : nil].compactMap { $0 }.joined(separator: " "))
           .font(.caption.monospacedDigit())
           .foregroundStyle(.secondary)
           .accessibilityLabel("\(counts.added) added, \(counts.removed) removed")
-      } else if let kind = file.kind {
+      }
+      if let kind = file.kind {
         Text(kind)
           .font(.caption2)
           .foregroundStyle(.secondary)
@@ -466,7 +531,9 @@ struct DiffDetailView: View {
   let model: ComparisonWindowModel
 
   var body: some View {
-    if let since = model.changesSince {
+    if let commit = model.commitDiff {
+      CommitView(model: commit, showAllChanges: { model.commitSelected(nil) })
+    } else if let since = model.changesSince {
       ChangesSinceView(model: since, showWholeReview: { model.showWholeReview() })
     } else {
       reviewDiff
@@ -514,6 +581,56 @@ struct InspectorPlaceholderView: View {
       systemImage: "text.bubble",
       description: Text("Comments appear here once the diff has loaded.")
     )
+  }
+}
+
+/// One commit of a range, with a banner that names it and goes back to all changes.
+struct CommitView: View {
+  let model: CommitDiffModel
+  let showAllChanges: () -> Void
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(alignment: .top, spacing: 12) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(model.commit.subject.isEmpty ? model.commit.id.short : model.commit.subject)
+            .font(.headline)
+            .lineLimit(2)
+          Text(
+            "\(model.commit.id.short) by \(model.commit.author), \(model.commit.date.formatted(date: .abbreviated, time: .shortened))\(model.commit.isMerge ? ". A merge, shown against its first parent." : "")"
+          )
+          .font(.callout)
+          .foregroundStyle(.secondary)
+        }
+        Spacer(minLength: 8)
+        Button("Show All Changes", action: showAllChanges)
+          .help("Go back to the whole range (⌃⌘0)")
+      }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 10)
+      .background(.background)
+      .accessibilityElement(children: .contain)
+      Divider()
+      Group {
+        if let problem = model.problem {
+          ContentUnavailableView {
+            Label("Could Not Load the Commit", systemImage: "exclamationmark.triangle")
+          } description: {
+            Text(problem)
+          }
+        } else if let diff = model.diff {
+          if diff.document.files.isEmpty {
+            ContentUnavailableView("Empty Commit", systemImage: "circle.dashed", description: Text("This commit changes no files."))
+          } else {
+            DiffView(model: diff)
+          }
+        } else {
+          ProgressView("Loading Commit\u{2026}")
+            .controlSize(.small)
+        }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
   }
 }
 

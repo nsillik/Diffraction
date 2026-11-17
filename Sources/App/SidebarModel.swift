@@ -46,6 +46,9 @@ struct SidebarFile: Identifiable, Hashable {
     case .unmerged: kind = "Conflict"
     case .submodule: kind = "Submodule"
     case .unavailable: kind = "Not local"
+    case let .generated(added, removed):
+      self.counts = LineCounts(added: added, removed: removed)
+      kind = "Generated"
     }
   }
 }

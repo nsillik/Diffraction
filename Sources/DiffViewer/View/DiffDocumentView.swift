@@ -346,9 +346,10 @@ final class DiffDocumentView: NSView {
       }
     case .collapsed:
       content.label = collapsedLabel(index)
-      content.expansions = model.expansions(forCollapsedRow: index)
+      content.buttons = model.expansions(forCollapsedRow: index).map(RowButton.expand)
     case .notice:
       content.label = noticeLabel(document.files[row.fileIndex])
+      if model.isGeneratedNotice(index) { content.buttons = [.showDiff] }
     case .fileHeader:
       break
     }
@@ -443,8 +444,11 @@ final class DiffDocumentView: NSView {
     let x = point.x - columns.gutterWidth - metrics.textInset
     let y = point.y - layout.top(of: index)
     let drawn = renderer.collapsedLayout(
-      label: collapsedLabel(index), expansions: model.expansions(forCollapsedRow: index), height: layout.height(of: index))
-    return drawn.buttons.first { $0.frame.contains(CGPoint(x: x, y: y)) }?.expansion
+      label: collapsedLabel(index), buttons: model.expansions(forCollapsedRow: index).map(RowButton.expand),
+      height: layout.height(of: index))
+    guard case let .expand(expansion) = drawn.buttons.first(where: { $0.frame.contains(CGPoint(x: x, y: y)) })?.button
+    else { return nil }
+    return expansion
   }
 
   func collapsedLabel(_ index: Int) -> String {
@@ -479,6 +483,10 @@ final class DiffDocumentView: NSView {
       let new = file.new?.blob?.short ?? "none"
       return "Submodule changed from \(old) to \(new)."
     case .unavailable: return "Content not available locally, and not fetched."
+    case let .generated(added, removed):
+      // Zero counts are left out, as the header leaves them out.
+      let counts = [added > 0 ? "+\(added.formatted())" : nil, removed > 0 ? "\u{2212}\(removed.formatted())" : nil]
+      return "Generated file, collapsed: " + (counts.compactMap { $0 }.joined(separator: " ").nonEmpty ?? "no changed lines")
     case .unmerged: return "Unresolved merge conflict. Resolve it to see the staged change."
     case .text: return ""
     }
@@ -702,9 +710,15 @@ extension DiffDocumentView: NSMenuItemValidation {
     }
   }
 
-  /// Return shows the hidden lines of the collapsed row under the cursor.
+  /// Return shows the hidden lines of the collapsed row under the cursor, or a collapsed generated file's
+  /// diff.
   override func insertNewline(_ sender: Any?) {
-    if !model.expandAtCursor(.all) { NSSound.beep() }
+    if model.expandAtCursor(.all) { return }
+    if let cursor = model.cursor, model.isGeneratedNotice(cursor.row) {
+      model.showGeneratedFile(row: cursor.row)
+      return
+    }
+    NSSound.beep()
   }
 
   override func moveDown(_ sender: Any?) { model.moveCursor(.down) }
@@ -748,6 +762,13 @@ extension DiffDocumentView: NSMenuItemValidation {
       event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty
     {
       model.expand(collapsedRow: hit.row, collapsedButton(at: point, row: hit.row) ?? .all, movingCursor: true)
+      return
+    }
+    // A click on a collapsed generated file shows its diff, as its Show Diff button does.
+    if model.isGeneratedNotice(hit.row), event.clickCount == 1, point.y < layout.bottom(of: hit.row),
+      event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty
+    {
+      model.showGeneratedFile(row: hit.row)
       return
     }
     // A click on a line number starts a comment on that line (see docs/ux.md, "Adding a comment").
@@ -855,3 +876,7 @@ extension DiffDocumentView: NSMenuItemValidation {
   }
 }
 
+
+extension String {
+  fileprivate var nonEmpty: String? { isEmpty ? nil : self }
+}
