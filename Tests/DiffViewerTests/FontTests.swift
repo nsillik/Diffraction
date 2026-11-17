@@ -142,3 +142,54 @@ extension DiffViewTests {
     #expect(view.columns.gutterWidth > gutter)
   }
 }
+
+extension AttachmentViewTests {
+  /// A thread above the cursor and an open composer below it, tall enough to run past the bottom.
+  func viewWithThreads() -> (DiffViewModel, DiffScrollView, Provider) {
+    let (model, scrollView, _, provider) = makeView(DiffViewTests.document(lines: 300))
+    provider.heights["composer"] = 400
+    model.setAttachments([
+      InlineAttachment(id: "thread", placement: .line(path: "long.swift", side: .new, line: 35)),
+      InlineAttachment(id: "composer", placement: .line(path: "long.swift", side: .new, line: 45)),
+    ])
+    let view = scrollView.diffView
+    scrollView.scroll(toVisibleTop: view.layout.top(of: 33), forCommand: false)
+    model.click(row: 45, side: .new)
+    return (model, scrollView, provider)
+  }
+
+  @Test func aNewFontKeepsTheCursorsLineAboveAnOpenComposer() {
+    let (_, scrollView, _) = viewWithThreads()
+    let view = scrollView.diffView
+    let reading = scrollView.readingViewport
+    // The cursor's line is on screen, though its slot, with the composer, runs past the bottom.
+    #expect(view.layout.bottom(of: 45) < reading.maxY)
+    #expect(view.layout.top(of: 46) > reading.maxY)
+    let offset = view.layout.top(of: 45) - reading.minY
+
+    scrollView.font = DiffFont(size: 20)
+    #expect(view.layout.top(of: 45) - scrollView.readingViewport.minY == offset)
+    scrollView.font = DiffFont(size: 16)
+    #expect(view.layout.top(of: 45) - scrollView.readingViewport.minY == offset)
+  }
+
+  @Test func threadsThatGrowAfterAFontChangeKeepTheCursorsLineInPlace() throws {
+    let (_, scrollView, provider) = viewWithThreads()
+    let view = scrollView.diffView
+    let offset = view.layout.top(of: 45) - scrollView.readingViewport.minY
+
+    scrollView.font = DiffFont(size: 16)
+    // Hosted threads take their new heights after the change: the one above and the composer below.
+    try #require(provider.made["thread"]).grow(to: 80)
+    try #require(provider.made["composer"]).grow(to: 520)
+
+    #expect(view.layout.top(of: 45) - scrollView.readingViewport.minY == offset)
+
+    // Once the reader scrolls, the place is theirs, and a thread on screen pushes the rows below it down.
+    scrollView.scroll(toVisibleTop: view.layout.top(of: 34), forCommand: false)
+    #expect(view.heldPlace == nil)
+    let moved = view.layout.top(of: 45) - scrollView.readingViewport.minY
+    try #require(provider.made["thread"]).grow(to: 110)
+    #expect(view.layout.top(of: 45) - scrollView.readingViewport.minY == moved + 30)
+  }
+}

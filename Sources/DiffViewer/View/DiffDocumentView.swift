@@ -51,6 +51,10 @@ final class DiffDocumentView: NSView {
   private(set) var replacements = 0
   /// True while a replacement swaps the layout, so nothing tiles at the old scroll position.
   private var isReplacing = false
+  /// After a font change, the row being read and how far below the reading line it sits. Threads take their
+  /// new heights after the change, so the place is held while they grow, until the reader scrolls or moves the
+  /// cursor, or the document changes.
+  var heldPlace: (row: Int, offset: CGFloat)?
 
   init(model: DiffViewModel, font: DiffFont = .standard) {
     self.model = model
@@ -95,6 +99,7 @@ final class DiffDocumentView: NSView {
     attachmentViews = [:]
     self.model = model
     model.view = self
+    heldPlace = nil
     documentDidChange()
   }
 
@@ -110,7 +115,7 @@ final class DiffDocumentView: NSView {
       font.size > DiffFont.defaultSize ? NSImage.SymbolConfiguration(pointSize: font.size, weight: .regular) : nil
     // Bitmaps are keyed by what they show, not by the font, so every row forgets what it drew.
     for view in rowViews.values { view.reset() }
-    replaceKeepingPlace(previousCursor: model.cursor, reading: reading, newRow: { $0 })
+    heldPlace = replaceKeepingPlace(previousCursor: model.cursor, reading: reading, newRow: { $0 })
   }
 
   // MARK: Document
@@ -152,17 +157,22 @@ final class DiffDocumentView: NSView {
   /// The anchor is the cursor's row if it was on screen, and otherwise the top visible row. `newRow` finds
   /// the anchor's row in the new document, which then sits at the same height on screen. The view tiles
   /// once, after the scroll position is restored, so no row is drawn at the old position first.
+  ///
+  /// Returns the anchor's new row and its distance below the reading line.
+  @discardableResult
   private func replaceKeepingPlace(
     previousCursor: DiffCursor?, anchorOnTop: Bool = false, reading: CGRect? = nil, newRow: (Int) -> Int?
-  ) {
+  ) -> (row: Int, offset: CGFloat)? {
     guard let scrollView else {
       documentDidChange()
-      return
+      return nil
     }
     let reading = reading ?? scrollView.readingViewport
     var anchor: (old: Int, new: Int)?
-    if !anchorOnTop, let previousCursor, let cursor = model.cursor,
-      layout.rows(within: reading.minY, reading.maxY).contains(previousCursor.row)
+    // The cursor's row itself must be on screen. Its slot also holds the threads below it, such as an open
+    // composer, which may run past the bottom.
+    if !anchorOnTop, let previousCursor, let cursor = model.cursor, previousCursor.row < layout.rowCount,
+      layout.top(of: previousCursor.row) >= reading.minY, layout.bottom(of: previousCursor.row) <= reading.maxY
     {
       anchor = (previousCursor.row, cursor.row)
     } else if let top = layout.row(at: reading.minY), let new = newRow(top) {
@@ -180,6 +190,15 @@ final class DiffDocumentView: NSView {
     replacements += 1
     tile(forceUpdate: true)
     scrollView.documentDidChange()
+    guard let anchor, let offset, anchor.new < layout.rowCount else { return nil }
+    return (anchor.new, offset)
+  }
+
+  /// Scrolls so the held row sits where it was below the reading line.
+  func restoreHeldPlace() {
+    guard let heldPlace, let scrollView, heldPlace.row < layout.rowCount else { return }
+    scrollView.scroll(
+      toVisibleTop: layout.top(of: heldPlace.row) - heldPlace.offset - metrics.rows.headerHeight, forCommand: true)
   }
 
   private func updateColumns() {
@@ -658,10 +677,12 @@ final class DiffDocumentView: NSView {
 
 extension DiffDocumentView: DiffModelView {
   func modelDidReplaceDocument(previousCursor: DiffCursor?, row: (Int) -> Int?) {
+    heldPlace = nil
     replaceKeepingPlace(previousCursor: previousCursor, newRow: row)
   }
 
   func modelDidRevealLines(previousCursor: DiffCursor?, row: (Int) -> Int?) {
+    heldPlace = nil
     replaceKeepingPlace(previousCursor: previousCursor, anchorOnTop: true, newRow: row)
   }
 
@@ -695,10 +716,14 @@ extension DiffDocumentView: DiffModelView {
       if let selection { rows.insert(integersIn: selection.rows.lowerBound..<(selection.rows.upperBound + 1)) }
     }
     updateRows { rows.contains($0) }
-    if from != to { accessibility.cursorDidMove() }
+    if from != to {
+      heldPlace = nil
+      accessibility.cursorDidMove()
+    }
   }
 
   func modelRequestsReveal(_ reveal: DiffViewModel.Reveal) {
+    heldPlace = nil
     scrollView?.reveal(reveal)
   }
 }

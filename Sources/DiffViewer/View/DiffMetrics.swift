@@ -41,7 +41,9 @@ struct DiffMetrics {
     advance = Self.advance(of: "0", in: font)
     gutterAdvance = Self.advance(of: "0", in: gutterFont)
     markWidth = max(16, ceil(advance * 1.6))
-    let lineHeight = ceil(ascent + descent + CTFontGetLeading(font)) + 5
+    // Five points between lines at the standard size, and as much in proportion at others, so large text
+    // keeps the same spacing.
+    let lineHeight = ceil(ascent + descent + CTFontGetLeading(font)) + (5 * diffFont.scale).rounded()
     headerFontSize = size
     // 34 points at the standard size, as before the font could change, and room for the path's line above it.
     let pathFont = NSFont.systemFont(ofSize: size, weight: .semibold)

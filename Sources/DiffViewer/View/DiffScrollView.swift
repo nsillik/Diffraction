@@ -121,6 +121,8 @@ public final class DiffScrollView: NSScrollView {
   }
 
   @objc private func contentBoundsChanged() {
+    // The reader scrolled, so a place held after a font change is theirs to move.
+    if !isScrollingForCommand { diffView.heldPlace = nil }
     diffView.tile()
   }
 

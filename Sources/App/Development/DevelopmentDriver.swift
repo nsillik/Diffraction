@@ -405,10 +405,9 @@ enum DevelopmentDriver {
     guard let review = model.review else { return }
     let view = NSHostingView(
       rootView: ReviewInspector(
-        threads: review.threads, rounds: review.roundSummaries, problem: review.problem, select: { _ in },
-        commentOnReview: {}
+        threads: review.threads, rounds: review.roundSummaries, problem: review.problem,
+        threadTextScale: DiffFont.current.scale, select: { _ in }, commentOnReview: {}
       )
-      .followsDiffTextSize()
       .frame(width: 300, height: 700))
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 300, height: 700), styleMask: [.titled], backing: .buffered, defer: false)

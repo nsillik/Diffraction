@@ -116,7 +116,10 @@ extension DiffDocumentView {
     layout.setExtra(extra, below: row)
     resizeToFit()
     positionAttachments()
-    if wasAbove, let scrollView {
+    if heldPlace != nil {
+      // Threads growing after a font change keep the row being read where it was.
+      restoreHeldPlace()
+    } else if wasAbove, let scrollView {
       scrollView.scroll(toVisibleTop: visibleTop + layout.height - before, forCommand: true)
     }
     tile()
