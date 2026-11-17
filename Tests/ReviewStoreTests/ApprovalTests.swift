@@ -1,0 +1,99 @@
+import Dependencies
+import DependenciesTestSupport
+import Foundation
+import Git
+import Testing
+
+@testable import ReviewStore
+
+/// A user's reply reopens a thread (issue #36), and Approve closes a round that asks for nothing more
+/// (issue #37).
+extension ReviewOperationsTests {
+  @Test func theUsersReplyReopensAnAddressedOrResolvedThread() async throws {
+    let (_, comment) = try await sentComment()
+    let agent = Participant.agent(session: "s")
+    _ = try await store.reply(to: comment.id, body: "Done.", by: agent, setting: .addressed)
+
+    _ = try await store.reply(to: comment.id, body: "Let's go back to exact parity.", by: .user)
+    #expect(try await store.comment(comment.id).status == .open)
+
+    _ = try await store.setStatus(.resolved, of: [comment.id], by: .user)
+    _ = try await store.reply(to: comment.id, body: "One more thing.", by: .user)
+    #expect(try await store.comment(comment.id).status == .open)
+
+    // The agent's reply never reopens, and a reply that names a status keeps it.
+    _ = try await store.reply(to: comment.id, body: "Done again.", by: agent, setting: .addressed)
+    _ = try await store.reply(to: comment.id, body: "Thanks.", by: agent)
+    #expect(try await store.comment(comment.id).status == .addressed)
+    _ = try await store.reply(to: comment.id, body: "Closing.", by: .user, setting: .resolved)
+    #expect(try await store.comment(comment.id).status == .resolved)
+
+    // The latest message is the last reply, so an agent reading the thread answers it.
+    let thread = try await store.thread(comment.id, visibleTo: agent)
+    #expect(thread.replies.map(\.body).last == "Closing.")
+  }
+
+  @Test func approvingClosesARoundThatAsksForNothingMore() async throws {
+    let (review, comment) = try await sentComment()
+    _ = try await store.reply(to: comment.id, body: "Done.", by: .agent(session: nil), setting: .addressed)
+    let tree = ObjectID("4444444444444444444444444444444444444444")
+
+    let round = try await store.approve(
+      review.id, headCommit: "abc",
+      record: ReviewStore.RoundRecord(snapshot: SnapshotResult(tree: tree)))
+
+    #expect(round.number == 2)
+    #expect(round.approved)
+    #expect(round.snapshotTree == tree.rawValue)
+    #expect(round.headCommit == "abc")
+    // The agent's work is accepted: addressed threads are resolved.
+    #expect(try await store.comment(comment.id).status == .resolved)
+    #expect(try await store.rounds(of: review.id).map(\.approved) == [false, true])
+
+    // The next round asks for changes again.
+    _ = try await store.addComment(.review, body: "One more thing.", to: review)
+    #expect(try await store.send(review.id, headCommit: nil).approved == false)
+  }
+
+  @Test func aReviewNoteGoesWithTheApproval() async throws {
+    let review = try await store.startReview(for: .sample, base: sampleBase)
+    let note = try await store.addComment(.review, body: "Looks good, commit and open the PR.", to: review)
+
+    let round = try await store.approve(review.id, headCommit: nil)
+
+    let sent = try await store.comment(note.id)
+    #expect(sent.roundID == round.id)
+    #expect(sent.status == .open)
+    #expect(round.approved)
+  }
+
+  @Test func approvingNeedsNothingOpenOrDraftedOnTheCode() async throws {
+    let (review, comment) = try await sentComment()
+    await #expect(throws: StoreError.self) { try await store.approve(review.id, headCommit: nil) }
+
+    _ = try await store.setStatus(.resolved, of: [comment.id], by: .user)
+    _ = try await store.addComment(.file(path: "README.md"), body: "Add usage.", to: review)
+    await #expect(throws: StoreError.self) { try await store.approve(review.id, headCommit: nil) }
+    #expect(try await store.rounds(of: review.id).count == 1)
+
+    try await store.closeReview(review.id)
+    await #expect(throws: StoreError.self) { try await store.approve(review.id, headCommit: nil) }
+  }
+
+  @Test func theApprovalPromptSaysWhatWasApproved() {
+    let plain = AgentPrompt.approval(
+      review: ReviewID(3), headCommit: "0123456789abcdef", includesUncommitted: true, note: nil)
+    #expect(plain.hasPrefix("This is the user's code review from Diffraction, their diff review app."))
+    #expect(
+      plain.contains(
+        "The user reviewed your changes up to commit 0123456789ab and the uncommitted changes in this worktree, and approved them in review r3, with no further changes requested."
+      ))
+    #expect(plain.contains("There is nothing to do for this review."))
+
+    let range = AgentPrompt.approval(review: ReviewID(3), headCommit: "fedcba", includesUncommitted: false, note: CommentID(9))
+    #expect(range.contains("your changes up to commit fedcba, and approved them"))
+    #expect(range.contains(#"They left one note, c9. Read it with the diffraction MCP tool show_thread (comment_id "c9")"#))
+    #expect(range.contains("`diffraction thread show c9`"))
+    #expect(!range.contains("nothing to do"))
+  }
+}

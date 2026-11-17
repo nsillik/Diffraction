@@ -35,7 +35,8 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `next-commit`, `previous-commit` | Steps through a range's commits, as ⌃⌘] and ⌃⌘[ do. |
 /// | `search:text`, `find-next`, `find-previous` | Searches the diff, as typing in the search field does, and steps through the matches. |
 /// | `filter:text`, `filter-type:swift`, `viewed`, `tree:on`, `tree:off` | Filters the sidebar by name or type, marks the current file viewed, or switches the full-depth tree (which writes the preference). |
-/// | `inspector`, `comment-review`, `send` | Toggles the inspector, starts a review comment, or sends the review, without the menu, which needs a key window. |
+/// | `inspector`, `comment-review`, `send`, `approve`, `approve:quiet`, `primary` | Toggles the inspector, starts a review comment, sends the review, approves it (without notifying, with `quiet`), or presses the toolbar's prominent button, without the menu, which needs a key window. |
+/// | `reply:c1:text` | Replies in a thread as the user, as its reply field does. |
 /// | `sessions` | Opens the session sheet, as the toolbar's session button does. |
 /// | `state:/path.txt` | Writes what the sidebar's footer and the session button say about sending. |
 /// | `since` | Shows the changes since the latest round, or the whole review again, as ⌥⌘R does. |
@@ -111,6 +112,9 @@ enum DevelopmentDriver {
       case "font": setFont(argument)
       case "comment-review": model.review?.commentOnReview()
       case "send": await model.sendToAgentTapped()
+      case "approve": await model.approveTapped(notifies: argument != "quiet")
+      case "primary": await model.primaryReviewActionTapped()
+      case "reply": await reply(argument, in: model)
       case "sessions": await model.review?.chooseSessionTapped()
       case "choose": await answerSessionChoice(argument, in: model)
       case "state": writeSendState(of: model, to: argument)
@@ -142,24 +146,40 @@ enum DevelopmentDriver {
     if let size = parts.last.flatMap(Double.init) { defaults.set(size, forKey: DiffFont.sizeKey) }
   }
 
+  /// Replies as the user in a thread, given as `c1:text`.
+  private static func reply(_ argument: String, in model: ComparisonWindowModel) async {
+    let parts = argument.split(separator: ":", maxSplits: 1).map(String.init)
+    guard parts.count == 2, let thread = model.review?.threads.first(where: { $0.id.description == parts[0] }) else {
+      logger.error("reply: no thread \(argument, privacy: .public)")
+      return
+    }
+    thread.replyDraft = parts[1]
+    await thread.replyTapped()
+  }
+
   /// Writes the footer's send line and the toolbar's session button, which `snap` cannot draw under glass.
   private static func writeSendState(of model: ComparisonWindowModel, to path: String) {
     guard let review = model.review else { return }
     var lines = ["Session button: \(review.targetDescription)"]
     switch review.lastSend {
-    case let .pushed(round, session)?:
+    case let .pushed(round, session, approval)?:
       lines.append(
         "Footer: "
           + SidebarView.pushedText(
-            round: round, session: session, state: review.deliveryState, agentWasBusy: review.lastRoundAgentWasBusy))
-    case let .copied(round, _, reason)?:
-      lines.append("Footer: Round \(round) sent. The prompt is on the clipboard. \(reason.explanation)")
+            round: round, session: session, state: review.deliveryState, agentWasBusy: review.lastRoundAgentWasBusy,
+            approval: approval))
+    case let .copied(round, prompt, reason, approval)?:
+      lines.append(
+        "Footer: Round \(round) \(approval ? "approved" : "sent"). The prompt is on the clipboard. \(reason.explanation)")
+      lines.append("Prompt: \(prompt.replacingOccurrences(of: "\n", with: " / "))")
+    case let .approvedQuietly(round)?: lines.append("Footer: Round \(round) approved. Your agent was not told.")
     case let .failed(message)?: lines.append("Footer: \(message)")
     case nil: lines.append("Footer: nothing sent")
     }
     lines.append("Delivery state: \(review.deliveryState.map { "\($0)" } ?? "none")")
     for round in review.roundSummaries {
-      lines.append("Round \(round.number): \(round.delivery); \(round.pickedUp ?? "not picked up"); \(round.commentCount) comments")
+      lines.append(
+        "Round \(round.number)\(round.approved ? " (approved)" : ""): \(round.delivery); \(round.pickedUp ?? "not picked up"); \(round.commentCount) comments")
       lines += round.notes.map { "  \($0)" }
     }
     for thread in review.threads {

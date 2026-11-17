@@ -42,7 +42,8 @@ public struct AgentReviews: Sendable {
     let context = await CodeContext.load(for: review, threads: threads, git: git, store: store)
     let others = try await openReviews(in: store).filter { $0.review.id != review.id }.map(\.review.id.description)
     return ReviewReport(
-      review: review, round: round?.number ?? 0, threads: threads.map { context.report($0) }, otherOpenReviews: others)
+      review: review, round: round?.number ?? 0, approvedRound: round?.approved == true ? round?.number : nil,
+      threads: threads.map { context.report($0) }, otherOpenReviews: others)
   }
 
   /// One thread with its code, as in ``showReview(_:)``.
@@ -61,7 +62,8 @@ public struct AgentReviews: Sendable {
     var summaries: [ReviewSummary] = []
     for review in reviews {
       let threads = try await call { try await store.threads(in: review.id, includingDrafts: true) }
-      let summary = ReviewSummary(review: review, threads: threads)
+      let rounds = try await call { try await store.rounds(of: review.id) }
+      let summary = ReviewSummary(review: review, threads: threads, approved: rounds.last?.approved == true)
       if all || (summary.open > 0 && review.closedAt == nil) { summaries.append(summary) }
     }
     return summaries

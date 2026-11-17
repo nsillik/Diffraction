@@ -254,9 +254,18 @@ struct DiffractionCommands: Commands {
       .keyboardShortcut("r", modifiers: [.command, .option])
       .disabled(model?.canShowChangesSince != true)
       Divider()
-      Button("Send to Agent") { Task { await model?.sendToAgentTapped() } }
+      // ⌥⌘S does what the toolbar's prominent button does, and decides when chosen, since this menu can be
+      // stale between key presses.
+      let approves = model?.review?.hasFeedback != true
+      Button(approves ? "Approve" : "Send to Agent") { Task { await model?.primaryReviewActionTapped() } }
         .keyboardShortcut("s", modifiers: [.command, .option])
-        .disabled(model?.review?.canSend != true)
+        .disabled(approves ? model?.review?.canApprove != true : model?.review?.canSend != true)
+      // A draft review comment can go with an approval as its note, though Send is the toolbar's action then.
+      if !approves, model?.review?.canApprove == true {
+        Button("Approve With Note") { Task { await model?.approveTapped() } }
+      }
+      Button("Approve Without Notifying") { Task { await model?.approveTapped(notifies: false) } }
+        .disabled(model?.review?.canApprove != true)
       Button("Choose Agent Session…") { Task { await model?.review?.chooseSessionTapped() } }
         .disabled(model?.review?.review == nil)
     }

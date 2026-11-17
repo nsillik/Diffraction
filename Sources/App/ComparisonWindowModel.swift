@@ -297,10 +297,26 @@ final class ComparisonWindowModel {
   /// "Send to agent", from the toolbar or the Review menu. The round records HEAD as it is now, since the
   /// agent may have committed since the window last loaded.
   func sendToAgentTapped() async {
+    await closeRound(.feedback)
+  }
+
+  /// Approve: closes a round that asks for nothing more and tells the agent, or with `notifies` false, only
+  /// records it (issue #37).
+  func approveTapped(notifies: Bool = true) async {
+    await closeRound(.approval, notifies: notifies)
+  }
+
+  /// The toolbar's prominent action, and ⌥⌘S: Send to Agent when there is feedback, and Approve otherwise.
+  func primaryReviewActionTapped() async {
+    if review?.hasFeedback == true { await sendToAgentTapped() } else { await approveTapped() }
+  }
+
+  private func closeRound(_ kind: WindowReviewModel.RoundKind, notifies: Bool = true) async {
     let git = git
     let path = repositoryPath
     let refresher = refresher
     await review?.sendToAgent(
+      kind, notifies: notifies,
       headCommit: { try? await Self.locateRepository(git, path).head.commit },
       unseenChanges: { await refresher?.unseenChanges() ?? UnseenChanges() })
     // A new round is what changes are now compared with.

@@ -128,17 +128,12 @@ struct ComparisonWindowView: View {
         .disabled(model.review?.review == nil)
         .help("Choose the Claude Code session Send to Agent pushes the review to")
       }
-      // The single prominent, tinted action (see docs/ux.md, "Toolbar").
+      // The single prominent, tinted action (see docs/ux.md, "Toolbar"): Send to Agent, or Approve when there
+      // is nothing to send.
       ToolbarItem(placement: .primaryAction) {
-        Button {
-          Task { await model.sendToAgentTapped() }
-        } label: {
-          Label("Send to Agent", systemImage: "paperplane")
-            .labelStyle(.titleAndIcon)
+        PrimaryReviewButton(review: model.review) {
+          Task { await model.primaryReviewActionTapped() }
         }
-        .buttonStyle(.borderedProminent)
-        .disabled(model.review?.canSend != true)
-        .help("Send the review: pushes a prompt that points your agent at it, or copies it")
       }
     }
     .sheet(item: sessionChoice) { choice in
@@ -303,14 +298,19 @@ struct SidebarView: View {
           case nil: EmptyView()
           }
           switch lastSend {
-          case let .pushed(round, session)?:
+          case let .pushed(round, session, approval)?:
             Label(
-              Self.pushedText(round: round, session: session, state: deliveryState, agentWasBusy: agentWasBusy),
-              systemImage: "paperplane")
-          case let .copied(round, _, reason)?:
+              Self.pushedText(
+                round: round, session: session, state: deliveryState, agentWasBusy: agentWasBusy, approval: approval),
+              systemImage: approval ? "checkmark.seal" : "paperplane")
+          case let .copied(round, _, reason, approval)?:
             Label(
-              "Round \(round) sent. The prompt is on the clipboard: paste it into your agent's session. \(reason.explanation)",
+              approval
+                ? "Round \(round) approved. The message is on the clipboard: paste it into your agent's session. \(reason.explanation)"
+                : "Round \(round) sent. The prompt is on the clipboard: paste it into your agent's session. \(reason.explanation)",
               systemImage: "doc.on.clipboard")
+          case let .approvedQuietly(round)?:
+            Label("Round \(round) approved. Your agent was not told.", systemImage: "checkmark.seal")
           case let .failed(message)?:
             Label(message, systemImage: "exclamationmark.triangle")
           case nil: EmptyView()
@@ -399,18 +399,22 @@ struct TreeRow<Row: View>: View {
 
 extension SidebarView {
   static func pushedText(
-    round: Int, session: String, state: WindowReviewModel.DeliveryState?, agentWasBusy: Bool = false
+    round: Int, session: String, state: WindowReviewModel.DeliveryState?, agentWasBusy: Bool = false,
+    approval: Bool = false
   ) -> String {
-    let text = pushedState(round: round, session: session, state: state)
+    let text = pushedState(round: round, session: session, state: state, approval: approval)
     return agentWasBusy && state != .pickedUp ? text + " " + WindowReviewModel.busyNote : text
   }
 
-  private static func pushedState(round: Int, session: String, state: WindowReviewModel.DeliveryState?) -> String {
+  private static func pushedState(
+    round: Int, session: String, state: WindowReviewModel.DeliveryState?, approval: Bool
+  ) -> String {
+    let sent = approval ? "Round \(round) approved and sent to \(session)." : "Round \(round) sent to \(session)."
     switch state {
-    case .pickedUp?: "Round \(round) was picked up by \(session)."
+    case .pickedUp?: return "Round \(round) was picked up by \(session)."
     case .waitingOnPermission?:
-      "Round \(round) sent to \(session). The session is waiting on a permission prompt, and reads the review once you answer it."
-    case .sent?, nil: "Round \(round) sent to \(session)."
+      return sent + " The session is waiting on a permission prompt, and reads the message once you answer it."
+    case .sent?, nil: return sent
     }
   }
 }
@@ -765,5 +769,34 @@ struct FindBar: View {
     .background(.bar)
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Search")
+  }
+}
+
+/// Send to Agent, or Approve when there is no feedback to send (issues #35 and #37).
+///
+/// The toolbar does not dim a prominent button's tint when it is disabled, so a disabled button, such as while
+/// a send is in flight, is drawn plain bordered and never looks ready to press.
+struct PrimaryReviewButton: View {
+  let review: WindowReviewModel?
+  let action: () -> Void
+
+  private var isApprove: Bool { review?.hasFeedback != true }
+  private var isEnabled: Bool { isApprove ? review?.canApprove == true : review?.canSend == true }
+
+  var body: some View {
+    let button = Button(action: action) {
+      Label(isApprove ? "Approve" : "Send to Agent", systemImage: isApprove ? "checkmark.seal" : "paperplane")
+        .labelStyle(.titleAndIcon)
+    }
+    .disabled(!isEnabled)
+    .help(
+      isApprove
+        ? "Approve the changes: records a round with nothing more to do and tells your agent, or copies the message"
+        : "Send the review: pushes a prompt that points your agent at it, or copies it")
+    if isEnabled {
+      button.buttonStyle(.borderedProminent)
+    } else {
+      button.buttonStyle(.bordered)
+    }
   }
 }

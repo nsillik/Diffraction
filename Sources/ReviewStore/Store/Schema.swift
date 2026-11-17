@@ -87,12 +87,16 @@ import SQLiteData
   public var changedAfterViewingUnknown: Bool = false
   /// Why the snapshot could not be written, if it could not. The round is sent anyway.
   public var snapshotProblem: String?
+  /// Whether the user approved the changes with this round, rather than asking for more (see
+  /// docs/agentic-features.md, "Approving").
+  public var approved: Bool = false
 
   public init(
     id: RoundID, reviewID: ReviewID, number: Int, sentAt: Date, headCommit: String? = nil,
     snapshotTree: String? = nil, pickedUpAt: Date? = nil, pickedUpBy: String? = nil, delivery: Delivery? = nil,
     deliveredTo: String? = nil, agentBusy: Bool? = nil, contentNotKept: [String] = [],
-    changedAfterViewing: [String] = [], changedAfterViewingUnknown: Bool = false, snapshotProblem: String? = nil
+    changedAfterViewing: [String] = [], changedAfterViewingUnknown: Bool = false, snapshotProblem: String? = nil,
+    approved: Bool = false
   ) {
     self.id = id
     self.reviewID = reviewID
@@ -109,6 +113,7 @@ import SQLiteData
     self.changedAfterViewing = changedAfterViewing
     self.changedAfterViewingUnknown = changedAfterViewingUnknown
     self.snapshotProblem = snapshotProblem
+    self.approved = approved
   }
 }
 

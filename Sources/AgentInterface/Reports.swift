@@ -9,18 +9,22 @@ public struct ReviewReport: Encodable, Sendable, Equatable {
   public var comparison: String
   public var base: String
   public var round: Int
+  /// The round in which the user approved the changes, if the latest round is an approval. Nothing more was
+  /// asked for then, beyond a note sent with it.
+  public var approvedRound: Int?
   public var open: [String]
   public var addressed: [String]
   public var resolved: [String]
   public var threads: [ThreadReport]
   public var otherOpenReviews: [String]
 
-  init(review: Review, round: Int, threads: [ThreadReport], otherOpenReviews: [String]) {
+  init(review: Review, round: Int, approvedRound: Int? = nil, threads: [ThreadReport], otherOpenReviews: [String]) {
     id = review.id.description
     worktree = review.worktree
     comparison = review.parsedComparison?.title ?? review.comparison
     base = review.base
     self.round = round
+    self.approvedRound = approvedRound
     open = threads.filter { $0.status == "open" }.map(\.id)
     addressed = threads.filter { $0.status == "addressed" }.map(\.id)
     resolved = threads.filter { $0.status == "resolved" }.map(\.id)
@@ -30,6 +34,7 @@ public struct ReviewReport: Encodable, Sendable, Equatable {
 
   enum CodingKeys: String, CodingKey {
     case id, worktree, comparison, base, round, open, addressed, resolved, threads
+    case approvedRound = "approved_round"
     case otherOpenReviews = "other_open_reviews"
   }
 }
@@ -48,9 +53,13 @@ public struct ThreadReport: Encodable, Sendable, Equatable {
   public var codeNow: CodeNow?
   public var diffContext: [DiffLine]?
   public var replies: [ReplyReport]
+  /// Who wrote the thread's latest message, `user` or `agent`. When it is the user, that message is the one
+  /// to answer.
+  public var latestFrom: String
 
   enum CodingKeys: String, CodingKey {
     case id, scope, path, side, lines, status, comment, replies
+    case latestFrom = "latest_from"
     case quotedLines = "quoted_lines"
     case codeNow = "code_now"
     case diffContext = "diff_context"
@@ -121,10 +130,13 @@ public struct ReviewSummary: Encodable, Sendable, Equatable {
   public var addressed: Int
   public var resolved: Int
   public var drafts: Int
+  /// Whether the latest round approved the changes.
+  public var approved: Bool
   public var closed: Bool
   public var created: Date
 
-  init(review: Review, threads: [ReviewThread]) {
+  init(review: Review, threads: [ReviewThread], approved: Bool = false) {
+    self.approved = approved
     id = review.id.description
     worktree = review.worktree
     comparison = review.parsedComparison?.title ?? review.comparison
@@ -187,7 +199,8 @@ struct CodeContext: Sendable {
       lines: comment.lines.map(LineSpan.init), status: comment.status.rawValue, comment: comment.body,
       quotedLines: comment.quotedLines.map { $0.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) },
       codeNow: nil, diffContext: nil,
-      replies: thread.replies.map { ReplyReport(author: $0.author.rawValue, body: $0.body) })
+      replies: thread.replies.map { ReplyReport(author: $0.author.rawValue, body: $0.body) },
+      latestFrom: (thread.replies.last?.author ?? comment.author).rawValue)
     guard comment.scope == .line else { return report }
     let (now, context) = place(comment)
     report.codeNow = now

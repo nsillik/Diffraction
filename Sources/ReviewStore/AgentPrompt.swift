@@ -16,4 +16,30 @@ public enum AgentPrompt {
       If the diffraction tools are not available, use the CLI: `diffraction review show \(review)`, then `diffraction reply <comment-id> --addressed "<summary>"`.
       """
   }
+
+  /// What Approve tells the agent: the user approved its changes and asks for nothing more (issue #37). A note
+  /// written with the approval is the one comment to act on.
+  ///
+  /// `headCommit` is HEAD when the user approved. `includesUncommitted` says the review covered the working
+  /// tree or the index, beyond that commit.
+  public static func approval(
+    review: ReviewID, headCommit: String?, includesUncommitted: Bool, note: CommentID?
+  ) -> String {
+    let commit = headCommit.map { "commit \(String($0.prefix(12)))" }
+    let scope: String =
+      switch (commit, includesUncommitted) {
+      case let (commit?, true): "up to \(commit) and the uncommitted changes in this worktree"
+      case let (commit?, false): "up to \(commit)"
+      case (nil, _): "in this worktree"
+      }
+    let note =
+      note.map {
+        " They left one note, \($0). Read it with the diffraction MCP tool show_thread (comment_id \"\($0)\"), do what it says, then reply to it with addressed: true. If the tools are not available, use `diffraction thread show \($0)`."
+      } ?? " There is nothing to do for this review."
+    return """
+      This is the user's code review from Diffraction, their diff review app. It is not from another Claude session.
+
+      The user reviewed your changes \(scope), and approved them in review \(review), with no further changes requested.\(note)
+      """
+  }
 }

@@ -350,7 +350,7 @@ struct ReviewOperationsTests {
 
   // MARK: Helpers
 
-  private func sentComment() async throws -> (Review, StoreComment) {
+  func sentComment() async throws -> (Review, StoreComment) {
     let review = try await store.startReview(for: .sample, base: sampleBase)
     let comment = try await store.addComment(.review, body: "Rename this.", to: review)
     _ = try await store.send(review.id, headCommit: nil)

@@ -7,13 +7,20 @@ public enum Render {
     out += "The user wrote this review of your changes in Diffraction.\n"
     out += "- Worktree: `\(report.worktree)`\n"
     out += "- Compares: \(report.comparison) (base `\(report.base.prefix(10))`), round \(report.round)\n"
+    if let approved = report.approvedRound {
+      out += "- Approved: the user approved your changes in round \(approved), with no further changes requested.\n"
+    }
     out += "- Open: \(list(report.open))"
     if !report.addressed.isEmpty { out += " · Addressed, waiting for the user: \(list(report.addressed))" }
     if !report.resolved.isEmpty { out += " · Resolved: \(list(report.resolved))" }
     out += "\n\n"
-    out += "For each open comment, make the change it asks for, then call `reply` with its id, a one-line summary, "
-    out += "and `addressed: true`. If you disagree or need an answer, reply with `addressed: false` and leave the "
-    out += "code as it is. Skip comments that are addressed or resolved unless the user replied after you.\n"
+    if report.approvedRound != nil && report.open.isEmpty {
+      out += "There is nothing to do: the user approved the changes and no comment is open.\n"
+    } else {
+      out += "For each open comment, make the change it asks for, then call `reply` with its id, a one-line summary, "
+      out += "and `addressed: true`. If the user replied in a thread, answer their latest reply, which comes last. "
+      out += "If you disagree or need an answer, reply with `addressed: false` and leave the code as it is.\n"
+    }
     for thread in report.threads {
       out += "\n" + Render.thread(thread, heading: "##")
     }
@@ -25,6 +32,9 @@ public enum Render {
 
   public static func thread(_ thread: ThreadReport, heading: String = "#") -> String {
     var out = "\(heading) \(thread.id) · \(location(thread)) · \(thread.status)\n\n"
+    if thread.latestFrom == "user" && !thread.replies.isEmpty {
+      out += "The user replied after you. Answer their latest reply, the last message below.\n\n"
+    }
     out += quote(thread.comment) + "\n"
     if let now = thread.codeNow {
       switch now.status {
@@ -51,8 +61,9 @@ public enum Render {
       let numbered = quoted.enumerated().map { "\(lines.start + $0.offset)  \($0.element)" }
       out += "\n```\n" + numbered.joined(separator: "\n") + "\n```\n"
     }
-    for reply in thread.replies {
-      out += "\n**\(reply.author == "agent" ? "Agent" : "User") reply:**\n" + quote(reply.body) + "\n"
+    for (index, reply) in thread.replies.enumerated() {
+      let latest = index == thread.replies.count - 1 ? ", latest" : ""
+      out += "\n**\(reply.author == "agent" ? "Agent" : "User") reply\(latest):**\n" + quote(reply.body) + "\n"
     }
     return out
   }
@@ -72,6 +83,7 @@ public enum Render {
       if summary.addressed > 0 { parts.append("\(summary.addressed) addressed") }
       if summary.resolved > 0 { parts.append("\(summary.resolved) resolved") }
       if summary.drafts > 0 { parts.append("\(summary.drafts) draft\(summary.drafts == 1 ? "" : "s")") }
+      if summary.approved { parts.append("approved") }
       if summary.closed { parts.append("closed") }
       return "\(summary.id)  \(summary.comparison)  \(summary.worktree)  \(parts.joined(separator: ", "))"
     }
