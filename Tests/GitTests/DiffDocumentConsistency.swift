@@ -97,19 +97,23 @@ extension DiffDocument {
       }
     }
 
-    // Unchanged lines must read the same on both sides.
+    // Unchanged lines must read the same on both sides, or the same but for whitespace when it is ignored.
+    let ignoresWhitespace = self.ignoresWhitespace
+    func same(_ a: String, _ b: String) -> Bool {
+      ignoresWhitespace ? a.filter { !$0.isWhitespace } == b.filter { !$0.isWhitespace } : a == b
+    }
     if let oldID = file.old?.blob, let newID = file.new?.blob, let old = contents[oldID], let new = contents[newID] {
       for index in file.rows {
         let row = rows[index]
         switch row.kind {
         case .context:
-          if let oldLine = row.oldLine, let newLine = row.newLine, old.line(oldLine) != new.line(newLine) {
+          if let oldLine = row.oldLine, let newLine = row.newLine, !same(old.line(oldLine), new.line(newLine)) {
             problems.append("\(name) context row \(index) differs between sides")
           }
         case .collapsed:
           let hidden = hiddenLines(collapsedRow: index)
           if let oldLines = hidden.old, let newLines = hidden.new,
-            !zip(oldLines, newLines).allSatisfy({ old.line($0) == new.line($1) })
+            !zip(oldLines, newLines).allSatisfy({ same(old.line($0), new.line($1)) })
           {
             problems.append("\(name) collapsed row \(index) hides different text on each side")
           }

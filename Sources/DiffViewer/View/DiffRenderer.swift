@@ -351,7 +351,11 @@ final class DiffRenderer {
   }
 
   /// Fills each mark's span with a rounded tint, a point inside the row's top and bottom so marks on
-  /// neighbouring rows stay apart.
+  /// neighbouring rows stay apart, and underlines it.
+  ///
+  /// Contrast with the syntax colours bounds how far the tint can differ from the line's, and in dark
+  /// appearances that is very little. The underline, in the colour of the gutter's `+` or `−`, shows the
+  /// change by shape as well as colour.
   private func drawMarks(_ key: TextKey, line: TypesetLine, context: CGContext, minX: CGFloat, maxX: CGFloat) {
     guard !key.marks.isEmpty else { return }
     let palette = theme.palette
@@ -359,15 +363,17 @@ final class DiffRenderer {
       let start = line.x(at: mark.range.lowerBound)
       let end = line.x(at: mark.range.upperBound)
       guard end > start, end >= minX, start <= maxX else { continue }
-      let color: RGB =
+      let (fill, underline): (RGB, RGB) =
         switch mark.style {
-        case .addedWord: palette.addedWordBackground
-        case .removedWord: palette.removedWordBackground
+        case .addedWord: (palette.addedWordBackground, palette.addedMark)
+        case .removedWord: (palette.removedWordBackground, palette.removedMark)
         }
-      context.setFillColor(theme.cg(color))
       let rect = CGRect(x: start, y: 1, width: end - start, height: max(0, key.height - 2))
+      context.setFillColor(theme.cg(fill))
       context.addPath(CGPath(roundedRect: rect, cornerWidth: 2.5, cornerHeight: 2.5, transform: nil))
       context.fillPath()
+      context.setFillColor(theme.cg(underline))
+      context.fill(CGRect(x: start, y: rect.maxY - 1.5, width: end - start, height: 1.5))
     }
   }
 

@@ -207,7 +207,8 @@ final class RowView: NSView {
       let column = isLine ? content.columns.side(cursor) : CGRect(origin: .zero, size: content.size)
       cursorFill.frame = CGRect(x: column.minX, y: 0, width: column.width, height: height)
       cursorFill.backgroundColor = content.focused ? theme.cursorFill : theme.inactiveCursorFill
-      let barX = content.columns.side(cursor).minX
+      // A row that spans both sides, such as a collapsed row with its buttons, has its bar at its leading edge.
+      let barX = isLine ? content.columns.side(cursor).minX : 0
       cursorBar.frame = CGRect(x: barX, y: 0, width: 3, height: height)
       cursorBar.backgroundColor = content.focused ? theme.accent : theme.inactiveCursorBar
       cursorFill.isHidden = false

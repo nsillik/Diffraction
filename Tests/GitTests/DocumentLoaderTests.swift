@@ -36,7 +36,9 @@ extension DiffDocument {
     #expect(document.lines("a.txt", .new, in: contents) == changed)
     #expect(document.lines("a.txt", .old, in: contents) == base)
     #expect(document.comparison.head == .workingTree)
-    #expect(document.rows.map(\.kind).filter { $0 == .collapsed }.count == 2)
+    // Lines 7–27 collapse. Lines 34–36, between the last two hunks, are too few to collapse.
+    #expect(document.rows.map(\.kind).filter { $0 == .collapsed }.count == 1)
+    #expect(document.rows[file.rows].filter { $0.kind == .context }.compactMap(\.oldLine).contains(35))
   }
 
   @Test func addedDeletedAndEmptyFiles() async throws {
@@ -119,13 +121,14 @@ extension DiffDocument {
     #expect(pure.status == .renamed(from: "pure.txt", similarity: 100))
     #expect(pure.hunks.isEmpty)
     #expect(pure.old?.blob == pure.new?.blob)
-    #expect(pure.rows.map { document.rows[$0].kind } == [.fileHeader, .collapsed])
+    // A two-line file is shown rather than collapsed.
+    #expect(pure.rows.map { document.rows[$0].kind } == [.fileHeader, .context, .context])
     #expect(document.file("copy.txt")?.status == .copied(from: "source.txt", similarity: 100))
     let script = try #require(document.file("script.sh"))
     #expect(script.modeChanged)
     #expect(script.new?.mode == .executable)
     #expect(script.old?.blob != nil)
-    #expect(script.rows.map { document.rows[$0].kind } == [.fileHeader, .collapsed])
+    #expect(script.rows.map { document.rows[$0].kind } == [.fileHeader, .context])
   }
 
   @Test func symlinksTypeChangesAndBinaries() async throws {

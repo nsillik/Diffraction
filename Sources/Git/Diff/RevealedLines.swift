@@ -170,8 +170,9 @@ enum LineRanges {
 
   static func clamped(_ ranges: [Range<Int>], to bounds: Range<Int>) -> [Range<Int>] {
     ranges.compactMap { range in
-      let clamped = max(range.lowerBound, bounds.lowerBound)..<min(max(range.upperBound, bounds.lowerBound), bounds.upperBound)
-      return clamped.isEmpty ? nil : clamped
+      let lower = max(range.lowerBound, bounds.lowerBound)
+      let upper = min(range.upperBound, bounds.upperBound)
+      return lower < upper ? lower..<upper : nil
     }
   }
 

@@ -52,6 +52,11 @@ struct ComparisonWindowView: View {
         .help(
           model.changesSince == nil
             ? "Show only what changed since you last sent the review" : "Show the whole review again")
+        Toggle(isOn: Binding(get: { model.ignoresWhitespace }, set: { _ in Task { await model.whitespaceToggled() } })) {
+          Label("Hide Whitespace Changes", systemImage: "text.word.spacing")
+        }
+        .toggleStyle(.button)
+        .help(model.ignoresWhitespace ? "Show whitespace changes again" : "Hide changes that are only whitespace")
         Button {
           model.activeDiff?.previousChange()
         } label: {

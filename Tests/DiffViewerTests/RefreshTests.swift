@@ -62,6 +62,7 @@ import Testing
     func modelDidReplaceDocument(previousCursor: DiffCursor?, row: (Int) -> Int?) {
       applied.append((previousGeneration, previousCursor))
     }
+    func modelDidRevealLines(previousCursor: DiffCursor?, row: (Int) -> Int?) {}
     func modelDidLoadText(fileIndex: Int) {}
     func modelDidMoveCursor(from: DiffCursor?, to: DiffCursor?, selection: DiffSelection?, to newSelection: DiffSelection?) {}
     func modelRequestsReveal(_ reveal: DiffViewModel.Reveal) {}

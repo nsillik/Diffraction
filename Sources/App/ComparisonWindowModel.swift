@@ -32,6 +32,8 @@ final class ComparisonWindowModel {
   private(set) var liveUpdatesProblem: LiveUpdatesProblem?
   /// "Changes since my review", while it is shown in place of the review's diff.
   private(set) var changesSince: ChangesSinceModel?
+  /// Whether the diff leaves out whitespace changes, as `git diff -w` does. The toolbar's toggle sets it.
+  private(set) var ignoresWhitespace = false
 
   enum LiveUpdatesProblem: Equatable {
     /// The refresher stopped for good, such as after the repository moved. The window retries on its own,
@@ -243,6 +245,7 @@ final class ComparisonWindowModel {
           repository.pinnedBase = await review?.pinnedBase()
         }
       }
+      repository.ignoresWhitespace = ignoresWhitespace
       self.repository = repository
       if refresher == nil {
         refresher = refreshClient.refresher(repository, comparison)
@@ -254,7 +257,7 @@ final class ComparisonWindowModel {
       if let diff, diff.repository.topLevel == repository.topLevel,
         diff.document.comparison.comparison == document.comparison.comparison
       {
-        diff.replaceDocument(document)
+        diff.replaceDocument(document, repository: repository)
         review?.documentDidChange()
         changesSinceMayHaveChanged()
       } else {
@@ -310,7 +313,10 @@ final class ComparisonWindowModel {
           logger.info(
             "Applied generation \(update.document.generation): prefetch \((prefetched - received).milliseconds) ms, apply \((ContinuousClock.now - prefetched).milliseconds) ms, \(update.document.rows.count) rows")
         } else {
-          logger.info("Refused a refresh from generation \(update.mapping.fromGeneration); showing \(diff.document.generation)")
+          // The document on screen changed during the job, such as when the reader showed hidden lines.
+          // The job's changes are on disk, so a reload shows them rather than waiting for the next change.
+          logger.info("Refused a refresh from generation \(update.mapping.fromGeneration); showing \(diff.document.generation), reloading")
+          await load()
         }
       } catch is CancellationError {
         return
@@ -338,6 +344,17 @@ final class ComparisonWindowModel {
   func pin(_ base: ObjectID?) async {
     guard Self.followsHEAD(comparison), var repository, repository.pinnedBase != base else { return }
     repository.pinnedBase = base
+    self.repository = repository
+    refresher = refreshClient.refresher(repository, comparison)
+    await load()
+  }
+
+  /// Shows or hides whitespace changes. The refresher is replaced so that its jobs agree, and the window
+  /// reloads, keeping the reader's file and line and the lines they revealed.
+  func whitespaceToggled() async {
+    ignoresWhitespace.toggle()
+    guard var repository else { return }
+    repository.ignoresWhitespace = ignoresWhitespace
     self.repository = repository
     refresher = refreshClient.refresher(repository, comparison)
     await load()
