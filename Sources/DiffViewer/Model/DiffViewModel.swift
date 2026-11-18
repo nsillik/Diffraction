@@ -96,6 +96,8 @@ public final class DiffViewModel {
   struct SideText {
     var content: FileContent?
     var highlight: HighlightedText?
+    /// How the highlighter finished with ``content``: coloured, or uncoloured and why. Nil until it answers.
+    var highlightOutcome: HighlightResult.Outcome?
     var failed = false
     /// The previous version's text, shown while this version's text loads or if it fails to load.
     var fallback: Fallback?
@@ -122,15 +124,22 @@ public final class DiffViewModel {
 
   @ObservationIgnored private var sides: [SideText] = []
   @ObservationIgnored private var contents: [ObjectID: FileContent] = [:]
-  @ObservationIgnored private var highlights: [HighlightKey: HighlightedText] = [:]
+  /// The highlighter's answers, by key, for blobs the document shows. An answer is final: a blob that timed
+  /// out is not tried again (see docs/tech-stack.md, "Syntax highlighting").
+  @ObservationIgnored private var highlights: [HighlightKey: HighlightResult] = [:]
   @ObservationIgnored private var failedContent: Set<ObjectID> = []
-  @ObservationIgnored private var attemptedHighlights: Set<HighlightKey> = []
   @ObservationIgnored private var sidesByBlob: [ObjectID: [SideIndex]] = [:]
   /// Sides near the viewport that need text, nearest first.
   @ObservationIgnored private var wanted: [SideIndex] = []
   @ObservationIgnored private var loading: [ObjectID: Task<Void, Never>] = [:]
+  /// Loaded sides waiting for the next batch. Rebuilt from every side without an answer when the document
+  /// changes, so a refresh never drops one.
   @ObservationIgnored private var highlightQueue: [HighlightRequest] = []
   @ObservationIgnored private var highlightTask: Task<Void, Never>?
+  /// The running batch's requests that have no answer yet.
+  @ObservationIgnored private var highlightsInFlight: Set<HighlightKey> = []
+  /// Counts batches, so a batch that was stopped cannot touch the state of the one after it.
+  @ObservationIgnored private var highlightBatch = 0
   @ObservationIgnored private var priorityOfFile: [Int: Int] = [:]
   /// Word-level changes of each file's paired lines, by the file's two blobs (see ``WordChanges``).
   @ObservationIgnored private var wordChanges: [WordKey: WordChanges] = [:]
@@ -242,11 +251,11 @@ public final class DiffViewModel {
       task.cancel()
       loading[blob] = nil
     }
-    highlightQueue = []
     // These name files by index in the old document, so they would load the wrong files now.
     wanted = []
     priorityOfFile = [:]
     pruneCaches(keeping: used)
+    stopStaleHighlighting(keeping: used)
     prepare(fallbacks: fallbacks)
     // Before the view draws the new document, so no match is drawn on another row.
     searchDocumentChanged(from: previous)
@@ -266,7 +275,6 @@ public final class DiffViewModel {
     contents = contents.filter { used.contains($0.key) }
     highlights = highlights.filter { used.contains($0.key.content) }
     failedContent.formIntersection(used)
-    attemptedHighlights = attemptedHighlights.filter { used.contains($0.content) }
     wordChanges = wordChanges.filter { used.contains($0.key.old) && used.contains($0.key.new) }
     for (key, task) in wordTasks where !used.contains(key.old) || !used.contains(key.new) {
       task.cancel()
@@ -306,7 +314,9 @@ public final class DiffViewModel {
         sides[index.slot].content = contents[blob]
         sides[index.slot].failed = failedContent.contains(blob)
         if let content = contents[blob] {
-          sides[index.slot].highlight = highlights[highlightKey(content, path: file.side(side)?.path ?? "")]
+          let result = highlights[highlightKey(content, path: file.side(side)?.path ?? "")]
+          sides[index.slot].highlight = result?.text
+          sides[index.slot].highlightOutcome = result?.outcome
         } else if let fallback = fallbacks[index] {
           sides[index.slot].fallback = fallback
           fallbackSources[fallback.content.id] = (fallback.content, fallback.highlight)
@@ -315,6 +325,23 @@ public final class DiffViewModel {
     }
     if currentFileIndex == nil, !document.files.isEmpty { currentFileIndex = 0 }
     for fileIndex in document.files.indices { requestWordChanges(fileIndex: fileIndex) }
+    queueUnansweredHighlights()
+  }
+
+  /// Queues every side whose text is loaded and has no answer from the highlighter, and starts a batch.
+  ///
+  /// A side's text loads once, so the request made when it arrived is the only one. If a refresh replaced
+  /// the queue before that request ran, nothing would ask again and the side would stay uncoloured (#49).
+  private func queueUnansweredHighlights() {
+    highlightQueue = []
+    for (fileIndex, file) in document.files.enumerated() {
+      for side in DiffSide.allCases {
+        let text = sides[SideIndex(file: fileIndex, side: side).slot]
+        guard let content = text.content, text.highlightOutcome == nil else { continue }
+        queueHighlight(content, path: file.side(side)?.path ?? "")
+      }
+    }
+    startHighlighting()
   }
 
   /// The blob to load for a side, or nil when the side shows no text.
@@ -435,7 +462,7 @@ public final class DiffViewModel {
         sides[index.slot].content = content
         sides[index.slot].fallback = nil
         sides[index.slot].version &+= 1
-        queueHighlight(content, path: document.files[index.file].side(index.side)?.path ?? path, file: index.file)
+        queueHighlight(content, path: document.files[index.file].side(index.side)?.path ?? path)
         view?.modelDidLoadText(fileIndex: index.file)
         requestWordChanges(fileIndex: index.file)
       }
@@ -458,14 +485,14 @@ public final class DiffViewModel {
     return HighlightKey(content: content.id, language: highlighter.language(path, firstLine))
   }
 
-  private func queueHighlight(_ content: FileContent, path: String, file: Int) {
+  private func queueHighlight(_ content: FileContent, path: String) {
     let firstLine = content.lineCount > 0 ? content.line(1) : nil
     let request = HighlightRequest(content: content, language: highlighter.language(path, firstLine))
-    if let highlight = highlights[request.key] {
-      applyHighlight(highlight, key: request.key)
+    if let result = highlights[request.key] {
+      applyHighlight(result)
       return
     }
-    guard !attemptedHighlights.contains(request.key), !highlightQueue.contains(where: { $0.key == request.key })
+    guard !highlightsInFlight.contains(request.key), !highlightQueue.contains(where: { $0.key == request.key })
     else { return }
     highlightQueue.append(request)
   }
@@ -479,30 +506,98 @@ public final class DiffViewModel {
     }
     let batch = highlightQueue.sorted { rank($0) < rank($1) }
     highlightQueue = []
-    for request in batch { attemptedHighlights.insert(request.key) }
+    highlightsInFlight = Set(batch.map(\.key))
+    highlightBatch &+= 1
+    let id = highlightBatch
     let highlighter = highlighter
     highlightTask = Task { [weak self] in
       let stream = await Self.startHighlighting(highlighter, batch)
       for await result in stream {
-        guard let self else { return }
-        self.highlights[result.key] = result.text
-        self.applyHighlight(result.text, key: result.key)
+        guard let self, self.highlightBatch == id else { return }
+        self.highlightArrived(result)
       }
-      guard let self, !Task.isCancelled else { return }
-      self.highlightTask = nil
-      self.startHighlighting()
+      self?.highlightBatchEnded(id)
     }
   }
 
-  private func applyHighlight(_ highlight: HighlightedText, key: HighlightKey) {
+  private func highlightArrived(_ result: HighlightResult) {
+    highlightsInFlight.remove(result.key)
+    // A refresh can leave a batch running for text no file shows any more. Its answers are not kept, so
+    // the cache holds only what the document shows.
+    guard sidesByBlob[result.key.content] != nil else { return }
+    highlights[result.key] = result
+    applyHighlight(result)
+  }
+
+  /// Clears the finished batch and starts the next. A stopped batch was already cleared when it was
+  /// stopped, so a later batch may be running.
+  private func highlightBatchEnded(_ id: Int) {
+    guard id == highlightBatch else { return }
+    highlightTask = nil
+    if !highlightsInFlight.isEmpty {
+      // The client promises one answer per request. Without one, the side is asked for again by the next
+      // document, rather than retried at once, so a client that never answers cannot loop.
+      reportIssue("The highlighter finished a batch without answering \(highlightsInFlight.count) of its requests")
+      highlightsInFlight = []
+    }
+    startHighlighting()
+  }
+
+  /// Stops the running batch when every request it has not answered is for text the document no longer
+  /// shows, such as an older version of a file an agent is editing. The new version then does not wait
+  /// for colours nobody will see. A batch with any request still shown keeps running, so a stream of
+  /// refreshes cannot starve it.
+  private func stopStaleHighlighting(keeping used: Set<ObjectID>) {
+    guard let task = highlightTask, !highlightsInFlight.isEmpty,
+      !highlightsInFlight.contains(where: { used.contains($0.content) })
+    else { return }
+    task.cancel()
+    highlightTask = nil
+    highlightsInFlight = []
+    highlightBatch &+= 1
+  }
+
+  private func applyHighlight(_ result: HighlightResult) {
+    let key = result.key
     for index in sidesByBlob[key.content] ?? [] {
-      guard let content = sides[index.slot].content, sides[index.slot].highlight == nil,
+      guard let content = sides[index.slot].content, sides[index.slot].highlightOutcome == nil,
         highlightKey(content, path: document.files[index.file].side(index.side)?.path ?? "") == key
       else { continue }
-      sides[index.slot].highlight = highlight
+      sides[index.slot].highlight = result.text
+      sides[index.slot].highlightOutcome = result.outcome
       sides[index.slot].version &+= 1
       view?.modelDidLoadText(fileIndex: index.file)
     }
+  }
+
+  /// Where each file's text and colours are, one line per file, such as "a.swift: old highlighted, new
+  /// loading". Files far from the viewport are not loaded until the reader nears them. For the development
+  /// driver.
+  public var textStateDescription: [String] {
+    document.files.enumerated().map { fileIndex, file in
+      let states = DiffSide.allCases.compactMap { side -> String? in
+        guard let blob = needsText(file, side) else { return nil }
+        let text = sides[SideIndex(file: fileIndex, side: side).slot]
+        let previous = text.fallback == nil ? "" : ", previous version shown"
+        let state =
+          switch (text.content, text.failed, text.highlightOutcome) {
+          case (nil, true, _): "failed to load"
+          case (nil, false, _): (loading[blob] == nil ? "not loaded" : "loading") + previous
+          case (_, _, nil): "colours pending"
+          case (_, _, .highlighted?): "highlighted"
+          case (_, _, .unsupportedLanguage?): "uncoloured, no grammar"
+          case (_, _, .timedOut?): "uncoloured, timed out"
+          }
+        return "\(side) \(state)"
+      }
+      return "\(file.path): \(states.isEmpty ? "no text" : states.joined(separator: ", "))"
+    }
+  }
+
+  /// The sides of a file the highlighter gave up on because they took too long, for its header.
+  func sidesTooSlowToHighlight(file: Int) -> [DiffSide] {
+    guard document.files.indices.contains(file) else { return [] }
+    return DiffSide.allCases.filter { sides[SideIndex(file: file, side: $0).slot].highlightOutcome == .timedOut }
   }
 
   /// One side of a file as a given document showed it, even after the window has moved on to a newer one.
@@ -955,10 +1050,8 @@ public final class DiffViewModel {
       for await result in await Self.startHighlighting(highlighter, requested) { results.append(result) }
       return results
     }
-    for result in results ?? [] {
-      highlights[result.key] = result.text
-      attemptedHighlights.insert(result.key)
-    }
+    // Whatever the limit cut off is queued when the document is swapped in.
+    for result in results ?? [] { highlights[result.key] = result }
   }
 
   /// Runs work for at most `limit` on `clock`, returning nil if the limit comes first. At the limit the work

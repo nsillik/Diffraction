@@ -12,7 +12,8 @@ struct FileHeaderContent: Equatable {
   var added: Int
   var removed: Int
 
-  init(file: DiffFile, fileIndex: Int, stats: FileStats) {
+  /// `tooSlowToHighlight` lists the sides the highlighter gave up on, which are drawn uncoloured.
+  init(file: DiffFile, fileIndex: Int, stats: FileStats, tooSlowToHighlight: [DiffSide] = []) {
     self.fileIndex = fileIndex
     statusCode = file.status.code
     path = file.path
@@ -35,6 +36,12 @@ struct FileHeaderContent: Equatable {
     }
     if file.modeChanged, let old = file.old?.mode, let new = file.new?.mode {
       details.append("mode \(old) \u{2192} \(new)")
+    }
+    switch tooSlowToHighlight {
+    case []: break
+    case [.old]: details.append("old side uncoloured, too slow to highlight")
+    case [.new]: details.append("new side uncoloured, too slow to highlight")
+    default: details.append("uncoloured, too slow to highlight")
     }
     self.details = details
   }
