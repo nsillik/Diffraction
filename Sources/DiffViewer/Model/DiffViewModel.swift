@@ -570,6 +570,30 @@ public final class DiffViewModel {
     }
   }
 
+  /// Where each file's text and colours are, one line per file, such as "a.swift: old highlighted, new
+  /// loading". Files far from the viewport are not loaded until the reader nears them. For the development
+  /// driver.
+  public var textStateDescription: [String] {
+    document.files.enumerated().map { fileIndex, file in
+      let states = DiffSide.allCases.compactMap { side -> String? in
+        guard let blob = needsText(file, side) else { return nil }
+        let text = sides[SideIndex(file: fileIndex, side: side).slot]
+        let previous = text.fallback == nil ? "" : ", previous version shown"
+        let state =
+          switch (text.content, text.failed, text.highlightOutcome) {
+          case (nil, true, _): "failed to load"
+          case (nil, false, _): (loading[blob] == nil ? "not loaded" : "loading") + previous
+          case (_, _, nil): "colours pending"
+          case (_, _, .highlighted?): "highlighted"
+          case (_, _, .unsupportedLanguage?): "uncoloured, no grammar"
+          case (_, _, .timedOut?): "uncoloured, timed out"
+          }
+        return "\(side) \(state)"
+      }
+      return "\(file.path): \(states.isEmpty ? "no text" : states.joined(separator: ", "))"
+    }
+  }
+
   /// The sides of a file the highlighter gave up on because they took too long, for its header.
   func sidesTooSlowToHighlight(file: Int) -> [DiffSide] {
     guard document.files.indices.contains(file) else { return [] }

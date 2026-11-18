@@ -41,6 +41,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `reply:c1:text` | Replies in a thread as the user, as its reply field does. |
 /// | `sessions` | Opens the session sheet, as the toolbar's session button does. |
 /// | `state:/path.txt` | Writes what the sidebar's footer and the session button say about sending. |
+/// | `text:/path.txt` | Writes each file's text and highlighting state, one line per file. |
 /// | `since` | Shows the changes since the latest round, or the whole review again, as ⌥⌘R does. |
 /// | `font:20`, `font:Menlo,20`, `font:reset` | Sets the diff's font size, and family, as Settings does (which writes the preference), or removes both. |
 /// | `unified`, `side-by-side` | Switches the layout, as the toolbar does, without remembering it. |
@@ -130,6 +131,9 @@ enum DevelopmentDriver {
       case "sessions": await model.review?.chooseSessionTapped()
       case "choose": await answerSessionChoice(argument, in: model)
       case "state": writeSendState(of: model, to: argument)
+      case "text":
+        let lines = model.activeDiff?.textStateDescription ?? ["No diff"]
+        try? lines.joined(separator: "\n").write(toFile: argument, atomically: true, encoding: .utf8)
       case "since": model.changesSinceToggled()
       case "whitespace": await model.whitespaceToggled()
       case "unified": model.layoutChosen(.unified)

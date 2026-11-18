@@ -255,6 +255,10 @@ struct HighlightQueueTests {
       tooSlowToHighlight: model.sidesTooSlowToHighlight(file: 1))
     #expect(header.details == ["new side uncoloured, too slow to highlight"])
     #expect(header.accessibilityDescription.contains("new side uncoloured, too slow to highlight"))
+    #expect(
+      model.textStateDescription == [
+        "a.swift: old highlighted, new highlighted", "b.swift: new uncoloured, timed out", "c.png: no text",
+      ])
 
     let batches = highlighter.batchCount
     #expect(model.apply(RefreshTests.shiftedUpdate(Fixture.document)))
