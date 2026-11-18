@@ -275,6 +275,9 @@ struct DiffractionCommands: Commands {
       Button(approves ? "Approve" : "Send to Agent") { Task { await model?.primaryReviewActionTapped() } }
         .keyboardShortcut("s", modifiers: [.command, .option])
         .disabled(approves ? model?.canApprove != true : model?.review?.canSend != true)
+      // Menu only: after a send, the toolbar's button waits for something new, and this repeats the prompt.
+      Button("Send Again") { Task { await model?.sendAgainTapped() } }
+        .disabled(model?.review?.canSendAgain != true)
       // A draft review comment can go with an approval as its note, though Send is the toolbar's action then.
       if !approves, model?.canApprove == true {
         Button("Approve With Note") { Task { await model?.approveTapped() } }

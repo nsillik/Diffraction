@@ -68,7 +68,7 @@ extension WindowReviewModelTests {
     await waitUntil { review.review?.agentSession == "b" && review.review?.agentTie == .user }
 
     // The next round goes to the chosen session without asking.
-    _ = try await store.setStatus(.open, of: [review.threads[0].id], by: .user)
+    try await followUp(review)
     await review.sendToAgent { nil }
     #expect(review.sessionChoice == nil)
     #expect(sessions.pushes.value.map(\.socket) == ["/fake/b.sock", "/fake/b.sock"])
@@ -127,10 +127,10 @@ extension WindowReviewModelTests {
     await review.sessionChosen(nil)
     await waitUntil { review.review?.agentTie == .user && review.review?.agentSession == nil }
     review.sessionLaunched(SessionEnvironment(id: "launcher"))
-    _ = try await store.setStatus(.open, of: [review.threads[0].id], by: .user)
+    try await followUp(review)
     await review.sendToAgent { nil }
     #expect(sessions.pushes.value.count == 1)
-    guard case .copied(_, _, .userChoseCopy, _)? = review.lastSend else {
+    guard case .copied(_, _, .userChoseCopy, _, _)? = review.lastSend else {
       Issue.record("Expected a copy by choice, got \(String(describing: review.lastSend))")
       return
     }
@@ -219,7 +219,7 @@ extension WindowReviewModelTests {
 
     await review.sendToAgent { nil }
     #expect(sessions.pushes.value.isEmpty)
-    guard case .copied(_, _, .outsidePushRoot("/project"), _)? = review.lastSend else {
+    guard case .copied(_, _, .outsidePushRoot("/project"), _, _)? = review.lastSend else {
       Issue.record("Expected a copy outside the push root, got \(String(describing: review.lastSend))")
       return
     }
@@ -240,7 +240,7 @@ extension WindowReviewModelTests {
 
     await review.sendToAgent { nil }
     #expect(sessions.pushes.value.isEmpty)
-    guard case .copied(_, _, .userChoseCopy, _)? = review.lastSend else {
+    guard case .copied(_, _, .userChoseCopy, _, _)? = review.lastSend else {
       Issue.record("Expected a copy by choice, got \(String(describing: review.lastSend))")
       return
     }
@@ -248,7 +248,7 @@ extension WindowReviewModelTests {
     // Choosing automatically again pushes to the one session here.
     await review.automaticSessionChosen()
     await waitUntil { review.review?.agentTie == nil }
-    _ = try await store.setStatus(.open, of: [review.threads[0].id], by: .user)
+    try await followUp(review)
     await review.sendToAgent { nil }
     #expect(sessions.pushes.value.map(\.socket) == ["/fake/here.sock"])
   }
@@ -269,5 +269,13 @@ extension WindowReviewModelTests {
     let saved = try #require(review.review)
     try await store.markPickedUp(saved.id, by: SessionEnvironment(id: "here"))
     await waitUntil { review.deliveryState == .pickedUp }
+  }
+}
+
+extension WindowReviewModelTests {
+  /// The user replies in the review's first thread, which the next round sends (issue #46).
+  func followUp(_ review: WindowReviewModel) async throws {
+    _ = try await store.reply(to: review.threads[0].id, body: "One more thing.", by: .user)
+    await waitUntil { review.canSend }
   }
 }

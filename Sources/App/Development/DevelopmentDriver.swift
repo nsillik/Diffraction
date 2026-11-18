@@ -37,7 +37,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `next-commit`, `previous-commit` | Steps through a range's commits, as ⌃⌘] and ⌃⌘[ do. |
 /// | `search:text`, `find-next`, `find-previous` | Searches the diff, as typing in the search field does, and steps through the matches. |
 /// | `filter:text`, `filter-type:swift`, `viewed`, `tree:on`, `tree:off` | Filters the sidebar by name or type, marks the current file viewed, or switches the full-depth tree (which writes the preference). |
-/// | `inspector`, `comment-review`, `send`, `approve`, `approve:quiet`, `primary` | Toggles the inspector, starts a review comment, sends the review, approves it (without notifying, with `quiet`), or presses the toolbar's prominent button, without the menu, which needs a key window. |
+/// | `inspector`, `comment-review`, `send`, `send-again`, `approve`, `approve:quiet`, `primary` | Toggles the inspector, starts a review comment, sends the review, sends the latest round's prompt again, approves it (without notifying, with `quiet`), or presses the toolbar's prominent button, without the menu, which needs a key window. |
 /// | `reply:c1:text` | Replies in a thread as the user, as its reply field does. |
 /// | `sessions` | Opens the session sheet, as the toolbar's session button does. |
 /// | `state:/path.txt` | Writes what the sidebar's footer and the session button say about sending. |
@@ -125,6 +125,7 @@ enum DevelopmentDriver {
       case "font": setFont(argument)
       case "comment-review": model.review?.commentOnReview()
       case "send": await model.sendToAgentTapped()
+      case "send-again": await model.sendAgainTapped()
       case "approve": await model.approveTapped(notifies: argument != "quiet")
       case "primary": await model.primaryReviewActionTapped()
       case "reply": await reply(argument, in: model)
@@ -188,7 +189,8 @@ enum DevelopmentDriver {
     let button = PrimaryReviewButton(review: review, canApprove: model.canApprove, action: {})
     var lines = [
       "Session button: \(review.targetDescription)",
-      "Prominent button: \(button.isApprove ? "Approve" : "Send to Agent"), \(button.isEnabled ? "enabled, prominent" : "disabled, plain bordered")",
+      "Prominent button: \(button.isApprove ? "Approve" : "Send to Agent"), \(button.isEnabled ? "enabled, prominent" : "disabled, plain bordered")\(button.isWaiting ? ", waiting for the agent" : "")",
+      "Send Again: \(review.canSendAgain ? "enabled" : "disabled")",
       "App active: \(NSApp.isActive), window key: \(NSApp.keyWindow != nil)",
       "Mouse in window, from the top left: \(mouseInWindow())",
     ]
@@ -196,15 +198,14 @@ enum DevelopmentDriver {
       lines.append("Window: \(other.className) \(Int(other.frame.minX)),\(Int(other.frame.minY)) \(Int(other.frame.width))x\(Int(other.frame.height)) level \(other.level.rawValue)")
     }
     switch review.lastSend {
-    case let .pushed(round, session, approval)?:
+    case let .pushed(round, session, approval, again)?:
       lines.append(
         "Footer: "
           + SidebarView.pushedText(
             round: round, session: session, state: review.deliveryState, agentWasBusy: review.lastRoundAgentWasBusy,
-            approval: approval))
-    case let .copied(round, prompt, reason, approval)?:
-      lines.append(
-        "Footer: Round \(round) \(approval ? "approved" : "sent"). The prompt is on the clipboard. \(reason.explanation)")
+            approval: approval, again: again))
+    case let .copied(round, prompt, reason, approval, again)?:
+      lines.append("Footer: " + SidebarView.copiedText(round: round, explanation: reason.explanation, approval: approval, again: again))
       lines.append("Prompt: \(prompt.replacingOccurrences(of: "\n", with: " / "))")
     case let .approvedQuietly(round)?: lines.append("Footer: Round \(round) approved. Your agent was not told.")
     case let .failed(message)?: lines.append("Footer: \(message)")
@@ -460,7 +461,7 @@ enum DevelopmentDriver {
     let view = NSHostingView(
       rootView: ReviewInspector(
         threads: review.threads, rounds: review.roundSummaries, problem: review.problem,
-        threadTextScale: DiffFont.current.scale, select: { _ in }, commentOnReview: {}
+        waitingRound: review.isWaitingForAgent ? review.rounds.last?.number : nil, threadTextScale: DiffFont.current.scale, select: { _ in }, commentOnReview: {}
       )
       .frame(width: 300, height: 700))
     let window = NSWindow(

@@ -7,8 +7,10 @@ struct FileHeaderContent: Equatable {
   var statusCode: String
   var statusName: String
   var path: String
-  /// Renames, copies, mode changes, and untracked files.
+  /// Renames, copies, mode changes, untracked files, and sides too slow to highlight.
   var details: [String]
+  /// Why the file is drawn uncoloured, when the highlighter gave up on it.
+  var highlightNote: String?
   var added: Int
   var removed: Int
 
@@ -38,11 +40,12 @@ struct FileHeaderContent: Equatable {
       details.append("mode \(old) \u{2192} \(new)")
     }
     switch tooSlowToHighlight {
-    case []: break
-    case [.old]: details.append("old side uncoloured, too slow to highlight")
-    case [.new]: details.append("new side uncoloured, too slow to highlight")
-    default: details.append("uncoloured, too slow to highlight")
+    case []: highlightNote = nil
+    case [.old]: highlightNote = "old side uncoloured, too slow"
+    case [.new]: highlightNote = "new side uncoloured, too slow"
+    default: highlightNote = "uncoloured, too slow"
     }
+    if let highlightNote { details.append(highlightNote) }
     self.details = details
   }
 
@@ -163,6 +166,9 @@ final class FileHeaderView: NSView {
     path.stringValue = content.path
     path.textColor = palette.text.nsColor
     details.stringValue = ([content.statusName] + content.details).joined(separator: " \u{00B7} ")
+    // A path keeps both ends in the middle. A note on highlighting reads from its start, so a narrow header
+    // still says why the file is uncoloured.
+    details.lineBreakMode = content.highlightNote == nil ? .byTruncatingMiddle : .byTruncatingTail
     details.textColor = palette.secondaryText.nsColor
     let counts = NSMutableAttributedString()
     let font = NSFont.monospacedDigitSystemFont(ofSize: smallSize, weight: .medium)

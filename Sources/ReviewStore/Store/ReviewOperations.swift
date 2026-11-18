@@ -280,6 +280,10 @@ extension ReviewStore {
       {
         try Comment.find(id).update { $0.status = next }.execute(db)
       }
+      // The user's reply in a sent thread is a follow-up the next round sends.
+      if participant.author == .user, !comment.isDraft, !comment.hasUnsentFollowUp {
+        try Comment.find(id).update { $0.hasUnsentFollowUp = true }.execute(db)
+      }
       return reply
     }
   }
@@ -299,8 +303,15 @@ extension ReviewStore {
       for id in ids {
         var comment = try Self.visibleComment(id, to: participant, db)
         if let next = Self.nextStatus(of: comment, to: status, by: participant), next != comment.status {
-          try Comment.find(id).update { $0.status = next }.execute(db)
+          // The user reopening a sent thread is a follow-up the next round sends.
+          let reopens = next == .open && !comment.isDraft && participant.author == .user
+          try Comment.find(id).update {
+            $0.status = next
+            if reopens { $0.hasUnsentFollowUp = true }
+          }
+          .execute(db)
           comment.status = next
+          if reopens { comment.hasUnsentFollowUp = true }
         }
         result.append(comment)
       }
@@ -432,6 +443,10 @@ extension ReviewStore {
     .fetchOne(db)!
     try Comment.where { $0.reviewID.eq(reviewID) && $0.roundID.is(nil) }
       .update { $0.roundID = #bind(round.id) }
+      .execute(db)
+    // The round sends every follow-up, as it sends every draft.
+    try Comment.where { $0.reviewID.eq(reviewID) && $0.hasUnsentFollowUp }
+      .update { $0.hasUnsentFollowUp = false }
       .execute(db)
     return round
   }

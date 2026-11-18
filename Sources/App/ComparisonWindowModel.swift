@@ -304,6 +304,11 @@ final class ComparisonWindowModel {
     await closeRound(.feedback)
   }
 
+  /// Review › Send Again: the latest round's prompt again, with no new round (issue #46).
+  func sendAgainTapped() async {
+    await review?.sendAgain()
+  }
+
   /// Approve: closes a round that asks for nothing more and tells the agent, or with `notifies` false, only
   /// records it (issue #37).
   func approveTapped(notifies: Bool = true) async {

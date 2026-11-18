@@ -61,7 +61,7 @@ A window has three panes.
 - A one-file-at-a-time mode may come later as a user preference.
 - Diff colours have light, dark, and increased-contrast variants.
 - Selection and sidebar icons follow the user's accent colour.
-- A file the highlighter gave up on, after a second of work, is drawn uncoloured, and its header says so: "new side uncoloured, too slow to highlight".
+- A file the highlighter gave up on, after a second of work, is drawn uncoloured, and its header says so: "new side uncoloured, too slow". In a narrow window the note keeps its start, where a path keeps both ends.
 - Within a removed line and the added line beside it, the words that changed have a stronger tint and an underline in the colour of the gutter's `+` or `−`. A pair with little in common gets none, because the whole line changed.
 - **View › Hide Whitespace Changes**, and its toolbar toggle, leave out whitespace changes, as `git diff -w` does. Lines that differ only in whitespace then show as unchanged, and a file whose only changes are whitespace stays listed with no changed lines. The window reloads and keeps the reader's file and line.
 
@@ -165,6 +165,7 @@ The diff updates automatically when the code changes, with no refresh banner.
 - "Send to agent" is the single prominent, tinted action. It pushes the prompt to the review's Claude Code session, or copies it (see [agentic features](agentic-features.md#live-push)), and its shortcut is ⌥⌘S.
 - With no draft and no open thread, it becomes **Approve**, with a checkmark, in the same place (see [agentic features](agentic-features.md#approving)). **Review › Approve Without Notifying** only records the approval, and **Review › Approve With Note** approves with a draft review comment as its note.
 - A disabled Send or Approve, such as while a send is in flight, is drawn as a plain bordered button, because the toolbar does not dim a prominent button's tint (issue #35).
+- After a send, Send to Agent stays disabled until there is something new: a draft, or a reply or reopen in a thread. Its help and the inspector's summary say the review was sent and is waiting for the agent. **Review › Send Again** repeats the latest round's prompt without a new round (issue #46).
 - The agent session button names the session Send pushes to, "Any Session Here", or "Copy Prompt". It opens a sheet to change it, as does **Review › Choose Agent Session…**.
 - The centre group collapses into the system overflow menu when the window narrows.
 

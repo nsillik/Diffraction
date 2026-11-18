@@ -253,8 +253,9 @@ struct HighlightQueueTests {
     let header = FileHeaderContent(
       file: model.document.files[1], fileIndex: 1, stats: FileStats(added: 3),
       tooSlowToHighlight: model.sidesTooSlowToHighlight(file: 1))
-    #expect(header.details == ["new side uncoloured, too slow to highlight"])
-    #expect(header.accessibilityDescription.contains("new side uncoloured, too slow to highlight"))
+    #expect(header.details == ["new side uncoloured, too slow"])
+    #expect(header.highlightNote == "new side uncoloured, too slow")
+    #expect(header.accessibilityDescription.contains("new side uncoloured, too slow"))
     #expect(
       model.textStateDescription == [
         "a.swift: old highlighted, new highlighted", "b.swift: new uncoloured, timed out", "c.png: no text",
@@ -286,6 +287,29 @@ struct HighlightQueueTests {
 
     #expect(model.text(file: 2, side: .new).highlightOutcome == .highlighted)
     #expect(highlighter.batchCount == 2)
+  }
+
+  /// The batch a swap starts colours the files near the viewport first, before the view reports it again.
+  @Test func theBatchASwapStartsKeepsTheViewportsOrder() async {
+    let gate = SearchGate()
+    let highlighter = ScriptedHighlighter(holding: [Fixture.oldA.id: gate])
+    defer { highlighter.release() }
+    let model = makeModel(highlighter)
+    model.prefetchScreens = 0
+
+    await model.ensureText(files: [0], side: .old)
+    await waitForBatches(1, highlighter)
+    await model.ensureText(files: [0, 1], side: .new)
+    // b.swift is on screen, a.swift is not.
+    model.viewportChanged(visibleRows: 9..<12, readingFile: 1, byUser: true)
+
+    // The refresh puts a new file in front, so every file moves down one place.
+    #expect(model.apply(RefreshTests.shiftedUpdate(Fixture.document)))
+    gate.open()
+    await model.settle()
+
+    #expect(highlighter.batches.value.dropFirst().first == [Fixture.newB.id, Fixture.newA.id])
+    expectEverySideAnswered(model)
   }
 
   /// A reload without a mapping rebuilds the queue the same way as a live refresh.
