@@ -104,6 +104,8 @@ The code is in `Sources/DiffViewer`.
 - A horizontal trackpad gesture keeps the axis of its first event, through its momentum. Shift with a mouse wheel scrolls sideways.
 - File headers are real views among the rows. One more view sticks below the toolbar, at the scroll view's automatic top inset.
 - The model loads both sides of the files nearest the viewport, at most four at a time, then highlights them in one batch, nearest first.
+- Every side whose text is loaded ends with the highlighter's answer. The queue of sides waiting for a batch is rebuilt from every loaded side without an answer whenever the document changes, so a refresh never drops a request, and colours a prefetch cut off are asked for after the swap (issue #49).
+- A batch stays running through a refresh while any of its unanswered requests is for text the new document shows, so a stream of refreshes cannot starve it. A batch left with only older versions, such as of a file an agent is editing, is stopped, and the new version does not wait for it.
 - The model calls `DiffClient` and `HighlightClient` from `@concurrent` functions. With approachable concurrency, a nonisolated async closure runs on its caller's actor, and the preview highlighter does all its work when called.
 - DiffViewer is a static framework. The linker drops an object file nothing references, with the Objective-C overrides in it, so `NSView` overrides live in files that are referenced.
 - A live refresh is applied only if its mapping starts from the document on screen. The cursor and the selection follow their lines through the mapping.
@@ -431,7 +433,7 @@ The component works as follows.
 - Results are cached by blob id and language. Working-tree new sides use the blob id git reports, and untracked files are hashed in process.
 - Syntax trees are discarded after highlighting, because a tree costs 17 to 72 times the size of its text.
 - Every refresh reparses changed files in full. Incremental reparsing saves under a millisecond on a typical file.
-- Each file has a time limit of one second of CPU time, after which it is shown uncoloured. Several grammars take tens of seconds on hostile input.
+- Each file has a time limit of one second of CPU time, after which it is shown uncoloured. Several grammars take tens of seconds on hostile input. The file's header then says so, as "new side uncoloured, too slow to highlight", and the answer is final for that version.
 
 Grammar code is C that runs in the app's process on untrusted input.
 

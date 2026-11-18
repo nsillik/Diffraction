@@ -228,9 +228,24 @@ final class DiffDocumentView: NSView {
 
   func header(forFile index: Int) -> FileHeaderContent {
     if let content = headerContents[index] { return content }
-    let content = FileHeaderContent(file: model.document.files[index], fileIndex: index, stats: stats[index])
+    let content = FileHeaderContent(
+      file: model.document.files[index], fileIndex: index, stats: stats[index],
+      tooSlowToHighlight: model.sidesTooSlowToHighlight(file: index))
     headerContents[index] = content
     return content
+  }
+
+  /// Rebuilds a file's header after its text or colours arrive, which can add a detail, and redraws the
+  /// headers that show it.
+  private func refreshHeader(forFile index: Int) {
+    guard headerContents.indices.contains(index), let previous = headerContents[index] else { return }
+    headerContents[index] = nil
+    let content = header(forFile: index)
+    guard content != previous else { return }
+    for view in headerViews.values where model.document.rows[view.rowIndex].fileIndex == index {
+      view.configure(content, theme: renderer.theme)
+    }
+    scrollView?.updateStickyHeader()
   }
 
   // MARK: Tiling
@@ -709,6 +724,7 @@ extension DiffDocumentView: DiffModelView {
     measureWidestLine(fileIndex)
     let file = model.document.files[fileIndex].rows
     updateRows { file.contains($0) }
+    refreshHeader(forFile: fileIndex)
     accessibility.textDidLoad(fileIndex: fileIndex)
   }
 

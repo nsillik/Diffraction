@@ -61,6 +61,7 @@ A window has three panes.
 - A one-file-at-a-time mode may come later as a user preference.
 - Diff colours have light, dark, and increased-contrast variants.
 - Selection and sidebar icons follow the user's accent colour.
+- A file the highlighter gave up on, after a second of work, is drawn uncoloured, and its header says so: "new side uncoloured, too slow to highlight".
 - Within a removed line and the added line beside it, the words that changed have a stronger tint and an underline in the colour of the gutter's `+` or `−`. A pair with little in common gets none, because the whole line changed.
 - **View › Hide Whitespace Changes**, and its toolbar toggle, leave out whitespace changes, as `git diff -w` does. Lines that differ only in whitespace then show as unchanged, and a file whose only changes are whitespace stays listed with no changed lines. The window reloads and keeps the reader's file and line.
 
