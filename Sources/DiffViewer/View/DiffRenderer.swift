@@ -20,6 +20,9 @@ final class DiffRenderer {
   /// Text bitmaps up to this wide hold the whole line, so scrolling sideways only moves them. Wider lines
   /// draw a window around the viewport and redraw when it is left.
   static let maximumWholeLineWidth: CGFloat = 4_096
+  /// Wrapped text up to this tall is drawn whole. A taller row, such as a long minified line wrapped, draws a
+  /// window around the viewport and redraws when it is left.
+  static let maximumWholeTextHeight: CGFloat = 4_096
 
   init(metrics: DiffMetrics, theme: ResolvedTheme) {
     self.metrics = metrics
@@ -83,20 +86,24 @@ final class DiffRenderer {
     var new: Int?
   }
 
+  /// The colour behind a gutter of a line of this role.
+  func gutterBackground(_ role: DiffRow.Role) -> RGB {
+    switch role {
+    case .context: theme.palette.background
+    case .added: theme.palette.addedGutter
+    case .removed: theme.palette.removedGutter
+    }
+  }
+
   /// A side's gutter: the line number, right-aligned, then the `+` or `−` mark. Unified, the old and new
   /// numbers each have a column.
   func gutter(_ key: GutterKey) -> CGImage? {
-    let palette = theme.palette
-    let background: RGB =
-      switch key.role {
-      case .context: palette.background
-      case .added: palette.addedGutter
-      case .removed: palette.removedGutter
-      }
+    let background = gutterBackground(key.role)
     return image(size: key.size, opaque: true) { context in
       context.setFillColor(theme.cg(background))
       context.fill(CGRect(origin: .zero, size: key.size))
-      let baseline = metrics.baseline(inRowOfHeight: key.size.height)
+      // The number and mark sit on a wrapped line's first visual line.
+      let baseline = metrics.baseline(inRowOfHeight: min(key.size.height, metrics.lineHeight))
       let columns: [(line: Int?, right: CGFloat)] =
         key.unified.map { [($0.old, key.numberWidth), ($0.new, key.numberWidth * 2)] } ?? [(key.line, key.numberWidth)]
       for column in columns {
@@ -304,6 +311,8 @@ final class DiffRenderer {
     var focused: Bool
     var height: CGFloat
     var theme: Int
+    /// Where the line breaks, when lines wrap. The text then fills its column, and does not scroll sideways.
+    var wrap: WrappedLine?
   }
 
   /// A rendered text bitmap and the span of the line it covers, in line coordinates.
@@ -313,6 +322,11 @@ final class DiffRenderer {
     var maxX: CGFloat
     /// Whether the bitmap holds everything there is to see, so no sideways scroll needs a redraw.
     var isComplete: Bool
+    /// The span of a wrapped row the bitmap covers, from the row's top.
+    var minY: CGFloat = 0
+    var maxY: CGFloat = 0
+    /// Whether the bitmap holds the whole wrapped row, so no vertical scroll needs a redraw.
+    var isVerticallyComplete = true
   }
 
   /// The width the text layer must cover: the line, or the whole scrollable width when the selection runs
@@ -375,6 +389,105 @@ final class DiffRenderer {
       }
     }
     return RenderedText(image: image, minX: minX, maxX: maxX, isComplete: isComplete)
+  }
+
+  // MARK: Wrapped text
+
+  /// Draws a side's wrapped text: each visual line under the one before, continuation lines after the indent.
+  /// A row taller than ``maximumWholeTextHeight`` draws only the visual lines around `visible`, a span from
+  /// the row's top.
+  func wrappedText(_ key: TextKey, wrap: WrappedLine, line: TypesetLine?, width: CGFloat, visible: Range<CGFloat>)
+    -> RenderedText
+  {
+    let lineHeight = metrics.lineHeight
+    var minY: CGFloat = 0
+    var maxY = key.height
+    var isComplete = true
+    if key.height > Self.maximumWholeTextHeight {
+      let span = max(lineHeight, visible.upperBound - visible.lowerBound)
+      minY = max(0, floor((visible.lowerBound - span) / lineHeight) * lineHeight)
+      maxY = min(key.height, ceil((visible.upperBound + span) / lineHeight) * lineHeight)
+      isComplete = false
+    }
+    let width = max(width, metrics.advance)
+    guard maxY > minY, let line else {
+      return RenderedText(image: nil, minX: 0, maxX: width, isComplete: true, minY: 0, maxY: 0)
+    }
+    let first = Int(minY / lineHeight)
+    let last = min(wrap.lineCount - 1, Int(ceil(maxY / lineHeight)) - 1)
+    let image = image(size: CGSize(width: width, height: maxY - minY), opaque: false) { context in
+      context.translateBy(x: 0, y: -minY)
+      guard first <= last else { return }
+      let visuals = (first...last).map { line.visualLine($0, wrap: wrap) }
+      drawWrappedMarks(key, visuals: visuals, line: line, context: context)
+      drawWrappedSelection(key, visuals: visuals, line: line, width: width, context: context)
+      let baseline = metrics.baseline(inRowOfHeight: lineHeight)
+      for visual in visuals {
+        context.textPosition = CGPoint(x: visual.x, y: baseline + CGFloat(visual.index) * lineHeight)
+        CTLineDraw(visual.line, context)
+      }
+    }
+    return RenderedText(
+      image: image, minX: 0, maxX: width, isComplete: true, minY: minY, maxY: maxY, isVerticallyComplete: isComplete)
+  }
+
+  /// The parts of a range of the line on each visual line drawn, in the row's coordinates.
+  private func rects(
+    _ range: Range<Int>, visuals: [TypesetLine.VisualLine], line: TypesetLine, minimumWidth: CGFloat = 0
+  ) -> [CGRect] {
+    visuals.compactMap { visual in
+      let lower = max(range.lowerBound, visual.range.lowerBound)
+      let upper = min(range.upperBound, visual.range.upperBound)
+      // An empty range, such as a match at the end of a line, is on the visual line it starts.
+      guard lower < upper || (range.isEmpty && visual.range.contains(range.lowerBound)) else { return nil }
+      let start = visual.x + CTLineGetOffsetForStringIndex(visual.line, lower - visual.range.lowerBound, nil)
+      let end = visual.x + CTLineGetOffsetForStringIndex(visual.line, upper - visual.range.lowerBound, nil)
+      return CGRect(
+        x: start, y: CGFloat(visual.index) * metrics.lineHeight, width: max(end - start, minimumWidth),
+        height: metrics.lineHeight)
+    }
+  }
+
+  private func drawWrappedMarks(_ key: TextKey, visuals: [TypesetLine.VisualLine], line: TypesetLine, context: CGContext) {
+    let palette = theme.palette
+    for mark in key.marks {
+      for whole in rects(mark.range, visuals: visuals, line: line, minimumWidth: 2) {
+        let rect = whole.insetBy(dx: 0, dy: 1)
+        switch mark.style {
+        case .addedWord, .removedWord:
+          let added = mark.style == .addedWord
+          context.setFillColor(theme.cg(added ? palette.addedWordBackground : palette.removedWordBackground))
+          context.addPath(CGPath(roundedRect: rect, cornerWidth: 2.5, cornerHeight: 2.5, transform: nil))
+          context.fillPath()
+          context.setFillColor(theme.cg(added ? palette.addedMark : palette.removedMark))
+          context.fill(CGRect(x: rect.minX, y: rect.maxY - 1.5, width: rect.width, height: 1.5))
+        case .match, .currentMatch:
+          let path = CGPath(roundedRect: rect.insetBy(dx: -1, dy: 0), cornerWidth: 3, cornerHeight: 3, transform: nil)
+          if mark.style == .currentMatch {
+            context.setFillColor(theme.cg(palette.matchBackground))
+            context.addPath(path)
+            context.fillPath()
+          }
+          context.setStrokeColor(theme.cg(palette.matchOutline))
+          context.setLineWidth(mark.style == .currentMatch ? 2 : 1.25)
+          context.addPath(path)
+          context.strokePath()
+        }
+      }
+    }
+  }
+
+  private func drawWrappedSelection(
+    _ key: TextKey, visuals: [TypesetLine.VisualLine], line: TypesetLine, width: CGFloat, context: CGContext
+  ) {
+    guard let range = key.selection else { return }
+    context.setFillColor(key.focused ? theme.selection : theme.inactiveSelection)
+    for rect in rects(range, visuals: visuals, line: line) {
+      let visual = visuals.first { CGFloat($0.index) * metrics.lineHeight == rect.minY }
+      // A selection that runs on past this visual line fills to the column's edge.
+      let continues = visual.map { range.upperBound > $0.range.upperBound || ($0.range.upperBound == line.length && key.selectionContinues) } ?? false
+      context.fill(continues ? CGRect(x: rect.minX, y: rect.minY, width: width - rect.minX, height: rect.height) : rect)
+    }
   }
 
   /// Fills each mark's span with a rounded tint, a point inside the row's top and bottom so marks on

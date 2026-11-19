@@ -168,10 +168,11 @@ extension DiffDocumentView {
       return
     }
     let column = columns.side(side)
-    let size = min(columns.markWidth, layout.height(of: row))
+    // On a wrapped line's first visual line, beside its number.
+    let lineHeight = min(layout.height(of: row), metrics.lineHeight)
+    let size = min(columns.markWidth, lineHeight)
     let frame = CGRect(
-      x: column.minX + columns.markX, y: layout.top(of: row) + (layout.height(of: row) - size) / 2, width: size,
-      height: size)
+      x: column.minX + columns.markX, y: layout.top(of: row) + (lineHeight - size) / 2, width: size, height: size)
     gutterButton.line = (row, side, model.document.generation)
     gutterButton.restriction = model.commentRestriction(row: row, side: side)
     if gutterButton.frame != frame { gutterButton.frame = frame }

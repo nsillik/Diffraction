@@ -155,6 +155,7 @@ struct GeneralSettingsView: View {
   @AppStorage(SidebarView.fullTreeKey) private var showsFullTree = false
   @AppStorage(DiffFont.familyKey) private var fontFamily = ""
   @AppStorage(DiffFont.sizeKey) private var fontSize = Double(DiffFont.defaultSize)
+  @AppStorage(LineWrapping.key) private var wrapsLines = false
   @State private var families: [String] = []
 
   private var font: DiffFont { DiffFont(family: fontFamily, size: CGFloat(fontSize)) }
@@ -191,6 +192,15 @@ struct GeneralSettingsView: View {
       } footer: {
         Text(
           "Only fixed-pitch fonts are listed. Comment threads follow the size, and the sidebar and toolbar follow the system's. View › Bigger (⌘+), Smaller (⌘−), and Actual Size (⌘0) change the size too."
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      }
+      Section {
+        Toggle("Wrap long lines", isOn: $wrapsLines)
+      } footer: {
+        Text(
+          "Long lines wrap to the width of their side, and continue after their indent. Off, they scroll sideways. View › Wrap Lines (⌥⌘L) changes it too."
         )
         .font(.caption)
         .foregroundStyle(.secondary)

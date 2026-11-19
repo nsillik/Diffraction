@@ -75,7 +75,9 @@ final class RowView: NSView {
       side.clip.masksToBounds = true
       side.clip.addSublayer(side.text)
       side.text.anchorPoint = .zero
-      side.gutter.contentsGravity = .topLeft
+      // The gutter's bitmap is one line tall, at the top of a wrapped row. Layer gravity is in the layer's own
+      // unflipped coordinates, where the top is the bottom of this flipped view.
+      side.gutter.contentsGravity = .bottomLeft
       side.background.contentsGravity = .topLeft
     }
     spanLabel.anchorPoint = .zero
@@ -106,9 +108,10 @@ final class RowView: NSView {
   }
 
   /// Brings the layers up to date with `content`, drawing only what differs from last time.
+  /// `visible` is the span of the row on screen, from its top, which a very tall wrapped row draws around.
   func update(
     _ content: RowContent, horizontalOffset: CGFloat, scrollableWidth: CGFloat, renderer: DiffRenderer,
-    typeset: (TypesetCache.Key) -> TypesetLine?
+    visible: Range<CGFloat>, typeset: (TypesetCache.Key) -> TypesetLine?
   ) {
     guard let layer else { return }
     let theme = renderer.theme
@@ -156,18 +159,30 @@ final class RowView: NSView {
           layers.background.contents = nil
           layers.background.backgroundColor = theme.cg(self.background(for: cell.role, palette: palette))
         }
+        // The gutter's bitmap is one line tall; its colour fills the rest of a wrapped row.
         let gutterKey = DiffRenderer.GutterKey(
-          line: cell.line, role: cell.role, size: CGSize(width: content.columns.gutterWidth, height: height),
+          line: cell.line, role: cell.role,
+          size: CGSize(width: content.columns.gutterWidth, height: min(height, renderer.metrics.lineHeight)),
           numberWidth: content.columns.numberWidth, theme: theme.generation, unified: content.unified)
         if gutterKey != layers.gutterKey {
           layers.gutterKey = gutterKey
           layers.gutter.contents = renderer.gutter(gutterKey)
           layers.gutter.contentsScale = renderer.scale
+          layers.gutter.backgroundColor = theme.cg(renderer.gutterBackground(cell.role))
         }
         layers.clip.isHidden = false
         updateText(
           layers, cell: cell, offset: horizontalOffset, scrollableWidth: scrollableWidth, renderer: renderer,
-          typeset: typeset)
+          visible: visible, typeset: typeset)
+      } else if height > DiffRenderer.maximumWholeTextHeight {
+        // Beside a very tall wrapped row, filler is a plain fill rather than a bitmap as tall as the row.
+        updateBackground(layers, key: AnyHashable([AnyHashable("tall filler"), AnyHashable(theme.generation)])) {
+          layers.background.contents = nil
+          layers.background.backgroundColor = theme.cg(palette.filler)
+        }
+        layers.gutter.isHidden = true
+        layers.clip.isHidden = true
+        layers.textKey = nil
       } else {
         let size = CGSize(width: content.columns.side(side).width, height: height)
         let fillerKey = DiffRenderer.FillerKey(
@@ -246,8 +261,12 @@ final class RowView: NSView {
 
   private func updateText(
     _ layers: SideLayers, cell: RowContent.Side, offset: CGFloat, scrollableWidth: CGFloat, renderer: DiffRenderer,
-    typeset: (TypesetCache.Key) -> TypesetLine?
+    visible: Range<CGFloat>, typeset: (TypesetCache.Key) -> TypesetLine?
   ) {
+    if let wrap = cell.text.wrap {
+      updateWrappedText(layers, cell: cell, wrap: wrap, renderer: renderer, visible: visible, typeset: typeset)
+      return
+    }
     let visibleWidth = layers.clip.bounds.width
     let lineOffset = offset
     let inset = renderer.metrics.textInset
@@ -272,16 +291,48 @@ final class RowView: NSView {
     }
   }
 
+  /// Wrapped text fills its column and never scrolls sideways. A very tall row redraws when the part on screen
+  /// leaves the window it drew.
+  private func updateWrappedText(
+    _ layers: SideLayers, cell: RowContent.Side, wrap: WrappedLine, renderer: DiffRenderer, visible: Range<CGFloat>,
+    typeset: (TypesetCache.Key) -> TypesetLine?
+  ) {
+    let inset = renderer.metrics.textInset
+    var needsDraw = cell.text != layers.textKey
+    if !needsDraw, let rendered = layers.rendered, !rendered.isVerticallyComplete {
+      needsDraw = visible.lowerBound < rendered.minY || visible.upperBound > rendered.maxY
+    }
+    guard needsDraw else { return }
+    var line: TypesetLine?
+    if case let .line(drawn) = cell.text.content { line = typeset(drawn.key) }
+    let width = max(0, layers.clip.bounds.width - inset)
+    let rendered = renderer.wrappedText(cell.text, wrap: wrap, line: line, width: width, visible: visible)
+    layers.textKey = cell.text
+    layers.rendered = rendered
+    layers.text.contents = rendered.image
+    layers.text.contentsScale = renderer.scale
+    layers.text.bounds = CGRect(x: 0, y: 0, width: rendered.maxX - rendered.minX, height: rendered.maxY - rendered.minY)
+    layers.text.position = CGPoint(x: inset, y: rendered.minY)
+  }
+
+  /// Redraws a very tall wrapped row's text when the part on screen has left the window it drew.
+  func revealText(_ visible: Range<CGFloat>, content: RowContent, renderer: DiffRenderer, typeset: (TypesetCache.Key) -> TypesetLine?) {
+    for side in DiffSide.allCases {
+      guard let cell = content.side(side), let wrap = cell.text.wrap, !sides[side.index].clip.isHidden else { continue }
+      updateWrappedText(sides[side.index], cell: cell, wrap: wrap, renderer: renderer, visible: visible, typeset: typeset)
+    }
+  }
+
   /// Moves each side's text for a new horizontal offset, redrawing only a very long line's window.
   func scrollText(
     to offset: CGFloat, content: RowContent, scrollableWidth: CGFloat, renderer: DiffRenderer,
     typeset: (TypesetCache.Key) -> TypesetLine?
   ) {
     for side in DiffSide.allCases {
-      guard let cell = content.side(side), !sides[side.index].clip.isHidden else { continue }
+      guard let cell = content.side(side), cell.text.wrap == nil, !sides[side.index].clip.isHidden else { continue }
       updateText(
         sides[side.index], cell: cell, offset: offset, scrollableWidth: scrollableWidth, renderer: renderer,
-        typeset: typeset)
+        visible: 0..<content.size.height, typeset: typeset)
     }
   }
 

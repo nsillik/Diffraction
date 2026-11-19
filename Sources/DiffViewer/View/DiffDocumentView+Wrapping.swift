@@ -1,0 +1,191 @@
+import AppKit
+import Git
+
+/// Wrapping long lines to the width of their column (issue #44).
+///
+/// A wrapped line keeps one row: its number and mark are on the first visual line, and the row is as tall as
+/// its taller side. Each row's visual lines come from ``LineWrapper``, which the drawing and hit-testing use
+/// too. Rows whose text has not arrived count one line until it does.
+///
+/// The counts are worked out from a ``WrapSource``, a snapshot of the document and its loaded text. Rows near
+/// the viewport are counted at once, so what is on screen is right straight away, and the rest off the main
+/// actor when there are many, so resizing a window of a very long diff never blocks it.
+extension DiffDocumentView {
+  /// More rows than this are counted off the main actor.
+  static let wrapRowsCountedAtOnce = 4_000
+
+  /// The columns a side's text wraps to: its width less the inset on either side, in characters.
+  func wrapColumns(_ side: DiffSide) -> Int {
+    Int(max(0, columns.text(side).width - metrics.textInset * 2) / metrics.advance)
+  }
+
+  /// Where a row's line on a side breaks, or nil when lines do not wrap or the side shows no text.
+  func wrap(row: DiffRow, side: DiffSide) -> WrappedLine? {
+    guard wrapsLines, let source = drawnLine(row: row, side: side) else { return nil }
+    let key = WrapKey(blob: source.content.id, line: source.line, columns: wrapColumns(side))
+    if let known = wrapCache[key] { return known }
+    let wrapped = LineWrapper.wrap(source.content.lineBytes(source.line), columns: key.columns)
+    // The rows on screen need far fewer; dropping them all costs one more wrap each.
+    if wrapCache.count >= 20_000 { wrapCache.removeAll(keepingCapacity: true) }
+    wrapCache[key] = wrapped
+    return wrapped
+  }
+
+  /// A snapshot of what the counts depend on, for counting off the main actor.
+  func wrapSource() -> WrapSource {
+    let document = model.document
+    var sides: [[WrapSource.Text?]] = []
+    sides.reserveCapacity(document.files.count)
+    for fileIndex in document.files.indices {
+      sides.append(
+        DiffSide.allCases.map { side in
+          let text = model.text(file: fileIndex, side: side)
+          if let content = text.content { return .content(content) }
+          if let fallback = text.fallback { return .fallback(fallback.content, sources: fallback.sources) }
+          return nil
+        })
+    }
+    return WrapSource(
+      rows: document.rows, sides: sides, unified: columns.unified,
+      columns: [wrapColumns(.old), wrapColumns(.new)])
+  }
+
+  /// Works out every row's visual lines again, such as after the width or the setting changed, and lays the
+  /// rows out to fit, keeping the reader's place.
+  func rewrap() {
+    recountLines()
+    applyLineCounts()
+  }
+
+  /// Works out the rows' visual lines into ``lineCounts`` without laying them out. A long document's rows
+  /// near the viewport are counted now and the rest off the main actor, which lays them out when done. With
+  /// `wrapsLines` off, every row is one line.
+  func recountLines() {
+    wrapGeneration += 1
+    wrapTask?.cancel()
+    wrapTask = nil
+    wrapCache.removeAll(keepingCapacity: true)
+    guard wrapsLines else {
+      lineCounts = []
+      return
+    }
+    let source = wrapSource()
+    let rowCount = source.rows.count
+    if rowCount <= Self.wrapRowsCountedAtOnce {
+      lineCounts = source.lineCounts(in: 0..<rowCount)
+      return
+    }
+    if lineCounts.count != rowCount { lineCounts = Array(repeating: 1, count: rowCount) }
+    // What is on screen first, then the rest.
+    let rect = tilingRect
+    let near = layout.rowCount == rowCount
+      ? layout.rows(overlapping: rect.minY - rect.height, rect.maxY + rect.height) : 0..<min(rowCount, 200)
+    let nearCounts = source.lineCounts(in: near)
+    for (offset, row) in near.enumerated() { lineCounts[row] = nearCounts[offset] }
+    let generation = wrapGeneration
+    wrapTask = Task { [weak self] in
+      let counts = await Self.countLines(source)
+      guard let self, !Task.isCancelled, self.wrapGeneration == generation else { return }
+      self.wrapTask = nil
+      self.lineCounts = counts
+      self.applyLineCounts()
+    }
+  }
+
+  /// Counts again the rows of one file, whose text has just arrived.
+  func rewrap(file fileIndex: Int) {
+    guard wrapsLines, model.document.files.indices.contains(fileIndex) else { return }
+    let rows = model.document.files[fileIndex].rows
+    guard rows.count <= Self.wrapRowsCountedAtOnce, lineCounts.count == model.document.rows.count, wrapTask == nil
+    else {
+      rewrap()
+      return
+    }
+    let counts = wrapSource().lineCounts(in: rows)
+    var changed = false
+    for (offset, row) in rows.enumerated() where lineCounts[row] != counts[offset] {
+      lineCounts[row] = counts[offset]
+      changed = true
+    }
+    if changed { applyLineCounts() }
+  }
+
+  @concurrent
+  nonisolated private static func countLines(_ source: WrapSource) async -> [Int32] {
+    source.lineCounts(in: 0..<source.rows.count)
+  }
+
+  /// Gives the rows their counted heights, keeping the row being read where it is on screen.
+  func applyLineCounts() {
+    let reading = scrollView?.readingViewport
+    let anchor = reading.flatMap { layout.row(at: $0.minY) }
+    let offset = anchor.map { layout.top(of: $0) - (reading?.minY ?? 0) }
+    guard layout.setLineCounts(lineCounts) else { return }
+    resizeToFit()
+    positionAttachments()
+    if let anchor, let offset, let scrollView, anchor < layout.rowCount {
+      scrollView.scroll(toVisibleTop: layout.top(of: anchor) - offset - metrics.rows.headerHeight, forCommand: true)
+    }
+    tile(forceUpdate: true)
+  }
+}
+
+/// A wrapped line's cache key: the line's text, and the columns it wraps to.
+struct WrapKey: Hashable {
+  var blob: ObjectID
+  var line: Int
+  var columns: Int
+}
+
+/// What the row heights of wrapped lines depend on: the rows, the text each side draws, and each side's
+/// columns. It is a value, so the counting can run off the main actor.
+nonisolated struct WrapSource: Sendable {
+  /// A side's text: its own, or while that loads, the previous version's lines (see
+  /// ``DiffViewModel/Fallback``).
+  enum Text: Sendable {
+    case content(FileContent)
+    case fallback(FileContent, sources: [Int32])
+  }
+
+  var rows: [DiffRow]
+  /// By file, the old and new sides' text.
+  var sides: [[Text?]]
+  var unified: Bool
+  /// The old and new sides' columns.
+  var columns: [Int]
+
+  /// Each row's visual lines: its taller side's, unified the side it draws, and one for rows without text.
+  func lineCounts(in range: Range<Int>) -> [Int32] {
+    range.map { index in
+      let row = rows[index]
+      guard row.kind == .context || row.kind == .change else { return 1 }
+      var lines = 1
+      for side in drawnSides(row) {
+        guard let number = row.line(on: side), let bytes = lineBytes(file: row.fileIndex, side: side, line: number)
+        else { continue }
+        lines = max(lines, LineWrapper.wrap(bytes, columns: columns[side == .old ? 0 : 1]).lineCount)
+      }
+      return Int32(lines)
+    }
+  }
+
+  /// Unified, a change row draws its one side and a context row its new side. Side by side, both.
+  private func drawnSides(_ row: DiffRow) -> [DiffSide] {
+    guard unified else { return DiffSide.allCases }
+    return [row.newLine != nil ? .new : .old]
+  }
+
+  private func lineBytes(file: Int, side: DiffSide, line: Int) -> ArraySlice<UInt8>? {
+    guard sides.indices.contains(file) else { return nil }
+    switch sides[file][side == .old ? 0 : 1] {
+    case let .content(content)?:
+      return line <= content.lineCount ? content.lineBytes(line) : nil
+    case let .fallback(content, sources)?:
+      guard line >= 1, line <= sources.count, sources[line - 1] > 0, Int(sources[line - 1]) <= content.lineCount
+      else { return nil }
+      return content.lineBytes(Int(sources[line - 1]))
+    case nil:
+      return nil
+    }
+  }
+}

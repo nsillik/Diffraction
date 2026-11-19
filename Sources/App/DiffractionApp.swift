@@ -126,6 +126,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct DiffractionCommands: Commands {
   let coordinator: WindowCoordinator
   let textSize: DiffTextSize
+  /// Whether long lines wrap, for every window (see docs/ux.md, "Diff area").
+  @AppStorage(LineWrapping.key) private var wrapsLines = false
 
   var body: some Commands {
     CommandGroup(after: .appSettings) {
@@ -189,6 +191,8 @@ struct DiffractionCommands: Commands {
           })
       )
       .disabled(coordinator.keyWindowModel == nil)
+      Toggle("Wrap Lines", isOn: $wrapsLines)
+        .keyboardShortcut("l", modifiers: [.command, .option])
       // Return does the first on a collapsed row (see docs/ux.md, "Expanding context").
       let diff = coordinator.keyWindowModel?.activeDiff
       let expansions = diff?.collapsedRowAtCursor.map { diff?.expansions(forCollapsedRow: $0) ?? [] } ?? []
