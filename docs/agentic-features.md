@@ -447,6 +447,7 @@ A real Claude Code 2.1.326 session on Haiku ran the whole loop on 2026-11-17, in
 
 A spike on 2026-11-14 proved live push against Claude Code v2.1.325.
 Milestone 3 verified it again on v2.1.326 on 2026-11-16, with Haiku sessions.
+The second bug-fix round pushed to Haiku sessions on v2.1.327 on 2026-11-18, including Send Again (issue #46).
 The full findings are in `nsillik-tmp/spikes/live-push/FINDINGS.md`.
 
 - Every Claude Code session has an inbox socket for cross-session messaging, on by default since v2.1.224.
@@ -491,7 +492,7 @@ Delivery state works as follows.
 The limits are:
 
 - The message format and the session-to-socket registry are not formal public contracts.
-- The app keeps a tested range of Claude Code versions, now v2.1.325 to v2.1.326, and copies the prompt outside it. A setting allows pushes to untested versions.
+- The app keeps a tested range of Claude Code versions, now v2.1.325 to v2.1.327, and copies the prompt outside it. A setting allows pushes to untested versions.
 - The message arrives framed as coming from another Claude session, so the prompt must say it is the user's review.
 - Sessions in bypass-permissions mode hold pushes for approval unless the user sets `crossSessionInbound` to `accept`. This is from documentation and was not run.
 - Sessions inside containers cannot be reached.

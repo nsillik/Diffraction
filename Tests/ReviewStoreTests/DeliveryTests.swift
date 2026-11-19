@@ -130,7 +130,8 @@ import Testing
     #expect(ClaudeVersion("2..1") == nil)
     #expect(ClaudeVersion.tested.contains(ClaudeVersion([2, 1, 325])))
     #expect(ClaudeVersion.tested.contains(ClaudeVersion([2, 1, 326])))
-    #expect(!ClaudeVersion.tested.contains(ClaudeVersion([2, 1, 327])))
+    #expect(ClaudeVersion.tested.contains(ClaudeVersion([2, 1, 327])))
+    #expect(!ClaudeVersion.tested.contains(ClaudeVersion([2, 1, 328])))
     #expect(!ClaudeVersion.tested.contains(ClaudeVersion([2, 1, 324])))
   }
 }
