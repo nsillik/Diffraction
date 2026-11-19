@@ -79,7 +79,8 @@ The second bug-fix round left these gaps open.
   - Review › Send Again and View › Wrap Lines from the menus.
 - VoiceOver was not run on the waiting and answered texts, the header's highlighting note, inline code, or wrapped lines.
 - Wrapping counts a wide character as two columns and anything else as one, so a line of unusual characters can break a little early or late. A row taller than 4,096 points, such as a long minified line wrapped, draws only the part near the viewport.
-- The frame-budget runs again ran under heavy load from other work on the machine (see [tech stack](docs/tech-stack.md#wrapped-lines)).
+- With lines wrapped, fast scrolling through very tall rows, such as the long-lines sample's minified code, misses the frame budget in bursts of about 20 ms as each tile is drawn. A layout switch there costs about 34 ms.
+- The frame-budget runs ran at load averages of 4 to 14 from other work on the machine (see [tech stack](docs/tech-stack.md#wrapped-lines)).
 
 A bug-fix round after milestone 4 took the issues the user found in daily use.
 

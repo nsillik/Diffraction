@@ -291,6 +291,36 @@ Benchmark runs on 2026-11-17 measured three sizes on `edits:100000` (100,020 dif
 - Typing sets the window's search text, Return goes to the next match and gives the keys back to the diff, and Escape or the clear button ends the search. ⌘F and `/` count a request in `searchFocusRequests`, and the field answers each new one by becoming first responder, one turn of the main queue after it joins a window, since the find bar's field is made by the request itself. Counting, rather than setting a flag, answers a request even when the window still thinks the field has the keys. A field that cannot take them clears `isSearchFieldFocused`.
 - The window measures its width. Below 1,250 points the toolbar item is a magnifying glass, and the field is in the find bar, which shows while the field is asked for even before anything is typed. 1,250 points fits the field beside the session button and Send to Agent with the sidebar shown. Both keep one width, so the threshold holds for any session name.
 
+### Wrapped lines
+
+Issue #44 asked for wrapping behind a setting, off by default. **View › Wrap Lines** (⌥⌘L) and Settings › General set it for every window.
+
+- `LineWrapper` breaks a line by columns of the monospaced font: one column a character, two for a wide East Asian character or most emoji, and a tab to the next stop of four from the start of its visual line. It runs on the line's UTF-8 bytes for ASCII, and on grapheme clusters otherwise, so a break never splits a cluster.
+- A line breaks after its last space or tab that fits, or in the middle of a word too long for a line. Spaces at a break may run past the edge, so a continuation never starts with the space that broke it.
+- Continuation lines line up after the line's leading whitespace, up to half the width.
+- The result, `WrappedLine`, is the UTF-16 offset where each visual line starts and the indent. Row heights, drawing, marks, the selection, and hit-testing all use it, so they never disagree.
+- A row is as tall as its taller side's visual lines; unified, as its one drawn side's. `RowLayout.setLineCounts` gives line rows their heights and recomputes the tops. Rows whose text has not arrived count one line until it does.
+- The counts come from a `WrapSource`, a `Sendable` snapshot of the rows and the text each side draws, including a previous version shown while the new one loads.
+  - A document of up to 4,000 rows and 256 KB of text is counted at once.
+  - A longer one has the rows near the viewport counted at once, and the rest off the main actor. The rest is laid out when it lands, with the row being read held in place. A file whose text arrives meanwhile is counted again then.
+- Resizing the window, or the inspector, wraps again when a side's columns change. The text's arrival recounts its file. A newer recount drops an older one.
+- Each visual line is its own Core Text line, typeset when it is first drawn or hit-tested. A wrapped row's text is one bitmap up to 4,096 points tall. A taller row, such as a long minified line, is drawn in tiles of 1,024 points: the tiles the viewport is in and one either side, each drawn when it comes near. Scrolling draws one small tile at a time.
+- The gutter's bitmap is one line tall, on the first visual line, and its colour fills the rest of the row. Filler beside a row taller than 4,096 points is a plain fill.
+- Wrapped text does not scroll sideways. Stepping to a search match scrolls to the match's visual line, not to its row's top.
+
+Measured on 2026-11-18, Release, at 12 points, with 1-minute load averages of 4 to 14 from other work on the machine, two alternating runs each. Busy time per frame, in ms, against an 8.3 ms budget over 600 frames:
+
+| Sample | Wrap | Slow scroll p50 / p95, over | Fast scroll p50 / p95, over | Horizontal fling over | Resize, main thread p50 | Resize, until every row is counted p50 |
+|---|---|---|---|---|---|---|
+| `synthetic:100000` | Off | 1.9–2.4 / 3.3–4.8, 0–1 | 4.5–4.9 / 6.9–7.9, 5–23 | 0 | 3.8 | 3.8 |
+| `synthetic:100000` | On | 2.2–3.4 / 4.1–6.1, 1–3 | 4.8–4.9 / 6.8–7.3, 11–14 | 0 | 8.1 | 23.5–25.3 |
+| `long` | Off | 4.0–4.1 / 7.7–8.4, 12–32 | 7.0 / 9.1–10.2, 73–90 | 150–154 | 5.2–5.4 | 5.2–5.4 |
+| `long` | On | 0.5–0.7 / 1.1, 12 | 0.3 / 20.5–20.6, 77 | 0 | 1.5 | 47.4–47.7 |
+
+- With wrapping on, the 100,000-line sample scrolls within the budget as it does off. A resize costs about 8 ms on the main thread, counting the rows near the viewport and drawing them, and the rest are counted off it within about 25 ms.
+- The long-lines sample no longer flings sideways, and its slow scroll stays far inside the budget. Fast scrolling still misses about as many frames as unwrapped, now in bursts, when a tile of a very tall row is drawn: about 20 ms each. Smaller tiles, or drawing them off the main thread, are the next steps.
+- Switching layouts with the long sample wrapped costs about 34 ms on the main thread, against 4 ms unwrapped, mostly drawing the new tiles of the rows on screen. A random jump costs 33–37 ms over three frames, against 23–24 unwrapped.
+
 ### Pane and toolbar sizes
 
 A window whose size limits change during its own constraint pass can loop until AppKit aborts, which is how issue #47's crash ended.
@@ -763,9 +793,9 @@ The CLI proves to the app that the user ran it, so a repo opened from the termin
 
 ## Open questions
 
-- **Wrapped lines**: wrapping needs a height pass over every row; decide whether v1 wraps or only scrolls horizontally.
 - **Trackpad scrolling**: the spike scrolled programmatically; verify real trackpad scrolling early.
-- **Horizontal flings on very long lines**: lines over 4,096 points draw a window around the viewport, and a fast fling redraws every long row's window about every other frame, so the long-lines sample misses the budget on 167 of 600 frames. Drawing ahead off the main thread, or narrower tiles drawn as they enter, are the candidates. Lines under 4,096 points never redraw.
+- **Horizontal flings on very long lines**: lines over 4,096 points draw a window around the viewport, and a fast fling redraws every long row's window about every other frame, so the long-lines sample misses the budget on 167 of 600 frames. Drawing ahead off the main thread, or narrower tiles drawn as they enter, are the candidates. Lines under 4,096 points never redraw. With **Wrap Lines** on, nothing flings sideways (see [Wrapped lines](#wrapped-lines)).
+- **Fast scrolling through very tall wrapped rows**: each 1,024-point tile costs about 20 ms to draw, so fast scrolling through the long-lines sample wrapped misses the budget in bursts. Smaller tiles, or drawing them off the main thread, are the candidates.
 - **Very long lines and vertical scrolling**: a file whose lines do not fit the typesetting cache retypesets each row that enters, so fast scrolling misses the budget on about 400 frames. Decide how much memory to spend on it.
 - **Refresh cases not yet covered**: a comparison whose base moves is mapped but not tested against real history.
 - **Files that leave the diff**: decide what is shown for a file that has comments but is reverted to its base.
