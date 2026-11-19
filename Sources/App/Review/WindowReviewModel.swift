@@ -43,10 +43,11 @@ final class WindowReviewModel {
   var sessionChoice: SessionChoice?
 
   enum SendOutcome: Equatable {
-    /// The prompt was written to a session's inbox socket. `approval` says the round approved the changes.
-    case pushed(round: Int, session: String, approval: Bool = false)
+    /// The prompt was written to a session's inbox socket. `approval` says the round approved the changes, and
+    /// `again` that Send Again repeated it.
+    case pushed(round: Int, session: String, approval: Bool = false, again: Bool = false)
     /// The prompt was copied, because of `reason`.
-    case copied(round: Int, prompt: String, reason: CopyReason, approval: Bool = false)
+    case copied(round: Int, prompt: String, reason: CopyReason, approval: Bool = false, again: Bool = false)
     /// The round approved the changes, and the agent was not told, as Approve Without Notifying does.
     case approvedQuietly(round: Int)
     case failed(String)
@@ -303,8 +304,59 @@ final class WindowReviewModel {
     review != nil && threads.contains { $0.comment.isDraft || $0.comment.status == .open }
   }
 
-  /// Whether Send to Agent can send now.
-  var canSend: Bool { !isSending && hasFeedback }
+  /// Whether the user has feedback the agent has not been sent (issue #46): a draft, or an open thread the
+  /// user replied in or reopened after the latest round. A thread that is open only because the agent has not
+  /// finished it is already with the agent.
+  var hasUnsentFeedback: Bool {
+    review != nil
+      && threads.contains { $0.comment.isDraft || ($0.comment.status == .open && $0.comment.hasUnsentFollowUp) }
+  }
+
+  /// Whether Send to Agent can send now: there is something new for the agent.
+  var canSend: Bool { !isSending && hasUnsentFeedback }
+
+  /// Open sent threads with nothing new from the user, which are the agent's to work on or answer.
+  private var sentOpenThreads: [ThreadModel] {
+    guard !hasUnsentFeedback, rounds.last != nil else { return [] }
+    return threads.filter { !$0.comment.isDraft && $0.comment.status == .open }
+  }
+
+  /// Whether the agent has the review and has not finished it: an open sent thread's latest message is the
+  /// user's, and the user has nothing new for it. The toolbar then shows Send to Agent disabled, and
+  /// Review › Send Again can repeat the latest round's prompt.
+  var isWaitingForAgent: Bool {
+    sentOpenThreads.contains { $0.thread.replies.last?.author != .agent }
+  }
+
+  /// Open sent threads the agent answered and left open, such as with a question, so it is the user's turn
+  /// in them: reply to send more, or resolve them. Empty while the user has something new to send.
+  var threadsAnsweredByAgent: [CommentID] {
+    sentOpenThreads.filter { $0.thread.replies.last?.author == .agent }.map(\.id)
+  }
+
+  /// Whether Review › Send Again can deliver the latest round's prompt again: sent threads are open, and
+  /// nothing new is drafted.
+  var canSendAgain: Bool { !isSending && problem == nil && !sentOpenThreads.isEmpty }
+
+  /// What the inspector's summary says about the agent's turn, such as "sent in round 2, waiting for the
+  /// agent" or "the agent answered c3".
+  var agentStatus: String? {
+    var parts: [String] = []
+    if isWaitingForAgent, let round = rounds.last { parts.append("sent in round \(round.number), waiting for the agent") }
+    let answered = threadsAnsweredByAgent
+    if !answered.isEmpty { parts.append("the agent answered \(Self.list(answered.map(\.description)))") }
+    return parts.isEmpty ? nil : parts.joined(separator: ", ")
+  }
+
+  /// "c1", "c1 and c2", or "c1, c2, and c3".
+  static func list(_ items: [String]) -> String {
+    switch items.count {
+    case 0: ""
+    case 1: items[0]
+    case 2: "\(items[0]) and \(items[1])"
+    default: items.dropLast().joined(separator: ", ") + ", and " + items[items.count - 1]
+    }
+  }
 
   /// Whether the review lets the user approve now: no sent thread is open, and no draft is on a line or file.
   /// A draft review comment goes with the approval as its note. With no review yet, approving starts one, as
@@ -381,39 +433,69 @@ final class WindowReviewModel {
     }
   }
 
+  /// Review › Send Again: delivers the latest round's prompt again, pushed or copied as Send does, without
+  /// closing a new round (issue #46). For an agent that missed the push, or a session that was restarted.
+  func sendAgain() async {
+    guard canSendAgain, let review, let round = rounds.last else { return }
+    isSending = true
+    defer { isSending = false }
+    let context = SendContext(kind: round.approved ? .approval : .feedback, repeating: round)
+    let listing = await Self.plan(agentSessions, review: review, known: tiedSession, worktree: key.worktree)
+    if let live = listing.live { liveSessions = live }
+    switch listing.plan {
+    case let .choose(sessions):
+      pendingSend = context
+      sessionChoice = SessionChoice(sessions: sessions, purpose: .send, configDirectory: listing.configDirectory)
+    case let .push(session):
+      await deliver(review, to: .push(session, configDirectory: listing.configDirectory), context: context)
+    case let .copy(reason):
+      await deliver(review, to: .copy(reason), context: context)
+    }
+  }
+
   /// What a send reads at the moment it closes the round.
   struct SendContext: Sendable {
     var kind: RoundKind = .feedback
+    /// The round Send Again repeats. Nil for a send that closes a new round.
+    var repeating: Round?
     /// HEAD at the moment the round closes, since the agent may have committed since the window loaded.
-    var headCommit: @Sendable () async -> String?
+    var headCommit: @Sendable () async -> String? = { nil }
     /// The document on screen when the user sent the review.
     var document: DiffDocument?
     /// What changed after that document was computed.
-    var unseenChanges: UnseenChanges
+    var unseenChanges = UnseenChanges()
   }
 
   /// Closes the round with a snapshot of the diff on screen, then pushes the prompt or copies it. A failed
-  /// push copies it. With no target, the round is only recorded.
+  /// push copies it. With no target, the round is only recorded. Send Again closes no round: it delivers the
+  /// repeated round's prompt, and records how it went this time.
   private func deliver(_ review: Review, to target: Target?, context: SendContext) async {
     let approval = context.kind == .approval
+    let again = context.repeating != nil
     do {
-      let head = await context.headCommit()
       let store = try await connection.store()
-      var roundRecord = await snapshot(of: context.document, for: review, in: store)
-      roundRecord.changedAfterViewing = context.unseenChanges.paths
-      roundRecord.changedAfterViewingUnknown = context.unseenChanges.mayIncludeOthers
-      if case let .push(session, _)? = target { roundRecord.agentBusy = session.status.map { $0 == "busy" } }
-      let round =
-        approval
-        ? try await store.approve(review.id, headCommit: head, record: roundRecord)
-        : try await store.send(review.id, headCommit: head, record: roundRecord)
+      let round: Round
+      if let repeating = context.repeating {
+        round = repeating
+      } else {
+        let head = await context.headCommit()
+        var roundRecord = await snapshot(of: context.document, for: review, in: store)
+        roundRecord.changedAfterViewing = context.unseenChanges.paths
+        roundRecord.changedAfterViewingUnknown = context.unseenChanges.mayIncludeOthers
+        if case let .push(session, _)? = target { roundRecord.agentBusy = session.status.map { $0 == "busy" } }
+        round =
+          approval
+          ? try await store.approve(review.id, headCommit: head, record: roundRecord)
+          : try await store.send(review.id, headCommit: head, record: roundRecord)
+      }
       let sent = try await store.threads(in: review.id, includingDrafts: false)
       let prompt: String
       if approval {
         // Review comments sent with the approval are its notes.
         let notes = sent.filter { $0.comment.roundID == round.id && $0.comment.scope == .review }.map(\.id)
         prompt = AgentPrompt.approval(
-          review: review.id, headCommit: head, includesUncommitted: key.comparison.includesUncommitted, notes: notes)
+          review: review.id, headCommit: round.headCommit, includesUncommitted: key.comparison.includesUncommitted,
+          notes: notes)
       } else {
         prompt = AgentPrompt.text(review: review.id, openComments: sent.count { $0.comment.status == .open })
       }
@@ -432,9 +514,9 @@ final class WindowReviewModel {
           pushRoot: pushRoot)
         switch result {
         case .success:
-          logger.info("Pushed round \(round.number) of \(review.id, privacy: .public) to session \(session.id, privacy: .public)")
+          logger.info("Pushed round \(round.number) of \(review.id, privacy: .public)\(again ? " again" : "") to session \(session.id, privacy: .public)")
           await record(.pushed, of: round, to: session.id, in: store)
-          lastSend = .pushed(round: round.number, session: Self.displayName(session), approval: approval)
+          lastSend = .pushed(round: round.number, session: Self.displayName(session), approval: approval, again: again)
           watchDelivery(configDirectory: configDirectory)
           return
         case let .failure(copyReason):
@@ -444,9 +526,10 @@ final class WindowReviewModel {
       }
       copyPrompt(prompt)
       await record(.copied, of: round, to: nil, in: store)
-      lastSend = .copied(round: round.number, prompt: prompt, reason: reason, approval: approval)
+      lastSend = .copied(round: round.number, prompt: prompt, reason: reason, approval: approval, again: again)
     } catch {
-      lastSend = .failed("Could not \(approval ? "approve" : "send the review"). \(Self.message(error))")
+      let action = again ? "send the review again" : approval ? "approve" : "send the review"
+      lastSend = .failed("Could not \(action). \(Self.message(error))")
     }
   }
 
@@ -655,7 +738,8 @@ final class WindowReviewModel {
       SessionEnvironment(id: $0.id, socketPath: $0.socketPath, configDirectory: choice.configDirectory)
     }
     await tie(to: environment, by: .user)
-    guard let context, context.kind == .feedback ? canSend : canApprove else { return }
+    guard let context, context.repeating != nil ? canSendAgain : context.kind == .feedback ? canSend : canApprove
+    else { return }
     isSending = true
     defer { isSending = false }
     let target: Target = session.map { .push($0, configDirectory: choice.configDirectory) } ?? .copy(.userChoseCopy)

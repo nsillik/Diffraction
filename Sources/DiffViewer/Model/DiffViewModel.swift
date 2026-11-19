@@ -253,7 +253,16 @@ public final class DiffViewModel {
     }
     // These name files by index in the old document, so they would load the wrong files now.
     wanted = []
+    // Highlighting starts before the view reports the new viewport, so the files near it keep their places by
+    // path, and the batch the swap starts colours them first.
+    var rankOfPath: [String: Int] = [:]
+    for (index, rank) in priorityOfFile where previous.files.indices.contains(index) {
+      rankOfPath[previous.files[index].path] = min(rank, rankOfPath[previous.files[index].path] ?? .max)
+    }
     priorityOfFile = [:]
+    for (index, file) in document.files.enumerated() {
+      if let rank = rankOfPath[file.path] { priorityOfFile[index] = rank }
+    }
     pruneCaches(keeping: used)
     stopStaleHighlighting(keeping: used)
     prepare(fallbacks: fallbacks)

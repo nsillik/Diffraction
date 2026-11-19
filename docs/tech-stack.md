@@ -433,7 +433,7 @@ The component works as follows.
 - Results are cached by blob id and language. Working-tree new sides use the blob id git reports, and untracked files are hashed in process.
 - Syntax trees are discarded after highlighting, because a tree costs 17 to 72 times the size of its text.
 - Every refresh reparses changed files in full. Incremental reparsing saves under a millisecond on a typical file.
-- Each file has a time limit of one second of CPU time, after which it is shown uncoloured. Several grammars take tens of seconds on hostile input. The file's header then says so, as "new side uncoloured, too slow to highlight", and the answer is final for that version.
+- Each file has a time limit of one second of CPU time, after which it is shown uncoloured. Several grammars take tens of seconds on hostile input. The file's header then says so, as "new side uncoloured, too slow", and the answer is final for that version.
 
 Grammar code is C that runs in the app's process on untrusted input.
 

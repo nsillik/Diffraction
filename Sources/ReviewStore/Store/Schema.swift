@@ -176,12 +176,15 @@ import SQLiteData
   public var createdAt: Date
   /// When the text was last edited. A status change does not count.
   public var updatedAt: Date
+  /// Whether the user replied in, reopened, or edited the sent thread after its latest round. The next round sends
+  /// that follow-up and clears this, as it takes drafts (issue #46).
+  public var hasUnsentFollowUp = false
 
   public init(
     id: CommentID, reviewID: ReviewID, roundID: RoundID? = nil, scope: CommentScope, path: String? = nil,
     side: CommentSide? = nil, startLine: Int? = nil, endLine: Int? = nil, quotedLines: String? = nil,
     fileVersion: String? = nil, body: String, status: CommentStatus = .open, author: Author = .user,
-    authorSession: String? = nil, createdAt: Date, updatedAt: Date
+    authorSession: String? = nil, createdAt: Date, updatedAt: Date, hasUnsentFollowUp: Bool = false
   ) {
     self.id = id
     self.reviewID = reviewID
@@ -199,6 +202,7 @@ import SQLiteData
     self.authorSession = authorSession
     self.createdAt = createdAt
     self.updatedAt = updatedAt
+    self.hasUnsentFollowUp = hasUnsentFollowUp
   }
 
   /// Whether the comment is still a draft, which only the user sees.

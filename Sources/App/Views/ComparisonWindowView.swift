@@ -40,6 +40,7 @@ struct ComparisonWindowView: View {
         if let review = model.review {
           ReviewInspector(
             threads: review.threads, rounds: review.roundSummaries, problem: review.problem,
+            agentStatus: review.agentStatus,
             // A thread opened in the inspector follows the diff's text size; the list follows the system's.
             threadTextScale: DiffFont(size: CGFloat(diffTextSize)).scale,
             select: { thread in
@@ -312,16 +313,15 @@ struct SidebarView: View {
           case nil: EmptyView()
           }
           switch lastSend {
-          case let .pushed(round, session, approval)?:
+          case let .pushed(round, session, approval, again)?:
             Label(
               Self.pushedText(
-                round: round, session: session, state: deliveryState, agentWasBusy: agentWasBusy, approval: approval),
+                round: round, session: session, state: deliveryState, agentWasBusy: agentWasBusy, approval: approval,
+                again: again),
               systemImage: approval ? "checkmark.seal" : "paperplane")
-          case let .copied(round, _, reason, approval)?:
+          case let .copied(round, _, reason, approval, again)?:
             Label(
-              approval
-                ? "Round \(round) approved. The message is on the clipboard: paste it into your agent's session. \(reason.explanation)"
-                : "Round \(round) sent. The prompt is on the clipboard: paste it into your agent's session. \(reason.explanation)",
+              Self.copiedText(round: round, explanation: reason.explanation, approval: approval, again: again),
               systemImage: "doc.on.clipboard")
           case let .approvedQuietly(round)?:
             Label("Round \(round) approved. Your agent was not told.", systemImage: "checkmark.seal")
@@ -414,16 +414,31 @@ struct TreeRow<Row: View>: View {
 extension SidebarView {
   static func pushedText(
     round: Int, session: String, state: WindowReviewModel.DeliveryState?, agentWasBusy: Bool = false,
-    approval: Bool = false
+    approval: Bool = false, again: Bool = false
   ) -> String {
-    let text = pushedState(round: round, session: session, state: state, approval: approval)
+    let text = pushedState(round: round, session: session, state: state, approval: approval, again: again)
     return agentWasBusy && state != .pickedUp ? text + " " + WindowReviewModel.busyNote : text
   }
 
+  /// What the footer says after a prompt was copied.
+  static func copiedText(round: Int, explanation: String, approval: Bool, again: Bool) -> String {
+    let what = approval ? "message" : "prompt"
+    let done =
+      again
+      ? "Round \(round)'s \(what) is on the clipboard again"
+      : "Round \(round) \(approval ? "approved" : "sent"). The \(what) is on the clipboard"
+    return "\(done): paste it into your agent's session. \(explanation)"
+  }
+
   private static func pushedState(
-    round: Int, session: String, state: WindowReviewModel.DeliveryState?, approval: Bool
+    round: Int, session: String, state: WindowReviewModel.DeliveryState?, approval: Bool, again: Bool
   ) -> String {
-    let sent = approval ? "Round \(round) approved and sent to \(session)." : "Round \(round) sent to \(session)."
+    let sent =
+      again
+      ? "Round \(round)\(approval ? "'s approval" : "") sent again to \(session)."
+      : approval ? "Round \(round) approved and sent to \(session)." : "Round \(round) sent to \(session)."
+    // A round keeps its first pickup, so after Send Again the footer says it was sent again, not picked up.
+    let state = again && state == .pickedUp ? .sent : state
     switch state {
     case .pickedUp?: return "Round \(round) was picked up by \(session)."
     case .waitingOnPermission?:
@@ -814,6 +829,28 @@ struct PrimaryReviewButton: View {
 
   var isApprove: Bool { review?.hasFeedback != true }
   var isEnabled: Bool { isApprove ? canApprove : review?.canSend == true }
+  /// Sent, and the agent has not finished: nothing new to send (issue #46).
+  var isWaiting: Bool { !isApprove && review?.isWaitingForAgent == true }
+  /// The threads the agent answered and left open, while nothing else is with it: the user's turn.
+  var answered: [String] {
+    guard !isApprove, !isWaiting else { return [] }
+    return review?.threadsAnsweredByAgent.map(\.description) ?? []
+  }
+
+  /// The button's help, which says what to do while it is disabled.
+  var help: String {
+    if isApprove {
+      return "Approve the changes: records a round with nothing more to do and tells your agent, or copies the message"
+    }
+    if isWaiting {
+      return "Sent, and waiting for the agent. Comment, reply, or reopen a thread to send more. Review › Send Again repeats the last prompt."
+    }
+    if !answered.isEmpty {
+      let threads = WindowReviewModel.list(answered)
+      return "The agent replied in \(threads) and left \(answered.count == 1 ? "it" : "them") open. Reply to send more, or resolve \(answered.count == 1 ? "it" : "them")."
+    }
+    return "Send the review: pushes a prompt that points your agent at it, or copies it"
+  }
 
   var body: some View {
     let button = Button(action: action) {
@@ -821,10 +858,7 @@ struct PrimaryReviewButton: View {
         .labelStyle(.titleAndIcon)
     }
     .disabled(!isEnabled)
-    .help(
-      isApprove
-        ? "Approve the changes: records a round with nothing more to do and tells your agent, or copies the message"
-        : "Send the review: pushes a prompt that points your agent at it, or copies it")
+    .help(help)
     if isEnabled {
       button.buttonStyle(.borderedProminent)
     } else {
