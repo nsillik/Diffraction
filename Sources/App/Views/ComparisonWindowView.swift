@@ -424,7 +424,9 @@ extension SidebarView {
   static func copiedText(round: Int, explanation: String, approval: Bool, again: Bool) -> String {
     let what = approval ? "message" : "prompt"
     let done =
-      again ? "Round \(round)'s \(what) is on the clipboard again" : "Round \(round) \(approval ? "approved" : "sent"). The \(what) is on the clipboard"
+      again
+      ? "Round \(round)'s \(what) is on the clipboard again"
+      : "Round \(round) \(approval ? "approved" : "sent"). The \(what) is on the clipboard"
     return "\(done): paste it into your agent's session. \(explanation)"
   }
 

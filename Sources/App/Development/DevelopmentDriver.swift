@@ -205,7 +205,9 @@ enum DevelopmentDriver {
             round: round, session: session, state: review.deliveryState, agentWasBusy: review.lastRoundAgentWasBusy,
             approval: approval, again: again))
     case let .copied(round, prompt, reason, approval, again)?:
-      lines.append("Footer: " + SidebarView.copiedText(round: round, explanation: reason.explanation, approval: approval, again: again))
+      lines.append(
+        "Footer: "
+          + SidebarView.copiedText(round: round, explanation: reason.explanation, approval: approval, again: again))
       lines.append("Prompt: \(prompt.replacingOccurrences(of: "\n", with: " / "))")
     case let .approvedQuietly(round)?: lines.append("Footer: Round \(round) approved. Your agent was not told.")
     case let .failed(message)?: lines.append("Footer: \(message)")
@@ -461,7 +463,8 @@ enum DevelopmentDriver {
     let view = NSHostingView(
       rootView: ReviewInspector(
         threads: review.threads, rounds: review.roundSummaries, problem: review.problem,
-        waitingRound: review.isWaitingForAgent ? review.rounds.last?.number : nil, threadTextScale: DiffFont.current.scale, select: { _ in }, commentOnReview: {}
+        waitingRound: review.isWaitingForAgent ? review.rounds.last?.number : nil,
+        threadTextScale: DiffFont.current.scale, select: { _ in }, commentOnReview: {}
       )
       .frame(width: 300, height: 700))
     let window = NSWindow(
