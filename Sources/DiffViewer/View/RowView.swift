@@ -49,6 +49,13 @@ final class RowView: NSView {
     var gutterKey: DiffRenderer.GutterKey?
     var textKey: DiffRenderer.TextKey?
     var rendered: DiffRenderer.RenderedText?
+    /// A very tall wrapped row's text, in tiles by index, from the top. Only tiles near the viewport are kept.
+    var tiles: [Int: CALayer] = [:]
+
+    func removeTiles() {
+      for tile in tiles.values { tile.removeFromSuperlayer() }
+      tiles = [:]
+    }
   }
 
   private let sides = [SideLayers(), SideLayers()]
@@ -267,6 +274,7 @@ final class RowView: NSView {
       updateWrappedText(layers, cell: cell, wrap: wrap, renderer: renderer, visible: visible, typeset: typeset)
       return
     }
+    layers.removeTiles()
     let visibleWidth = layers.clip.bounds.width
     let lineOffset = offset
     let inset = renderer.metrics.textInset
@@ -291,40 +299,85 @@ final class RowView: NSView {
     }
   }
 
-  /// Wrapped text fills its column and never scrolls sideways. A very tall row redraws when the part on screen
-  /// leaves the window it drew.
+  /// Wrapped text fills its column and never scrolls sideways. A row up to
+  /// ``DiffRenderer/maximumWholeTextHeight`` tall is one bitmap. A taller one is tiles near `visible`, each drawn
+  /// as it comes within a tile of the viewport and dropped when it is further.
   private func updateWrappedText(
     _ layers: SideLayers, cell: RowContent.Side, wrap: WrappedLine, renderer: DiffRenderer, visible: Range<CGFloat>,
     typeset: (TypesetCache.Key) -> TypesetLine?
   ) {
     let inset = renderer.metrics.textInset
-    var needsDraw = cell.text != layers.textKey
-    if !needsDraw, let rendered = layers.rendered, !rendered.isVerticallyComplete {
-      needsDraw = visible.lowerBound < rendered.minY || visible.upperBound > rendered.maxY
-    }
-    guard needsDraw else { return }
-    var line: TypesetLine?
-    if case let .line(drawn) = cell.text.content { line = typeset(drawn.key) }
     let width = max(0, layers.clip.bounds.width - inset)
-    let rendered = renderer.wrappedText(cell.text, wrap: wrap, line: line, width: width, visible: visible)
-    layers.textKey = cell.text
-    layers.rendered = rendered
-    layers.text.contents = rendered.image
-    layers.text.contentsScale = renderer.scale
-    layers.text.bounds = CGRect(x: 0, y: 0, width: rendered.maxX - rendered.minX, height: rendered.maxY - rendered.minY)
-    layers.text.position = CGPoint(x: inset, y: rendered.minY)
+    let changed = cell.text != layers.textKey
+    var line: TypesetLine?
+    func typesetLine() -> TypesetLine? {
+      if line == nil, case let .line(drawn) = cell.text.content { line = typeset(drawn.key) }
+      return line
+    }
+    let height = cell.text.height
+    guard height > DiffRenderer.maximumWholeTextHeight else {
+      layers.removeTiles()
+      guard changed else { return }
+      layers.textKey = cell.text
+      layers.rendered = DiffRenderer.RenderedText(image: nil, minX: 0, maxX: width, isComplete: true, minY: 0, maxY: height)
+      layers.text.contents = renderer.wrappedText(cell.text, wrap: wrap, line: typesetLine(), width: width, span: 0..<height)
+      layers.text.contentsScale = renderer.scale
+      layers.text.bounds = CGRect(x: 0, y: 0, width: width, height: height)
+      layers.text.position = CGPoint(x: inset, y: 0)
+      return
+    }
+    if changed {
+      layers.removeTiles()
+      layers.textKey = cell.text
+      layers.text.contents = nil
+      layers.rendered = DiffRenderer.RenderedText(
+        image: nil, minX: 0, maxX: width, isComplete: true, minY: 0, maxY: 0, isVerticallyComplete: false)
+    }
+    let tileHeight = DiffRenderer.wrappedTileHeight
+    let wanted = Self.tiles(near: visible, height: height)
+    for (index, tile) in layers.tiles where !wanted.contains(index) {
+      tile.removeFromSuperlayer()
+      layers.tiles[index] = nil
+    }
+    for index in wanted where layers.tiles[index] == nil {
+      let top = CGFloat(index) * tileHeight
+      let bottom = min(height, top + tileHeight)
+      guard bottom > top else { continue }
+      let tile = CALayer()
+      tile.actions = ["position": NSNull(), "bounds": NSNull(), "contents": NSNull(), "hidden": NSNull()]
+      tile.anchorPoint = .zero
+      tile.contents = renderer.wrappedText(cell.text, wrap: wrap, line: typesetLine(), width: width, span: top..<bottom)
+      tile.contentsScale = renderer.scale
+      tile.bounds = CGRect(x: 0, y: 0, width: width, height: bottom - top)
+      tile.position = CGPoint(x: inset, y: top)
+      layers.clip.addSublayer(tile)
+      layers.tiles[index] = tile
+    }
+    // What the tiles cover, so the view knows when scrolling needs more.
+    layers.rendered?.minY = CGFloat(wanted.lowerBound) * tileHeight
+    layers.rendered?.maxY = min(height, CGFloat(wanted.upperBound + 1) * tileHeight)
   }
 
-  /// Whether the part of a very tall wrapped row on screen has left the window its text drew, so it must draw
-  /// again. Checked before the row's content is worked out, which hashes the whole line.
+  /// The tiles of a very tall wrapped row to keep: those the visible span is in, and one either side.
+  static func tiles(near visible: Range<CGFloat>, height: CGFloat) -> ClosedRange<Int> {
+    let tileHeight = DiffRenderer.wrappedTileHeight
+    let count = max(1, Int(ceil(height / tileHeight)))
+    let first = min(count - 1, max(0, Int(floor(visible.lowerBound / tileHeight)) - 1))
+    let last = min(count - 1, max(first, Int(ceil(visible.upperBound / tileHeight)) - 1 + 1))
+    return first...last
+  }
+
+  /// Whether a very tall wrapped row needs tiles it has not drawn, for the part on screen. Checked before the
+  /// row's content is worked out, which hashes the whole line.
   func needsTextReveal(_ visible: Range<CGFloat>) -> Bool {
     sides.contains { side in
-      guard !side.clip.isHidden, let rendered = side.rendered, !rendered.isVerticallyComplete else { return false }
-      return visible.lowerBound < rendered.minY || visible.upperBound > rendered.maxY
+      guard !side.clip.isHidden, let key = side.textKey, key.wrap != nil, key.height > DiffRenderer.maximumWholeTextHeight
+      else { return false }
+      return Self.tiles(near: visible, height: key.height).contains { side.tiles[$0] == nil }
     }
   }
 
-  /// Redraws a very tall wrapped row's text when the part on screen has left the window it drew.
+  /// Draws the tiles of a very tall wrapped row's text that have come near the viewport.
   func revealText(_ visible: Range<CGFloat>, content: RowContent, renderer: DiffRenderer, typeset: (TypesetCache.Key) -> TypesetLine?) {
     for side in DiffSide.allCases {
       guard let cell = content.side(side), let wrap = cell.text.wrap, !sides[side.index].clip.isHidden else { continue }
@@ -356,6 +409,9 @@ final class RowView: NSView {
     }
   }
 
+  /// How many tiles of a very tall wrapped row's text a side holds, for tests.
+  func textTileCount(_ side: DiffSide) -> Int { sides[side.index].tiles.count }
+
   /// The text key last drawn on a side, for tests.
   func drawnTextKey(_ side: DiffSide) -> DiffRenderer.TextKey? {
     sides[side.index].clip.isHidden ? nil : sides[side.index].textKey
@@ -369,6 +425,7 @@ final class RowView: NSView {
       side.textKey = nil
       side.rendered = nil
       side.text.contents = nil
+      side.removeTiles()
       side.gutter.contents = nil
       side.background.contents = nil
     }

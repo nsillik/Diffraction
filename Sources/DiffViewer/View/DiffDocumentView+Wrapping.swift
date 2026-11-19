@@ -11,8 +11,10 @@ import Git
 /// the viewport are counted at once, so what is on screen is right straight away, and the rest off the main
 /// actor when there are many, so resizing a window of a very long diff never blocks it.
 extension DiffDocumentView {
-  /// More rows than this are counted off the main actor.
+  /// More rows than this, or more text than ``wrapBytesCountedAtOnce``, are counted off the main actor.
   static let wrapRowsCountedAtOnce = 4_000
+  /// About a millisecond of counting. A few very long lines, such as minified code, pass it with few rows.
+  static let wrapBytesCountedAtOnce = 256 * 1024
 
   /// The columns a side's text wraps to: its width less the inset on either side, in characters.
   func wrapColumns(_ side: DiffSide) -> Int {
@@ -81,7 +83,9 @@ extension DiffDocumentView {
     }
     let source = wrapSource()
     let rowCount = source.rows.count
-    if rowCount <= Self.wrapRowsCountedAtOnce {
+    if rowCount <= Self.wrapRowsCountedAtOnce,
+      source.byteCount(in: 0..<rowCount, limit: Self.wrapBytesCountedAtOnce) <= Self.wrapBytesCountedAtOnce
+    {
       lineCounts = source.lineCounts(in: 0..<rowCount)
       return
     }
@@ -113,13 +117,16 @@ extension DiffDocumentView {
   func rewrap(file fileIndex: Int) {
     guard wrapsLines, model.document.files.indices.contains(fileIndex) else { return }
     let rows = model.document.files[fileIndex].rows
-    guard rows.count <= Self.wrapRowsCountedAtOnce, lineCounts.count == model.document.rows.count else {
+    let source = wrapSource()
+    guard rows.count <= Self.wrapRowsCountedAtOnce, lineCounts.count == model.document.rows.count,
+      source.byteCount(in: rows, limit: Self.wrapBytesCountedAtOnce) <= Self.wrapBytesCountedAtOnce
+    else {
       rewrap()
       return
     }
     // The count running off the main actor has this file's old text, so it is counted again when that lands.
     if wrapTask != nil { filesLoadedWhileCounting.insert(fileIndex) }
-    let counts = wrapSource().lineCounts(in: rows)
+    let counts = source.lineCounts(in: rows)
     var changed = false
     for (offset, row) in rows.enumerated() where lineCounts[row] != counts[offset] {
       lineCounts[row] = counts[offset]
@@ -185,6 +192,21 @@ nonisolated struct WrapSource: Sendable {
       }
       return Int32(lines)
     }
+  }
+
+  /// The bytes of the lines the rows show, up to just past `limit`, to decide where to count them.
+  func byteCount(in range: Range<Int>, limit: Int) -> Int {
+    var total = 0
+    for index in range {
+      let row = rows[index]
+      guard row.kind == .context || row.kind == .change else { continue }
+      for side in drawnSides(row) {
+        guard let number = row.line(on: side) else { continue }
+        total += lineBytes(file: row.fileIndex, side: side, line: number)?.count ?? 0
+      }
+      if total > limit { return total }
+    }
+    return total
   }
 
   /// Unified, a change row draws its one side and a context row its new side. Side by side, both.

@@ -171,6 +171,31 @@ import Testing
     #expect(view.wrapTask == nil)
   }
 
+  /// A few very long lines, such as minified code, are counted off the main actor too, by their bytes.
+  @Test func longLinesAreCountedOffTheMainActorByTheirBytes() async throws {
+    let lines = 8
+    let words = DiffDocumentView.wrapBytesCountedAtOnce / lines / 5
+    let content = FileContent(
+      id: ObjectID(String(repeating: "e", count: 40)),
+      utf8: Array((1...lines).map { "\(Self.sentence(words, from: $0))\n" }.joined().utf8))
+    var builder = DiffDocumentBuilder(comparison: Fixture.comparison)
+    let side = FileSide(path: "min.js", mode: .regular, blob: content.id, lineCount: lines)
+    builder.appendTextFile(
+      status: .modified, old: side, new: side,
+      hunks: [.init(oldStart: 1, oldCount: lines, newStart: 1, newCount: lines, lines: Array(repeating: .context, count: lines))])
+    let document = builder.build()
+    let (model, scrollView, _) = makeView(document, contents: [content], wraps: false)
+    await model.settle()
+    let view = scrollView.diffView
+
+    scrollView.wrapsLines = true
+
+    let task = try #require(view.wrapTask)
+    await task.value
+    let last = document.rows.count - 1
+    #expect(view.layout.height(of: last) == view.metrics.lineHeight * CGFloat(view.content(forRow: last).new!.text.wrap!.lineCount))
+  }
+
   /// A file whose text arrives while the rest are counted off the main actor keeps its counts when that count
   /// lands, though its text is not in the count's snapshot.
   @Test func textThatArrivesWhileCountingIsCountedToo() async throws {
@@ -236,6 +261,31 @@ import Testing
     #expect(span.lowerBound > view.layout.top(of: row) + scrollView.visibleArea.height)
     #expect(scrollView.readingViewport.contains(CGPoint(x: 1, y: span.lowerBound)))
     withExtendedLifetime(window) {}
+  }
+
+  /// A wrapped row much taller than the window is drawn in a few tiles around the viewport, wherever it is
+  /// scrolled to, never as one bitmap as tall as the row.
+  @Test func aVeryTallRowIsDrawnInTilesNearTheViewport() async throws {
+    let content = FileContent(
+      id: ObjectID(String(repeating: "f", count: 40)), utf8: Array((Self.sentence(6_000) + "\n").utf8))
+    var builder = DiffDocumentBuilder(comparison: Fixture.comparison)
+    builder.appendTextFile(
+      status: .added, old: nil, new: FileSide(path: "one.txt", mode: .regular, blob: content.id, lineCount: 1),
+      hunks: [.init(oldStart: 0, oldCount: 0, newStart: 1, newCount: 1, lines: [.added])])
+    let document = builder.build()
+    let (model, scrollView, _) = makeView(document, contents: [content])
+    await model.settle()
+    let view = scrollView.diffView
+    let row = try #require(document.rows.firstIndex { $0.kind == .change })
+    let height = view.layout.height(of: row)
+    #expect(height > DiffRenderer.wrappedTileHeight * 8)
+
+    for fraction in [0.0, 0.5, 0.9] {
+      scrollView.scroll(toVisibleTop: view.layout.top(of: row) + height * fraction, forCommand: false)
+      let rowView = try #require(view.rowView(forRow: row))
+      #expect(!rowView.needsTextReveal(view.visibleSpan(ofRow: row)), "at \(fraction)")
+      #expect((1...4).contains(rowView.textTileCount(.new)), "at \(fraction)")
+    }
   }
 
   /// A mark across a break is drawn on both visual lines.

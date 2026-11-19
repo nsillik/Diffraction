@@ -47,12 +47,39 @@ The viewer is deliberately incomplete until milestone 4.
 | 3 | Done on 2026-11-16. |
 | 4 | Done on 2026-11-17. |
 | Bug-fix round | Done on 2026-11-17. |
+| Second bug-fix round | Done on 2026-11-18. |
 | 5 and 6 | Not started. |
 
 Milestone 1 also delivered two things planned for later milestones.
 
 - The staged comparison works, from the URL scheme and from `diffraction --staged`.
 - The CLI opens a commit or range, as `diffraction [path] [revision]`.
+
+A second bug-fix round took the next issues from daily use.
+
+- A refresh no longer leaves one side of a file uncoloured, and a file too slow to highlight says so in its header (#49).
+- After a send, Send to Agent stays disabled until there is something new: a draft, a reply, a reopen, or an edit. **Review › Send Again** repeats the latest round's prompt. When the agent answers a thread and leaves it open, the app says the agent answered rather than that it is waiting (#46).
+- The toolbar is in three groups, and every item keeps one width: the session button shortens a long name in the middle, and its whole name is in the inspector. Each pane takes its size limits from its column alone (#48).
+- Inline code in comments is drawn on a tinted, rounded background, as on GitHub (#45).
+- **View › Wrap Lines** (⌥⌘L) wraps long lines to the width of their side, with continuation lines after the indent (#44).
+- Claude Code 2.1.327 joined the tested range, since this round's live pushes ran on it.
+
+The crash in #47, AppKit aborting a constraint-update loop in an idle window, was not reproduced, and its issue stays open as a watch item. Typing in the sidebar's filter changed the panes' size limits on every keystroke, through the same path as the crash. The pane fix in #48 removes that path, which is hardening, not a proven cause. The issue lists what was ruled out.
+
+The second bug-fix round left these gaps open.
+
+- The screen was locked for most of the round, so the toolbar, inspector, and comment renders are in process, without Liquid Glass. Still to check by hand:
+  - the toolbar's groups and the session button's bezel, before and after a send, in light and dark;
+  - nothing straddling the inspector's divider with it open, and its open and close animation;
+  - a long session name drawn in the toolbar, and the narrow window's icon-only session button;
+  - full screen on an ultrawide display;
+  - the sidebar's type filter with several types chosen;
+  - drag-selecting and copying across inline code and across wrapped lines;
+  - live resizing with wrapping on, with a trackpad;
+  - Review › Send Again and View › Wrap Lines from the menus.
+- VoiceOver was not run on the waiting and answered texts, the header's highlighting note, inline code, or wrapped lines.
+- Wrapping counts a wide character as two columns and anything else as one, so a line of unusual characters can break a little early or late. A row taller than 4,096 points, such as a long minified line wrapped, draws only the part near the viewport.
+- The frame-budget runs again ran under heavy load from other work on the machine (see [tech stack](docs/tech-stack.md#wrapped-lines)).
 
 A bug-fix round after milestone 4 took the issues the user found in daily use.
 

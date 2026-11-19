@@ -20,8 +20,8 @@ final class DiffRenderer {
   /// Text bitmaps up to this wide hold the whole line, so scrolling sideways only moves them. Wider lines
   /// draw a window around the viewport and redraw when it is left.
   static let maximumWholeLineWidth: CGFloat = 4_096
-  /// Wrapped text up to this tall is drawn whole. A taller row, such as a long minified line wrapped, draws a
-  /// window around the viewport and redraws when it is left.
+  /// Wrapped text up to this tall is drawn whole. A taller row, such as a long minified line wrapped, is drawn
+  /// in tiles of ``wrappedTileHeight`` near the viewport.
   static let maximumWholeTextHeight: CGFloat = 4_096
 
   init(metrics: DiffMetrics, theme: ResolvedTheme) {
@@ -394,28 +394,19 @@ final class DiffRenderer {
   // MARK: Wrapped text
 
   /// Draws a side's wrapped text: each visual line under the one before, continuation lines after the indent.
-  /// A row taller than ``maximumWholeTextHeight`` draws only the visual lines around `visible`, a span from
-  /// the row's top.
-  func wrappedText(_ key: TextKey, wrap: WrappedLine, line: TypesetLine?, width: CGFloat, visible: Range<CGFloat>)
-    -> RenderedText
+  /// It draws the part of the row in `span`, from the row's top: the whole row, or one tile of a very tall one.
+  func wrappedText(_ key: TextKey, wrap: WrappedLine, line: TypesetLine?, width: CGFloat, span: Range<CGFloat>)
+    -> CGImage?
   {
     let lineHeight = metrics.lineHeight
-    var minY: CGFloat = 0
-    var maxY = key.height
-    var isComplete = true
-    if key.height > Self.maximumWholeTextHeight {
-      let span = max(lineHeight, visible.upperBound - visible.lowerBound)
-      minY = max(0, floor((visible.lowerBound - span) / lineHeight) * lineHeight)
-      maxY = min(key.height, ceil((visible.upperBound + span) / lineHeight) * lineHeight)
-      isComplete = false
-    }
     let width = max(width, metrics.advance)
-    guard maxY > minY, let line else {
-      return RenderedText(image: nil, minX: 0, maxX: width, isComplete: true, minY: 0, maxY: 0)
-    }
-    let first = Int(minY / lineHeight)
+    let minY = max(0, span.lowerBound)
+    let maxY = min(key.height, span.upperBound)
+    guard maxY > minY, let line else { return nil }
+    // Visual lines that cross the span's edges are drawn in part, so tiles meet without a seam.
+    let first = max(0, Int(floor(minY / lineHeight)))
     let last = min(wrap.lineCount - 1, Int(ceil(maxY / lineHeight)) - 1)
-    let image = image(size: CGSize(width: width, height: maxY - minY), opaque: false) { context in
+    return image(size: CGSize(width: width, height: maxY - minY), opaque: false) { context in
       context.translateBy(x: 0, y: -minY)
       guard first <= last else { return }
       let visuals = (first...last).map { line.visualLine($0, wrap: wrap) }
@@ -427,9 +418,11 @@ final class DiffRenderer {
         CTLineDraw(visual.line, context)
       }
     }
-    return RenderedText(
-      image: image, minX: 0, maxX: width, isComplete: true, minY: minY, maxY: maxY, isVerticallyComplete: isComplete)
   }
+
+  /// Wrapped text up to this tall is one bitmap. A taller row is drawn in tiles this tall, each when it nears
+  /// the viewport, so scrolling through a long wrapped line draws one small tile at a time.
+  static let wrappedTileHeight: CGFloat = 1_024
 
   /// The parts of a range of the line on each visual line drawn, in the row's coordinates.
   func rects(
