@@ -160,7 +160,7 @@ The diff updates automatically when the code changes, with no refresh banner.
 |---|---|
 | Leading | Sidebar toggle, and a title naming the comparison. |
 | Centre | Changes since the last round, layout switch, whitespace toggle, previous and next change. |
-| Trailing | Three groups, each its own capsule: Reload and search; the agent session and "Send to agent"; the inspector toggle, at the trailing end (issue #48). |
+| Trailing | Three groups (issue #48): Reload and search, in one capsule; the agent session and "Send to agent", each its own bordered button; the inspector toggle, alone at the trailing end. |
 
 - "Send to agent" is the single prominent, tinted action. It pushes the prompt to the review's Claude Code session, or copies it (see [agentic features](agentic-features.md#live-push)), and its shortcut is ⌥⌘S.
 - With no draft and no open thread, it becomes **Approve**, with a checkmark, in the same place (see [agentic features](agentic-features.md#approving)). **Review › Approve Without Notifying** only records the approval, and **Review › Approve With Note** approves with a draft review comment as its note.

@@ -107,18 +107,22 @@ struct ComparisonWindowView: View {
         .help("Go to the next change")
         .disabled(model.activeDiff?.canGoToNextChange != true)
       }
-      // Three groups, each its own capsule (issue #48): the diff's tools, the review's actions, and the
-      // inspector toggle at the trailing end. Every item keeps one width whatever it says, so nothing in the
-      // toolbar changes size as the review changes (issue #47).
-      ToolbarItemGroup(placement: .primaryAction) {
+      // The trailing items, in three groups (issue #48): Reload and search share one capsule; the session
+      // button and Send to Agent are the review's actions, each drawn as its own button; the inspector toggle
+      // is alone at the trailing end. Neighbouring items share a capsule unless one has a bordered style, as
+      // Send always does, or hides the shared background, as the session button does. `ToolbarSpacer` cannot
+      // split them here: SwiftUI places every spacer at the leading end, beside the sidebar toggle, whatever
+      // its placement. Every item keeps one width whatever it says, so nothing in the toolbar changes size as
+      // the review changes (issue #47).
+      ToolbarItem(placement: .primaryAction) {
         Button {
           Task { await model.reloadButtonTapped() }
         } label: {
           Label("Reload", systemImage: "arrow.clockwise")
         }
         .help("Reload the diff")
-        // One search across the whole diff (see docs/ux.md, "Search"). In a narrow window the field is in the
-        // find bar, under the toolbar, and this is a button that opens it, so the toolbar keeps its width.
+      }
+      ToolbarItem(placement: .primaryAction) {
         if !searchInFindBar {
           DiffSearchField(model: model)
             .frame(width: 140)
@@ -131,20 +135,20 @@ struct ComparisonWindowView: View {
           .help("Search the diff (\u{2318}F)")
         }
       }
-      ToolbarSpacer(.fixed)
-      // Where Send goes (see docs/agentic-features.md, "Choosing the session"), and the single prominent
-      // action: Send to Agent, or Approve when there is nothing to send (see docs/ux.md, "Toolbar").
-      ToolbarItemGroup(placement: .primaryAction) {
+      ToolbarItem(placement: .primaryAction) {
         SessionButton(
           name: model.review?.targetDescription ?? "Agent Session", isEnabled: model.review?.review != nil
         ) {
           Task { await model.review?.chooseSessionTapped() }
         }
+      }
+      // Its own bordered button beside Send, not part of the diff tools' capsule.
+      .sharedBackgroundVisibility(.hidden)
+      ToolbarItem(placement: .primaryAction) {
         PrimaryReviewButton(review: model.review, canApprove: model.canApprove) {
           Task { await model.primaryReviewActionTapped() }
         }
       }
-      ToolbarSpacer(.fixed)
       ToolbarItem(placement: .primaryAction) {
         InspectorToggle(model: model)
       }
@@ -914,6 +918,7 @@ struct SessionButton: View {
       }
       .labelStyle(.titleAndIcon)
     }
+    .buttonStyle(.bordered)
     .disabled(!isEnabled)
     .help("Send to Agent pushes to \(name). Choose the Claude Code session it pushes the review to.")
     .accessibilityLabel("Agent session: \(name)")

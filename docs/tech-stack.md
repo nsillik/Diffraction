@@ -295,6 +295,7 @@ Benchmark runs on 2026-11-17 measured three sizes on `edits:100000` (100,020 dif
 
 A window whose size limits change during its own constraint pass can loop until AppKit aborts, which is how issue #47's crash ended.
 - Each pane's hosting view reports its content's smallest and largest size to the split view, and a change relayouts the whole window. Every pane now reports none of its own (`paneSizeFromColumnOnly`), so its column's width settings are its only limits. Before, typing in the sidebar's filter changed the sidebar's smallest width on every keystroke, through the type filter's fixed-size menu, which also grew with the chosen types.
+- Neighbouring toolbar items share one glass capsule unless an item has a bordered style, as Send to Agent and Approve always do, or hides its shared background with `sharedBackgroundVisibility(.hidden)`, as the session button does. `ToolbarSpacer` cannot separate them: on macOS 26 SwiftUI places every spacer at the leading end, beside the sidebar toggle, whatever its sizing or placement. The `toolbar:` and `views:` driver steps show which items share a platter, even while the screen is locked.
 - Toolbar items keep one width whatever they say: the session button by drawing the name over a hidden "Any Session Here", and Send to Agent and Approve by reserving both labels.
 
 ## Inline threads
