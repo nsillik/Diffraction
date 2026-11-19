@@ -131,7 +131,7 @@ struct ComparisonWindowView: View {
           .help("Search the diff (\u{2318}F)")
         }
       }
-      ToolbarSpacer(.fixed, placement: .primaryAction)
+      ToolbarSpacer(.fixed)
       // Where Send goes (see docs/agentic-features.md, "Choosing the session"), and the single prominent
       // action: Send to Agent, or Approve when there is nothing to send (see docs/ux.md, "Toolbar").
       ToolbarItemGroup(placement: .primaryAction) {
@@ -140,7 +140,7 @@ struct ComparisonWindowView: View {
           Task { await model.primaryReviewActionTapped() }
         }
       }
-      ToolbarSpacer(.fixed, placement: .primaryAction)
+      ToolbarSpacer(.fixed)
       ToolbarItem(placement: .primaryAction) {
         InspectorToggle(model: model)
       }
