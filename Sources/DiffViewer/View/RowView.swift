@@ -315,6 +315,15 @@ final class RowView: NSView {
     layers.text.position = CGPoint(x: inset, y: rendered.minY)
   }
 
+  /// Whether the part of a very tall wrapped row on screen has left the window its text drew, so it must draw
+  /// again. Checked before the row's content is worked out, which hashes the whole line.
+  func needsTextReveal(_ visible: Range<CGFloat>) -> Bool {
+    sides.contains { side in
+      guard !side.clip.isHidden, let rendered = side.rendered, !rendered.isVerticallyComplete else { return false }
+      return visible.lowerBound < rendered.minY || visible.upperBound > rendered.maxY
+    }
+  }
+
   /// Redraws a very tall wrapped row's text when the part on screen has left the window it drew.
   func revealText(_ visible: Range<CGFloat>, content: RowContent, renderer: DiffRenderer, typeset: (TypesetCache.Key) -> TypesetLine?) {
     for side in DiffSide.allCases {

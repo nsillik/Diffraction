@@ -73,6 +73,7 @@ extension DiffDocumentView {
     wrapGeneration += 1
     wrapTask?.cancel()
     wrapTask = nil
+    filesLoadedWhileCounting = []
     wrapCache.removeAll(keepingCapacity: true)
     guard wrapsLines else {
       lineCounts = []
@@ -97,6 +98,13 @@ extension DiffDocumentView {
       guard let self, !Task.isCancelled, self.wrapGeneration == generation else { return }
       self.wrapTask = nil
       self.lineCounts = counts
+      // Text that arrived meanwhile is not in the snapshot.
+      let source = self.wrapSource()
+      for file in self.filesLoadedWhileCounting where file < source.sides.count {
+        let rows = self.model.document.files[file].rows
+        for (offset, count) in source.lineCounts(in: rows).enumerated() { self.lineCounts[rows.lowerBound + offset] = count }
+      }
+      self.filesLoadedWhileCounting = []
       self.applyLineCounts()
     }
   }
@@ -105,11 +113,12 @@ extension DiffDocumentView {
   func rewrap(file fileIndex: Int) {
     guard wrapsLines, model.document.files.indices.contains(fileIndex) else { return }
     let rows = model.document.files[fileIndex].rows
-    guard rows.count <= Self.wrapRowsCountedAtOnce, lineCounts.count == model.document.rows.count, wrapTask == nil
-    else {
+    guard rows.count <= Self.wrapRowsCountedAtOnce, lineCounts.count == model.document.rows.count else {
       rewrap()
       return
     }
+    // The count running off the main actor has this file's old text, so it is counted again when that lands.
+    if wrapTask != nil { filesLoadedWhileCounting.insert(fileIndex) }
     let counts = wrapSource().lineCounts(in: rows)
     var changed = false
     for (offset, row) in rows.enumerated() where lineCounts[row] != counts[offset] {

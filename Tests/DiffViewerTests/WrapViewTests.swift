@@ -171,6 +171,34 @@ import Testing
     #expect(view.wrapTask == nil)
   }
 
+  /// A file whose text arrives while the rest are counted off the main actor keeps its counts when that count
+  /// lands, though its text is not in the count's snapshot.
+  @Test func textThatArrivesWhileCountingIsCountedToo() async throws {
+    let (long, content) = Self.longDocument(lines: DiffDocumentView.wrapRowsCountedAtOnce + 500)
+    var builder = DiffDocumentBuilder(comparison: Fixture.comparison)
+    let side = FileSide(path: "long.swift", mode: .regular, blob: content.id, lineCount: long.files[0].new!.lineCount)
+    builder.appendTextFile(
+      status: .modified, old: side, new: side,
+      hunks: [.init(oldStart: 1, oldCount: side.lineCount, newStart: 1, newCount: side.lineCount, lines: Array(repeating: .context, count: side.lineCount))])
+    builder.appendTextFile(
+      status: .added, old: nil, new: FileSide(path: "z.swift", mode: .regular, blob: Self.new.id, lineCount: 1),
+      hunks: [.init(oldStart: 0, oldCount: 0, newStart: 1, newCount: 1, lines: [.added])])
+    let document = builder.build()
+    let (model, scrollView, _) = makeView(document, contents: [content, Self.new], wraps: false)
+    await model.settle()
+    let view = scrollView.diffView
+    let last = document.files[1].rows.upperBound - 1
+    #expect(model.text(file: 1, side: .new).content == nil)
+
+    scrollView.wrapsLines = true
+    let task = try #require(view.wrapTask)
+    await model.ensureText(files: [1], side: .new)
+    await task.value
+
+    #expect(view.layout.height(of: last) == view.metrics.lineHeight * CGFloat(view.content(forRow: last).new!.text.wrap!.lineCount))
+    #expect(view.layout.height(of: last) > view.metrics.lineHeight)
+  }
+
   /// Going to a match deep in a wrapped line scrolls to its visual line, not to the row's top.
   @Test func goingToAMatchShowsItsVisualLine() async throws {
     let content = FileContent(

@@ -70,6 +70,8 @@ final class DiffDocumentView: NSView {
   var wrapGeneration = 0
   /// Wrapped lines drawn or hit-tested, by text and columns.
   var wrapCache: [WrapKey: WrappedLine] = [:]
+  /// Files whose text arrived while the rows were counted off the main actor, counted again when it is done.
+  var filesLoadedWhileCounting: Set<Int> = []
 
   /// After a font change, the row being read and how far below the reading line it sits. Threads take their
   /// new heights after the change, so the place is held while they grow, until the reader scrolls or moves the
@@ -325,7 +327,7 @@ final class DiffDocumentView: NSView {
       // A kept row can still show new line numbers, after lines were inserted above it in its file.
       if existing == nil || forceUpdate || moved {
         update(view)
-      } else if frame.height > DiffRenderer.maximumWholeTextHeight {
+      } else if frame.height > DiffRenderer.maximumWholeTextHeight, view.needsTextReveal(visibleSpan(ofRow: index)) {
         // A very tall wrapped row draws the part near the viewport, which scrolling moves.
         view.revealText(
           visibleSpan(ofRow: index), content: content(forRow: index), renderer: renderer, typeset: typesetLine)
