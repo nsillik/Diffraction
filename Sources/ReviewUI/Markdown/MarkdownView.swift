@@ -186,12 +186,28 @@ public struct InlineCodeText: View {
   }
 
   public var body: some View {
-    if Self.hasCode(text) {
+    if Self.drawsTint(text) {
       let padding = Self.padding(scale: scale)
       Self.text(text, padding: padding).textRenderer(InlineCodeRenderer(padding: padding))
     } else {
+      // No code, or more than any real comment has: the code is still monospaced, without the tint.
       Text(text)
     }
+  }
+
+  /// Text with more code runs than this draws them without the tint. Comment text is untrusted, and each run
+  /// is a `Text` of its own, so the count is bounded as the parser's nesting is (see docs/agentic-features.md,
+  /// "Markdown").
+  static let maximumTintedRuns = 200
+
+  /// Whether the text has code to tint, and few enough runs of it.
+  static func drawsTint(_ text: AttributedString) -> Bool {
+    var count = 0
+    for run in text.runs where run.inlinePresentationIntent?.contains(.code) == true {
+      count += 1
+      if count > maximumTintedRuns { return false }
+    }
+    return count > 0
   }
 
   /// The space beside inline code, 3 points at the standard size, scaled with the comment text.
@@ -206,17 +222,33 @@ public struct InlineCodeText: View {
   /// The text, with each code run tagged for the renderer and `padding` of space before and after it.
   static func text(_ text: AttributedString, padding: CGFloat) -> Text {
     let segments = segments(text)
-    var result = Text(verbatim: "")
-    for (index, segment) in segments.enumerated() {
+    let parts = segments.enumerated().map { index, segment -> Text in
       var piece = segment.text
       let nextIsCode = index + 1 < segments.count && segments[index + 1].isCode
       if segment.isCode || nextIsCode, let last = piece.characters.indices.last {
         piece[last...].kern = padding
       }
       let part = Text(piece)
-      result = Text("\(result)\(segment.isCode ? part.customAttribute(InlineCodeRun()) : part)")
+      return segment.isCode ? part.customAttribute(InlineCodeRun()) : part
     }
-    return result
+    return joined(parts[...])
+  }
+
+  /// Joins texts in halves, so the result nests only about log₂ n deep. SwiftUI resolves nested texts
+  /// recursively, on the main thread.
+  static func joined(_ parts: ArraySlice<Text>) -> Text {
+    switch parts.count {
+    case 0: return Text(verbatim: "")
+    case 1: return parts[parts.startIndex]
+    default:
+      let middle = parts.startIndex + parts.count / 2
+      return Text("\(joined(parts[..<middle]))\(joined(parts[middle...]))")
+    }
+  }
+
+  /// How deep ``joined(_:)`` nests `count` parts.
+  static func depth(joining count: Int) -> Int {
+    count <= 1 ? 0 : 1 + depth(joining: count - count / 2)
   }
 
   /// The text split where it goes in or out of code, in order.
@@ -245,8 +277,12 @@ struct InlineCodeRenderer: TextRenderer {
 
   func draw(layout: Text.Layout, in context: inout GraphicsContext) {
     for line in layout {
+      let lineStart = line.typographicBounds.rect.minX
       for run in line where run[InlineCodeRun.self] != nil {
-        context.fill(Self.background(for: run.typographicBounds.rect, padding: padding), with: .color(Self.fill))
+        let rect = run.typographicBounds.rect
+        // Code that starts a line has no space before it, so its tint starts at the text's edge.
+        let leading = rect.minX - padding < lineStart ? 0 : padding
+        context.fill(Self.background(for: rect, padding: leading), with: .color(Self.fill))
       }
       for run in line { context.draw(run) }
     }

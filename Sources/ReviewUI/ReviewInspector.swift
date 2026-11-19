@@ -169,10 +169,18 @@ struct InspectorRow: View {
     .accessibilityElement(children: isOpen ? .contain : .combine)
   }
 
-  /// The comment's first line of text, without Markdown markers once it has been parsed, and with its inline
-  /// code styled.
+  /// A parsed comment's first line, with its inline code styled. A click on the row selects the thread, so
+  /// links are text here.
+  static func preview(_ content: MarkdownContent) -> AttributedString {
+    var line = content.firstLine
+    line.link = nil
+    return line
+  }
+
+  /// The comment's first line of text, without Markdown markers once it has been parsed, with its inline code
+  /// styled and its links as text.
   private var firstLine: AttributedString {
-    if let content = MarkdownCache.shared.content(for: thread.comment.body) { return content.firstLine }
+    if let content = MarkdownCache.shared.content(for: thread.comment.body) { return Self.preview(content) }
     let text = thread.comment.body
     return AttributedString(text.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? "")
   }

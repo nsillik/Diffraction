@@ -69,6 +69,52 @@ import Testing
     #expect(MarkdownContent(parsing: "").firstLine == AttributedString())
   }
 
+  /// Comment text is untrusted. The most code spans the parser's limits let through, 64,000 in 256 KB, are laid
+  /// out on the main thread without a tint, and without nesting a `Text` per span.
+  @Test func theMostCodeSpansTheLimitsAllowAreLaidOutOnTheMainThread() async throws {
+    let body = String(repeating: "`a` ", count: 64_000)
+    #expect(MarkdownContent.isSafeToParse(body))
+    let content = await MarkdownContent.parse(body)
+    guard case let .paragraph(text) = try #require(content.blocks.first) else {
+      Issue.record("Expected a paragraph")
+      return
+    }
+    #expect(InlineCodeText.segments(text).filter(\.isCode).count == 64_000)
+    #expect(!InlineCodeText.drawsTint(text))
+
+    let hosting = NSHostingView(rootView: InlineCodeText(text).frame(width: 600))
+    hosting.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+    hosting.layoutSubtreeIfNeeded()
+    #expect(hosting.fittingSize.height > 400)
+  }
+
+  /// Up to the cap the tint is drawn, and the texts are joined in halves, nine deep at most.
+  @Test func textsAtTheCapAreTintedAndJoinedShallowly() throws {
+    let atCap = try paragraph(String(repeating: "`a` ", count: InlineCodeText.maximumTintedRuns))
+    let overCap = try paragraph(String(repeating: "`a` ", count: InlineCodeText.maximumTintedRuns + 1))
+    #expect(InlineCodeText.drawsTint(atCap))
+    #expect(!InlineCodeText.drawsTint(overCap))
+
+    let segments = InlineCodeText.segments(atCap).count
+    #expect(InlineCodeText.depth(joining: segments) <= 9)
+    #expect(InlineCodeText.depth(joining: 1) == 0 && InlineCodeText.depth(joining: 2) == 1)
+
+    let hosting = NSHostingView(rootView: InlineCodeText(atCap).frame(width: 600))
+    hosting.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+    hosting.layoutSubtreeIfNeeded()
+    #expect(hosting.fittingSize.height > 0)
+  }
+
+  /// A click on an inspector row selects the thread, so a link in its preview is text.
+  @Test func theInspectorsPreviewHasNoLiveLinks() {
+    let content = MarkdownContent(parsing: "See [the docs](https://example.com) and `code`.")
+    #expect(content.firstLine.runs.contains { $0.link != nil })
+    let preview = InspectorRow.preview(content)
+    #expect(!preview.runs.contains { $0.link != nil })
+    #expect(InlineCodeText.hasCode(preview))
+    #expect(String(preview.characters) == String(content.firstLine.characters))
+  }
+
   /// The pixels of a view drawn at a fixed size, light.
   func render(_ view: some View) -> Data? {
     let hosting = NSHostingView(rootView: view.font(.system(size: 13)).frame(width: 360, height: 40, alignment: .topLeading))
