@@ -37,7 +37,9 @@ The user decided on 2026-11-15 that comments render Markdown in v1, because agen
 
 - Supported: paragraphs, emphasis, strong, strikethrough, inline code, fenced code blocks in a monospaced font, lists and task lists, block quotes, headings, tables, and links.
 - A single newline breaks the line, as in GitHub comments, rather than joining lines as CommonMark does.
-- Code blocks are not syntax coloured yet.
+- Code blocks are not syntax coloured yet. They have a tinted background and a hairline border.
+- Inline code is drawn as on GitHub: monospaced, on a faint, rounded tint with a little space on either side (issue #45). The tint is the quaternary label colour, so it reads in light and dark. The space and the corners scale with the comment text size. It shows in threads in the diff, threads opened in the inspector, and the inspector's one-line preview of each comment.
+- A `TextRenderer` draws the tint behind each code run, and the space is kerning, so the message stays one `Text`. It wraps as before, a code run that wraps is tinted on each line, and selecting and copying give exactly the characters typed.
 
 Comment text is untrusted, because agents write it.
 

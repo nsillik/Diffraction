@@ -98,10 +98,10 @@ struct MarkdownBlockView: View {
   var body: some View {
     switch block {
     case let .paragraph(text):
-      Text(display(text))
+      InlineCodeText(display(text))
         .fixedSize(horizontal: false, vertical: true)
     case let .heading(level, text):
-      Text(display(text))
+      InlineCodeText(display(text))
         .commentFont(size: level <= 1 ? 15 : level == 2 ? 13 : 11, weight: .bold)
         .fixedSize(horizontal: false, vertical: true)
     case let .code(_, text):
@@ -114,6 +114,7 @@ struct MarkdownBlockView: View {
       .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(RoundedRectangle(cornerRadius: 5).fill(.quaternary.opacity(0.6)))
+      .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
     case let .quote(blocks):
       HStack(alignment: .top, spacing: 8) {
         RoundedRectangle(cornerRadius: 1.5).fill(.tertiary).frame(width: 3)
@@ -132,12 +133,12 @@ struct MarkdownBlockView: View {
     case let .table(table):
       Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
         GridRow {
-          ForEach(Array(table.header.enumerated()), id: \.offset) { _, cell in Text(display(cell)).bold() }
+          ForEach(Array(table.header.enumerated()), id: \.offset) { _, cell in InlineCodeText(display(cell)).bold() }
         }
         Divider()
         ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
           GridRow {
-            ForEach(Array(row.enumerated()), id: \.offset) { _, cell in Text(display(cell)) }
+            ForEach(Array(row.enumerated()), id: \.offset) { _, cell in InlineCodeText(display(cell)) }
           }
         }
       }
@@ -167,4 +168,97 @@ struct MarkdownBlockView: View {
     }
     return text
   }
+}
+
+/// Text whose inline code is drawn as on GitHub: monospaced, on a tinted, rounded background a little wider
+/// than the code (issue #45).
+///
+/// SwiftUI draws the `.code` intent only as a monospaced font. A `TextRenderer` draws the background behind
+/// each code run, so the text stays one `Text`: it wraps, a run that wraps gets a background on each line,
+/// and selecting and copying give exactly the characters. The padding is extra kerning, after the character
+/// before the code and after the code's last character, so the background never covers the spaces beside it.
+public struct InlineCodeText: View {
+  let text: AttributedString
+  @Environment(\.commentTextScale) private var scale
+
+  public init(_ text: AttributedString) {
+    self.text = text
+  }
+
+  public var body: some View {
+    if Self.hasCode(text) {
+      let padding = Self.padding(scale: scale)
+      Self.text(text, padding: padding).textRenderer(InlineCodeRenderer(padding: padding))
+    } else {
+      Text(text)
+    }
+  }
+
+  /// The space beside inline code, 3 points at the standard size, scaled with the comment text.
+  static func padding(scale: CGFloat) -> CGFloat {
+    (3 * scale).rounded()
+  }
+
+  static func hasCode(_ text: AttributedString) -> Bool {
+    text.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true }
+  }
+
+  /// The text, with each code run tagged for the renderer and `padding` of space before and after it.
+  static func text(_ text: AttributedString, padding: CGFloat) -> Text {
+    let segments = segments(text)
+    var result = Text(verbatim: "")
+    for (index, segment) in segments.enumerated() {
+      var piece = segment.text
+      let nextIsCode = index + 1 < segments.count && segments[index + 1].isCode
+      if segment.isCode || nextIsCode, let last = piece.characters.indices.last {
+        piece[last...].kern = padding
+      }
+      let part = Text(piece)
+      result = Text("\(result)\(segment.isCode ? part.customAttribute(InlineCodeRun()) : part)")
+    }
+    return result
+  }
+
+  /// The text split where it goes in or out of code, in order.
+  static func segments(_ text: AttributedString) -> [(text: AttributedString, isCode: Bool)] {
+    var segments: [(text: AttributedString, isCode: Bool)] = []
+    for run in text.runs {
+      let isCode = run.inlinePresentationIntent?.contains(.code) == true
+      let piece = AttributedString(text[run.range])
+      if let last = segments.last, last.isCode == isCode {
+        segments[segments.count - 1].text += piece
+      } else {
+        segments.append((piece, isCode))
+      }
+    }
+    return segments
+  }
+}
+
+/// Marks a run of inline code for ``InlineCodeRenderer``.
+struct InlineCodeRun: TextAttribute {}
+
+/// Draws a tinted, rounded background behind each run of inline code, then the text.
+struct InlineCodeRenderer: TextRenderer {
+  /// The space ``InlineCodeText`` leaves before the code, and after it inside the run.
+  var padding: CGFloat
+
+  func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+    for line in layout {
+      for run in line where run[InlineCodeRun.self] != nil {
+        context.fill(Self.background(for: run.typographicBounds.rect, padding: padding), with: .color(Self.fill))
+      }
+      for run in line { context.draw(run) }
+    }
+  }
+
+  /// The background behind a code run: out into the space left before it, and to the run's end, which
+  /// includes the space after its last character.
+  static func background(for rect: CGRect, padding: CGFloat) -> Path {
+    let box = CGRect(x: rect.minX - padding, y: rect.minY, width: rect.width + padding, height: rect.height)
+    return Path(roundedRect: box, cornerRadius: (rect.height * 0.22).rounded())
+  }
+
+  /// A faint tint of the text colour, so it reads in light and dark and on a selected row.
+  static let fill = Color(nsColor: .quaternaryLabelColor)
 }

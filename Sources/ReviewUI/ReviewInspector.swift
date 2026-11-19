@@ -143,7 +143,7 @@ struct InspectorRow: View {
         if thread.comment.isDraft { Badge(text: "Draft", color: .secondary) }
         if let status = thread.anchor?.status, status != .current { Badge(anchor: status) }
       }
-      Text(firstLine)
+      InlineCodeText(firstLine)
         .font(.callout)
         .lineLimit(2)
       if !thread.thread.replies.isEmpty {
@@ -169,9 +169,11 @@ struct InspectorRow: View {
     .accessibilityElement(children: isOpen ? .contain : .combine)
   }
 
-  /// The comment's first line of text, without Markdown markers once it has been parsed.
-  private var firstLine: String {
-    let text = MarkdownCache.shared.content(for: thread.comment.body)?.plainText ?? thread.comment.body
-    return text.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
+  /// The comment's first line of text, without Markdown markers once it has been parsed, and with its inline
+  /// code styled.
+  private var firstLine: AttributedString {
+    if let content = MarkdownCache.shared.content(for: thread.comment.body) { return content.firstLine }
+    let text = thread.comment.body
+    return AttributedString(text.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? "")
   }
 }
