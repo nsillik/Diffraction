@@ -315,13 +315,48 @@ final class WindowReviewModel {
   /// Whether Send to Agent can send now: there is something new for the agent.
   var canSend: Bool { !isSending && hasUnsentFeedback }
 
-  /// Whether the agent has the review and has not finished it: sent threads are open, and the user has
-  /// nothing new for it. The toolbar then shows Send to Agent disabled, and Review › Send Again can repeat the
-  /// latest round's prompt.
-  var isWaitingForAgent: Bool { hasFeedback && !hasUnsentFeedback && rounds.last != nil }
+  /// Open sent threads with nothing new from the user, which are the agent's to work on or answer.
+  private var sentOpenThreads: [ThreadModel] {
+    guard !hasUnsentFeedback, rounds.last != nil else { return [] }
+    return threads.filter { !$0.comment.isDraft && $0.comment.status == .open }
+  }
 
-  /// Whether Review › Send Again can deliver the latest round's prompt again.
-  var canSendAgain: Bool { !isSending && problem == nil && isWaitingForAgent }
+  /// Whether the agent has the review and has not finished it: an open sent thread's latest message is the
+  /// user's, and the user has nothing new for it. The toolbar then shows Send to Agent disabled, and
+  /// Review › Send Again can repeat the latest round's prompt.
+  var isWaitingForAgent: Bool {
+    sentOpenThreads.contains { $0.thread.replies.last?.author != .agent }
+  }
+
+  /// Open sent threads the agent answered and left open, such as with a question, so it is the user's turn
+  /// in them: reply to send more, or resolve them. Empty while the user has something new to send.
+  var threadsAnsweredByAgent: [CommentID] {
+    sentOpenThreads.filter { $0.thread.replies.last?.author == .agent }.map(\.id)
+  }
+
+  /// Whether Review › Send Again can deliver the latest round's prompt again: sent threads are open, and
+  /// nothing new is drafted.
+  var canSendAgain: Bool { !isSending && problem == nil && !sentOpenThreads.isEmpty }
+
+  /// What the inspector's summary says about the agent's turn, such as "sent in round 2, waiting for the
+  /// agent" or "the agent answered c3".
+  var agentStatus: String? {
+    var parts: [String] = []
+    if isWaitingForAgent, let round = rounds.last { parts.append("sent in round \(round.number), waiting for the agent") }
+    let answered = threadsAnsweredByAgent
+    if !answered.isEmpty { parts.append("the agent answered \(Self.list(answered.map(\.description)))") }
+    return parts.isEmpty ? nil : parts.joined(separator: ", ")
+  }
+
+  /// "c1", "c1 and c2", or "c1, c2, and c3".
+  static func list(_ items: [String]) -> String {
+    switch items.count {
+    case 0: ""
+    case 1: items[0]
+    case 2: "\(items[0]) and \(items[1])"
+    default: items.dropLast().joined(separator: ", ") + ", and " + items[items.count - 1]
+    }
+  }
 
   /// Whether the review lets the user approve now: no sent thread is open, and no draft is on a line or file.
   /// A draft review comment goes with the approval as its note. With no review yet, approving starts one, as

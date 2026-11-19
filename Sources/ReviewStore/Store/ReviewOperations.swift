@@ -227,12 +227,14 @@ extension ReviewStore {
     let body = try Self.validBody(body)
     @Dependency(\.date.now) var now
     try await write { db in
-      guard try Comment.find(id).where({ $0.author.eq(Author.user) }).fetchOne(db) != nil else {
+      guard let comment = try Comment.find(id).where({ $0.author.eq(Author.user) }).fetchOne(db) else {
         throw StoreError.commentNotFound(id)
       }
+      // Editing a sent comment changes what the agent was asked, so the next round sends it (issue #46).
       try Comment.find(id).update {
         $0.body = body
         $0.updatedAt = now
+        if !comment.isDraft { $0.hasUnsentFollowUp = true }
       }
       .execute(db)
     }

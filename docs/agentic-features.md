@@ -80,7 +80,7 @@ See [user experience](ux.md#adding-a-comment) for the ways to start one.
 - Resolve and Reopen are in the thread's header. A resolved thread collapses, and reopening expands it.
 - The user can reply to a thread once it is sent. Replies take effect at once.
 - The user's reply to an addressed or resolved thread reopens it, as on GitHub, so Send to Agent turns on and the next prompt counts it (issue #36).
-- A reply in a sent thread, or Reopen, is a follow-up. The comment's `hasUnsentFollowUp` records it until the next round, which sends it as it sends drafts (issue #46).
+- A reply in a sent thread, Reopen, or an edit of a sent comment is a follow-up. The comment's `hasUnsentFollowUp` records it until the next round, which sends it as it sends drafts (issue #46).
 - The user can edit their own comment and delete a thread from the thread's menu. Deleting asks first, because it also deletes the replies.
 - A thread updates in place when an agent replies from another process. What the user is typing in it is kept.
 
@@ -384,7 +384,8 @@ The comment store and CLI are the same for all three targets.
 
 - **Send to Agent** is the toolbar's prominent button and the Review menu's item (⌥⌘S). It shows while the review has a draft or an open thread. With neither, it becomes **Approve** (see [Approving](#approving)).
 - It is enabled only when there is something the agent has not been sent: a draft, or a reply or reopen in a sent thread since the latest round (issue #46). After a send, the open threads are the agent's to work on, so the button stays Send to Agent but disabled, drawn plain bordered. Its help and the inspector's summary say the review was sent and is waiting for the agent. When the agent has addressed every thread, it becomes Approve.
-- **Review › Send Again**, in the menu only, delivers the latest round's prompt again, pushed or copied as Send does, without a new round. It is enabled while sent threads are open and nothing new is drafted, such as when the agent missed a push or its session was restarted. The round records how it was delivered this time, and the footer says "Round 2 sent again to …". An approval whose note is still open repeats the approval's message.
+- An open thread whose latest message is the agent's, such as a question it replied with `addressed: false`, is the user's turn. When every open sent thread is like that, nothing says "waiting for the agent". The summary says "the agent answered c1", and the help says "The agent replied in c1 and left it open. Reply to send more, or resolve it."
+- **Review › Send Again**, in the menu only, delivers the latest round's prompt again, pushed or copied as Send does, without a new round. It is enabled while sent threads are open and nothing new is drafted, such as when the agent missed a push or its session was restarted. The round records how it was delivered this time, and the footer says "Round 2 sent again to …", even when the round was picked up before, since a round keeps its first pickup. An approval whose note is still open repeats the approval's message.
 - Sending closes a round in one transaction: it records the time and HEAD, and the draft comments join it. HEAD is read at send, since the agent may have committed since the window loaded. Milestone 3 adds the round's snapshot (see [Snapshots](#snapshots)).
 - While a send is in flight the button is disabled, so a double press cannot make an empty second round.
 - The prompt above is then copied, with the review's id and its number of open sent comments. `AgentPrompt` in the review store builds it.

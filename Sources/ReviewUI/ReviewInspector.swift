@@ -9,8 +9,8 @@ public struct ReviewInspector: View {
   /// The review's rounds, newest first.
   let rounds: [RoundSummary]
   let problem: String?
-  /// The round the agent is working on, while the user has nothing new to send it (issue #46).
-  let waitingRound: Int?
+  /// Whose turn it is in the sent threads, such as "sent in round 2, waiting for the agent" (issue #46).
+  let agentStatus: String?
   let select: (ThreadModel) -> Void
   let commentOnReview: () -> Void
   /// The diff's text scale, for a thread opened here. The list itself follows the system's text size.
@@ -18,11 +18,11 @@ public struct ReviewInspector: View {
   @State private var opened: Set<CommentID> = []
 
   public init(
-    threads: [ThreadModel], rounds: [RoundSummary] = [], problem: String?, waitingRound: Int? = nil,
+    threads: [ThreadModel], rounds: [RoundSummary] = [], problem: String?, agentStatus: String? = nil,
     threadTextScale: CGFloat = 1, select: @escaping (ThreadModel) -> Void, commentOnReview: @escaping () -> Void
   ) {
     self.threads = threads
-    self.waitingRound = waitingRound
+    self.agentStatus = agentStatus
     self.threadTextScale = threadTextScale
     self.rounds = rounds
     self.problem = problem
@@ -83,7 +83,7 @@ public struct ReviewInspector: View {
     var parts = ["\(threads.count) \(threads.count == 1 ? "thread" : "threads")", "\(open) open"]
     if drafts > 0 { parts.append("\(drafts) \(drafts == 1 ? "draft" : "drafts")") }
     if outdated > 0 { parts.append("\(outdated) outdated") }
-    if let waitingRound { parts.append("sent in round \(waitingRound), waiting for the agent") }
+    if let agentStatus { parts.append(agentStatus) }
     // Rounds are newest first. An approval stands until the next round, or until the user reopens a thread
     // from before it; the approval's own notes are open by design.
     if let latest = rounds.first, latest.approved,

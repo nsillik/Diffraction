@@ -36,11 +36,18 @@ extension ReviewOperationsTests {
     #expect(reopened.status == .open && reopened.hasUnsentFollowUp)
   }
 
+  @Test func editingASentCommentIsAFollowUp() async throws {
+    let (_, comment) = try await sentComment()
+    try await store.editComment(comment.id, body: "Rename this to total.")
+    #expect(try await store.comment(comment.id).hasUnsentFollowUp == true)
+  }
+
   @Test func aReplyToADraftIsNotAFollowUp() async throws {
     let review = try await store.startReview(for: .sample, base: sampleBase)
     let draft = try await store.addComment(.review, body: "Rename this.", to: review)
     _ = try await store.reply(to: draft.id, body: "And the test.", by: .user)
 
+    try await store.editComment(draft.id, body: "Rename this and the test.")
     // The draft goes with the next round anyway.
     #expect(try await store.comment(draft.id).hasUnsentFollowUp == false)
   }

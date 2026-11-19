@@ -40,7 +40,7 @@ struct ComparisonWindowView: View {
         if let review = model.review {
           ReviewInspector(
             threads: review.threads, rounds: review.roundSummaries, problem: review.problem,
-            waitingRound: review.isWaitingForAgent ? review.rounds.last?.number : nil,
+            agentStatus: review.agentStatus,
             // A thread opened in the inspector follows the diff's text size; the list follows the system's.
             threadTextScale: DiffFont(size: CGFloat(diffTextSize)).scale,
             select: { thread in
@@ -437,6 +437,8 @@ extension SidebarView {
       again
       ? "Round \(round)\(approval ? "'s approval" : "") sent again to \(session)."
       : approval ? "Round \(round) approved and sent to \(session)." : "Round \(round) sent to \(session)."
+    // A round keeps its first pickup, so after Send Again the footer says it was sent again, not picked up.
+    let state = again && state == .pickedUp ? .sent : state
     switch state {
     case .pickedUp?: return "Round \(round) was picked up by \(session)."
     case .waitingOnPermission?:
@@ -829,6 +831,26 @@ struct PrimaryReviewButton: View {
   var isEnabled: Bool { isApprove ? canApprove : review?.canSend == true }
   /// Sent, and the agent has not finished: nothing new to send (issue #46).
   var isWaiting: Bool { !isApprove && review?.isWaitingForAgent == true }
+  /// The threads the agent answered and left open, while nothing else is with it: the user's turn.
+  var answered: [String] {
+    guard !isApprove, !isWaiting else { return [] }
+    return review?.threadsAnsweredByAgent.map(\.description) ?? []
+  }
+
+  /// The button's help, which says what to do while it is disabled.
+  var help: String {
+    if isApprove {
+      return "Approve the changes: records a round with nothing more to do and tells your agent, or copies the message"
+    }
+    if isWaiting {
+      return "Sent, and waiting for the agent. Comment, reply, or reopen a thread to send more. Review › Send Again repeats the last prompt."
+    }
+    if !answered.isEmpty {
+      let threads = WindowReviewModel.list(answered)
+      return "The agent replied in \(threads) and left \(answered.count == 1 ? "it" : "them") open. Reply to send more, or resolve \(answered.count == 1 ? "it" : "them")."
+    }
+    return "Send the review: pushes a prompt that points your agent at it, or copies it"
+  }
 
   var body: some View {
     let button = Button(action: action) {
@@ -836,12 +858,7 @@ struct PrimaryReviewButton: View {
         .labelStyle(.titleAndIcon)
     }
     .disabled(!isEnabled)
-    .help(
-      isApprove
-        ? "Approve the changes: records a round with nothing more to do and tells your agent, or copies the message"
-        : isWaiting
-          ? "Sent, and waiting for the agent. Comment, reply, or reopen a thread to send more. Review › Send Again repeats the last prompt."
-          : "Send the review: pushes a prompt that points your agent at it, or copies it")
+    .help(help)
     if isEnabled {
       button.buttonStyle(.borderedProminent)
     } else {

@@ -33,6 +33,8 @@ extension WindowReviewModelTests {
     #expect(button(review).isApprove == false)
     #expect(button(review).isEnabled == false)
     #expect(button(review).isWaiting)
+    #expect(review.agentStatus == "sent in round 1, waiting for the agent")
+    #expect(button(review).help.hasPrefix("Sent, and waiting for the agent."))
 
     // A new draft is something new.
     review.commentOnReview()
@@ -104,6 +106,73 @@ extension WindowReviewModelTests {
     #expect(button(review).isEnabled)
   }
 
+  /// The agent asked a question and left the thread open, so it is the user's turn, not the agent's.
+  @Test func anAnsweredThreadIsTheUsersTurn() async throws {
+    let (review, observer) = try await reviewWithADraft()
+    defer { observer.cancel() }
+    await review.sendToAgent { "abc" }
+    await waitUntil { review.isWaitingForAgent }
+    let thread = try #require(review.threads.first)
+
+    _ = try await store.reply(
+      to: thread.id, body: "By feature or by type?", by: .agent(session: nil))
+    await waitUntil { thread.thread.replies.count == 1 }
+
+    #expect(!review.isWaitingForAgent)
+    #expect(review.threadsAnsweredByAgent == [thread.id])
+    #expect(review.agentStatus == "the agent answered c1")
+    #expect(!review.canSend)
+    #expect(!button(review).isWaiting)
+    #expect(button(review).help == "The agent replied in c1 and left it open. Reply to send more, or resolve it.")
+    // The decision for #46: Send Again stays available while sent threads are open.
+    #expect(review.canSendAgain)
+
+    // The user's answer is something new.
+    thread.replyDraft = "By feature."
+    await thread.replyTapped()
+    await waitUntil { review.canSend }
+    #expect(review.threadsAnsweredByAgent.isEmpty)
+    #expect(review.agentStatus == nil)
+  }
+
+  /// With one thread still with the agent and another answered, both are said, and the button waits.
+  @Test func answeredAndWaitingThreadsAreBothSaid() async throws {
+    let (review, observer) = try await reviewWithADraft()
+    defer { observer.cancel() }
+    review.commentOnReview()
+    let composer = try #require(review.composers.first)
+    composer.text = "Also update the docs."
+    await composer.submitTapped()
+    await waitUntil { review.threads.count == 2 }
+    await review.sendToAgent { "abc" }
+    await waitUntil { review.isWaitingForAgent }
+
+    let first = review.threads[0]
+    _ = try await store.reply(to: first.id, body: "By feature or by type?", by: .agent(session: nil))
+    await waitUntil { first.thread.replies.count == 1 }
+    #expect(review.agentStatus == "sent in round 1, waiting for the agent, the agent answered c1")
+    #expect(button(review).isWaiting)
+
+    let second = review.threads[1]
+    _ = try await store.reply(to: second.id, body: "Which docs?", by: .agent(session: nil))
+    await waitUntil { second.thread.replies.count == 1 }
+    #expect(review.agentStatus == "the agent answered c1 and c2")
+    #expect(button(review).help == "The agent replied in c1 and c2 and left them open. Reply to send more, or resolve them.")
+    #expect(WindowReviewModel.list(["c1", "c2", "c3"]) == "c1, c2, and c3")
+  }
+
+  /// Editing a sent comment changes what the agent was asked, so it can be sent.
+  @Test func editingASentCommentCanBeSent() async throws {
+    let (review, observer) = try await reviewWithADraft()
+    defer { observer.cancel() }
+    await review.sendToAgent { "abc" }
+    await waitUntil { review.isWaitingForAgent }
+
+    try await store.editComment(try #require(review.threads.first).id, body: "Split it by feature.")
+    await waitUntil { review.canSend }
+    #expect(!review.isWaitingForAgent)
+  }
+
   @Test func sendAgainCopiesTheLatestRoundsPromptWithoutANewRound() async throws {
     let (review, observer) = try await reviewWithADraft()
     defer { observer.cancel() }
@@ -147,6 +216,12 @@ extension WindowReviewModelTests {
     #expect(
       SidebarView.pushedText(round: 1, session: "fix auth", state: .sent, again: true)
         == "Round 1 sent again to fix auth.")
+    // The round keeps its first pickup, so the footer still says it was sent again.
+    #expect(
+      SidebarView.pushedText(round: 1, session: "fix auth", state: .pickedUp, again: true)
+        == "Round 1 sent again to fix auth.")
+    #expect(
+      SidebarView.pushedText(round: 1, session: "fix auth", state: .pickedUp) == "Round 1 was picked up by fix auth.")
   }
 
   /// An approval's note is a sent thread the agent works on, so Send Again repeats the approval's message.

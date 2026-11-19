@@ -191,6 +191,8 @@ enum DevelopmentDriver {
       "Session button: \(review.targetDescription)",
       "Prominent button: \(button.isApprove ? "Approve" : "Send to Agent"), \(button.isEnabled ? "enabled, prominent" : "disabled, plain bordered")\(button.isWaiting ? ", waiting for the agent" : "")",
       "Send Again: \(review.canSendAgain ? "enabled" : "disabled")",
+      "Help: \(button.help)",
+      "Agent status: \(review.agentStatus ?? "none")",
       "App active: \(NSApp.isActive), window key: \(NSApp.keyWindow != nil)",
       "Mouse in window, from the top left: \(mouseInWindow())",
     ]
@@ -463,7 +465,7 @@ enum DevelopmentDriver {
     let view = NSHostingView(
       rootView: ReviewInspector(
         threads: review.threads, rounds: review.roundSummaries, problem: review.problem,
-        waitingRound: review.isWaitingForAgent ? review.rounds.last?.number : nil,
+        agentStatus: review.agentStatus,
         threadTextScale: DiffFont.current.scale, select: { _ in }, commentOnReview: {}
       )
       .frame(width: 300, height: 700))

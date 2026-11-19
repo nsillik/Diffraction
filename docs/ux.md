@@ -165,7 +165,7 @@ The diff updates automatically when the code changes, with no refresh banner.
 - "Send to agent" is the single prominent, tinted action. It pushes the prompt to the review's Claude Code session, or copies it (see [agentic features](agentic-features.md#live-push)), and its shortcut is ⌥⌘S.
 - With no draft and no open thread, it becomes **Approve**, with a checkmark, in the same place (see [agentic features](agentic-features.md#approving)). **Review › Approve Without Notifying** only records the approval, and **Review › Approve With Note** approves with a draft review comment as its note.
 - A disabled Send or Approve, such as while a send is in flight, is drawn as a plain bordered button, because the toolbar does not dim a prominent button's tint (issue #35).
-- After a send, Send to Agent stays disabled until there is something new: a draft, or a reply or reopen in a thread. Its help and the inspector's summary say the review was sent and is waiting for the agent. **Review › Send Again** repeats the latest round's prompt without a new round (issue #46).
+- After a send, Send to Agent stays disabled until there is something new: a draft, or a reply, reopen, or edit in a sent thread. Its help and the inspector's summary say the review was sent and is waiting for the agent, or, where the agent replied and left a thread open, that it answered and the user can reply or resolve. **Review › Send Again** repeats the latest round's prompt without a new round (issue #46).
 - The agent session button names the session Send pushes to, "Any Session Here", or "Copy Prompt". It opens a sheet to change it, as does **Review › Choose Agent Session…**.
 - The centre group collapses into the system overflow menu when the window narrows.
 

@@ -176,7 +176,7 @@ import SQLiteData
   public var createdAt: Date
   /// When the text was last edited. A status change does not count.
   public var updatedAt: Date
-  /// Whether the user replied in or reopened the sent thread after its latest round. The next round sends
+  /// Whether the user replied in, reopened, or edited the sent thread after its latest round. The next round sends
   /// that follow-up and clears this, as it takes drafts (issue #46).
   public var hasUnsentFollowUp = false
 
