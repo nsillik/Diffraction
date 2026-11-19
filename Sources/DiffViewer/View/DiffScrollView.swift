@@ -165,6 +165,18 @@ public final class DiffScrollView: NSScrollView {
     case let .fileHeader(file):
       guard layout.headerRows.indices.contains(file) else { return }
       scroll(toVisibleTop: layout.top(of: layout.headerRows[file]), forCommand: true)
+    case let .text(row, side, offset):
+      guard let span = diffView.textSpan(row: row, side: side, offset: offset) else {
+        self.reveal(.row(row))
+        return
+      }
+      let area = visibleArea
+      guard
+        let target = layout.scrollTarget(
+          revealingFrom: span.lowerBound, to: span.upperBound, viewportTop: area.minY, viewportHeight: area.height,
+          topObscured: diffView.metrics.rows.headerHeight, margin: diffView.metrics.lineHeight * 3)
+      else { return }
+      scroll(toVisibleTop: target, forCommand: true)
     case let .attachment(id):
       guard let frame = diffView.attachmentFrame(id) else { return }
       let area = visibleArea

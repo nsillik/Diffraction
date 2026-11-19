@@ -31,6 +31,15 @@ extension DiffDocumentView {
     return wrapped
   }
 
+  /// The vertical span of the visual line that holds a character of a wrapped row, in document coordinates.
+  /// Nil when the row's line on that side does not wrap.
+  func textSpan(row index: Int, side: DiffSide, offset: Int) -> Range<CGFloat>? {
+    guard index < layout.rowCount, let wrap = wrap(row: model.document.rows[index], side: side), wrap.lineCount > 1
+    else { return nil }
+    let top = layout.top(of: index) + CGFloat(wrap.visualLine(containing: offset)) * metrics.lineHeight
+    return top..<(top + metrics.lineHeight)
+  }
+
   /// A snapshot of what the counts depend on, for counting off the main actor.
   func wrapSource() -> WrapSource {
     let document = model.document

@@ -328,7 +328,9 @@ extension DiffViewModel {
     currentMatchKey = key(of: match)
     isExtendingLines = false
     let target = DiffNavigation.normalized(DiffCursor(row: match.row, side: match.side), in: document.rows, unified: isUnified)
-    setCursor(target, selection: nil, reveal: true)
+    setCursor(target, selection: nil, reveal: false)
+    // The match itself, which in a wrapped line can be far below the row's top.
+    view?.modelRequestsReveal(.text(row: match.row, side: match.side, offset: match.range.lowerBound))
     if previous != index || wasOnStop { view?.modelDidChangeSearch() }
   }
 

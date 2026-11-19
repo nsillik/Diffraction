@@ -432,7 +432,7 @@ final class DiffRenderer {
   }
 
   /// The parts of a range of the line on each visual line drawn, in the row's coordinates.
-  private func rects(
+  func rects(
     _ range: Range<Int>, visuals: [TypesetLine.VisualLine], line: TypesetLine, minimumWidth: CGFloat = 0
   ) -> [CGRect] {
     visuals.compactMap { visual in
