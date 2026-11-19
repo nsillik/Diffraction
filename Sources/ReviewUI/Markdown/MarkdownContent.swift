@@ -37,6 +37,11 @@ nonisolated public struct MarkdownContent: Hashable, Sendable {
     blocks.map(\.plainText).joined(separator: "\n\n")
   }
 
+  /// The first line with text, with its inline styles, such as code, for a one-line preview.
+  public var firstLine: AttributedString {
+    blocks.lazy.compactMap(\.firstLine).first ?? AttributedString()
+  }
+
   // MARK: Limits
 
   /// Blocks nested deeper than this are drawn as plain text inside their parent.
@@ -288,6 +293,34 @@ nonisolated public indirect enum MarkdownBlock: Hashable, Sendable {
         .joined(separator: "\n")
     case .rule: "---"
     }
+  }
+
+  /// The first line with text, keeping inline styles. Nil when the block has none.
+  var firstLine: AttributedString? {
+    switch self {
+    case let .paragraph(text), let .heading(_, text): Self.firstLine(of: text)
+    case let .code(_, text):
+      Self.firstLine(of: AttributedString(text)).map { line in
+        var line = line
+        line.inlinePresentationIntent = .code
+        return line
+      }
+    case let .quote(blocks): blocks.lazy.compactMap(\.firstLine).first
+    case let .list(list): list.items.lazy.flatMap(\.blocks).compactMap(\.firstLine).first
+    case .table, .rule: Self.firstLine(of: AttributedString(plainText))
+    }
+  }
+
+  /// The first line of `text` that is not empty.
+  static func firstLine(of text: AttributedString) -> AttributedString? {
+    var start = text.startIndex
+    while start < text.endIndex {
+      let end = text.characters[start...].firstIndex(of: "\n") ?? text.endIndex
+      if start < end { return AttributedString(text[start..<end]) }
+      guard end < text.endIndex else { break }
+      start = text.characters.index(after: end)
+    }
+    return nil
   }
 }
 
