@@ -11,6 +11,8 @@ public struct ReviewInspector: View {
   let problem: String?
   /// Whose turn it is in the sent threads, such as "sent in round 2, waiting for the agent" (issue #46).
   let agentStatus: String?
+  /// Where Send to Agent goes, in full, since the toolbar shortens a long session name (issue #48).
+  let sessionName: String?
   let select: (ThreadModel) -> Void
   let commentOnReview: () -> Void
   /// The diff's text scale, for a thread opened here. The list itself follows the system's text size.
@@ -18,11 +20,12 @@ public struct ReviewInspector: View {
   @State private var opened: Set<CommentID> = []
 
   public init(
-    threads: [ThreadModel], rounds: [RoundSummary] = [], problem: String?, agentStatus: String? = nil,
+    threads: [ThreadModel], rounds: [RoundSummary] = [], problem: String?, agentStatus: String? = nil, sessionName: String? = nil,
     threadTextScale: CGFloat = 1, select: @escaping (ThreadModel) -> Void, commentOnReview: @escaping () -> Void
   ) {
     self.threads = threads
     self.agentStatus = agentStatus
+    self.sessionName = sessionName
     self.threadTextScale = threadTextScale
     self.rounds = rounds
     self.problem = problem
@@ -44,6 +47,11 @@ public struct ReviewInspector: View {
         if let problem {
           Label(problem, systemImage: "exclamationmark.triangle")
             .foregroundStyle(.secondary)
+        }
+        if let sessionName {
+          Label(sessionName, systemImage: "terminal")
+            .help("Send to Agent pushes the review to \(sessionName)")
+            .accessibilityLabel("Agent session: \(sessionName)")
         }
         Text(summary)
           .foregroundStyle(.secondary)

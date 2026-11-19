@@ -24,6 +24,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `menu:Title` | Chooses the menu item with that title. |
 /// | `appearance:dark`, `appearance:light`, `appearance:dark-contrast`, `appearance:light-contrast` | Sets the app's appearance. |
 /// | `size:1500,800` | Resizes the window's content. |
+/// | `frame:3440,1410` | Sets the whole window's size, at the top left of the widest screen. |
 /// | `wait:0.5` | Waits that many seconds. |
 /// | `shot-popover:/path.png` | Captures the popover that shows, such as why a line cannot take a comment. |
 /// | `shot:/path.png` | Captures the window with `screencapture`. |
@@ -95,6 +96,15 @@ enum DevelopmentDriver {
       case "size":
         let size = numbers(argument)
         window.setContentSize(NSSize(width: size[0], height: size[1]))
+      case "frame":
+        // The whole window, at the top left of the widest screen, such as an ultrawide display.
+        let size = numbers(argument)
+        if let screen = NSScreen.screens.max(by: { $0.visibleFrame.width < $1.visibleFrame.width }) {
+          let visible = screen.visibleFrame
+          window.setFrame(
+            NSRect(x: visible.minX, y: visible.maxY - size[1], width: size[0], height: size[1]), display: true)
+        }
+        logger.info("Window frame: \(NSStringFromRect(window.frame), privacy: .public)")
       case "shot": capture(window, to: argument)
       case "shot-popover":
         // A popover is a window of its own, so neither `shot` nor `snap` includes it.
@@ -465,7 +475,7 @@ enum DevelopmentDriver {
     let view = NSHostingView(
       rootView: ReviewInspector(
         threads: review.threads, rounds: review.roundSummaries, problem: review.problem,
-        agentStatus: review.agentStatus,
+        agentStatus: review.agentStatus, sessionName: review.review == nil ? nil : review.targetDescription,
         threadTextScale: DiffFont.current.scale, select: { _ in }, commentOnReview: {}
       )
       .frame(width: 300, height: 700))
