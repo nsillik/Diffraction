@@ -21,7 +21,8 @@ nonisolated struct RowMetrics: Hashable, Sendable {
 /// The vertical layout of a document's rows, and of the space for inline views between them.
 ///
 /// Row tops are a prefix sum, so finding the row at a point is a binary search and the document's height
-/// is the last entry. Rows never wrap, so a row's own height depends only on its kind.
+/// is the last entry. A row's own height depends on its kind, and for a line row on how many visual lines
+/// its taller side wraps to (see ``WrappedLine``), one when lines don't wrap.
 ///
 /// Inline views, such as comment threads, sit in extra space below a row, or above the first row. A row's
 /// slot runs from its top to the next row's top: the row itself, then any extra space below it.
@@ -34,32 +35,61 @@ nonisolated struct RowLayout: Sendable, Equatable {
   /// Each row's file, so a lookup does not need the document.
   private let fileOfRow: [Int32]
   /// Each row's own height, without the extra space below it.
-  private let rowHeights: [Float]
+  private var rowHeights: [Float]
+  /// Each row's kind, so wrapping can change line rows' heights.
+  private let isLineRow: [Bool]
   /// Extra space below rows, by row. ``aboveFirstRow`` is the space above the first row.
   private(set) var extras: [Int: CGFloat] = [:]
 
   /// The key in ``extras`` for space above the first row.
   static let aboveFirstRow = -1
 
-  init(document: DiffDocument, metrics: RowMetrics, extras: [Int: CGFloat] = [:]) {
-    self.init(rows: document.rows, headerRows: document.files.map(\.rows.lowerBound), metrics: metrics, extras: extras)
+  init(document: DiffDocument, metrics: RowMetrics, extras: [Int: CGFloat] = [:], lineCounts: [Int32] = []) {
+    self.init(
+      rows: document.rows, headerRows: document.files.map(\.rows.lowerBound), metrics: metrics, extras: extras,
+      lineCounts: lineCounts)
   }
 
-  init(rows: [DiffRow], headerRows: [Int], metrics: RowMetrics, extras: [Int: CGFloat] = [:]) {
+  /// `lineCounts` gives each row's visual lines when lines wrap, by row. Missing rows, and an empty array, take
+  /// one.
+  init(rows: [DiffRow], headerRows: [Int], metrics: RowMetrics, extras: [Int: CGFloat] = [:], lineCounts: [Int32] = []) {
     self.metrics = metrics
     self.headerRows = headerRows
     var fileOfRow: [Int32] = []
     fileOfRow.reserveCapacity(rows.count)
     var rowHeights: [Float] = []
     rowHeights.reserveCapacity(rows.count)
-    for row in rows {
-      rowHeights.append(Float(metrics.height(of: row.kind)))
+    var isLineRow: [Bool] = []
+    isLineRow.reserveCapacity(rows.count)
+    for (index, row) in rows.enumerated() {
+      let isLine = row.kind == .context || row.kind == .change
+      let lines = isLine && index < lineCounts.count ? max(1, lineCounts[index]) : 1
+      rowHeights.append(Float(metrics.height(of: row.kind)) * Float(lines))
       fileOfRow.append(Int32(row.fileIndex))
+      isLineRow.append(isLine)
     }
     self.fileOfRow = fileOfRow
     self.rowHeights = rowHeights
+    self.isLineRow = isLineRow
     self.tops = []
     setExtras(extras)
+  }
+
+  /// Gives line rows the heights of their visual lines, by row, and recomputes every top. Returns whether any
+  /// height changed.
+  @discardableResult
+  mutating func setLineCounts(_ lineCounts: [Int32]) -> Bool {
+    var changed = false
+    for index in rowHeights.indices where isLineRow[index] {
+      let lines = index < lineCounts.count ? max(1, lineCounts[index]) : 1
+      let height = Float(metrics.lineHeight) * Float(lines)
+      if rowHeights[index] != height {
+        rowHeights[index] = height
+        changed = true
+      }
+    }
+    if changed { setExtras(extras) }
+    return changed
   }
 
   /// Replaces all extra space, and recomputes every top. Rows past the end are ignored.

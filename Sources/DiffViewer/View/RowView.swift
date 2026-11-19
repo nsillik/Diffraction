@@ -49,6 +49,13 @@ final class RowView: NSView {
     var gutterKey: DiffRenderer.GutterKey?
     var textKey: DiffRenderer.TextKey?
     var rendered: DiffRenderer.RenderedText?
+    /// A very tall wrapped row's text, in tiles by index, from the top. Only tiles near the viewport are kept.
+    var tiles: [Int: CALayer] = [:]
+
+    func removeTiles() {
+      for tile in tiles.values { tile.removeFromSuperlayer() }
+      tiles = [:]
+    }
   }
 
   private let sides = [SideLayers(), SideLayers()]
@@ -75,7 +82,9 @@ final class RowView: NSView {
       side.clip.masksToBounds = true
       side.clip.addSublayer(side.text)
       side.text.anchorPoint = .zero
-      side.gutter.contentsGravity = .topLeft
+      // The gutter's bitmap is one line tall, at the top of a wrapped row. Layer gravity is in the layer's own
+      // unflipped coordinates, where the top is the bottom of this flipped view.
+      side.gutter.contentsGravity = .bottomLeft
       side.background.contentsGravity = .topLeft
     }
     spanLabel.anchorPoint = .zero
@@ -106,9 +115,10 @@ final class RowView: NSView {
   }
 
   /// Brings the layers up to date with `content`, drawing only what differs from last time.
+  /// `visible` is the span of the row on screen, from its top, which a very tall wrapped row draws around.
   func update(
     _ content: RowContent, horizontalOffset: CGFloat, scrollableWidth: CGFloat, renderer: DiffRenderer,
-    typeset: (TypesetCache.Key) -> TypesetLine?
+    visible: Range<CGFloat>, typeset: (TypesetCache.Key) -> TypesetLine?
   ) {
     guard let layer else { return }
     let theme = renderer.theme
@@ -156,18 +166,30 @@ final class RowView: NSView {
           layers.background.contents = nil
           layers.background.backgroundColor = theme.cg(self.background(for: cell.role, palette: palette))
         }
+        // The gutter's bitmap is one line tall; its colour fills the rest of a wrapped row.
         let gutterKey = DiffRenderer.GutterKey(
-          line: cell.line, role: cell.role, size: CGSize(width: content.columns.gutterWidth, height: height),
+          line: cell.line, role: cell.role,
+          size: CGSize(width: content.columns.gutterWidth, height: min(height, renderer.metrics.lineHeight)),
           numberWidth: content.columns.numberWidth, theme: theme.generation, unified: content.unified)
         if gutterKey != layers.gutterKey {
           layers.gutterKey = gutterKey
           layers.gutter.contents = renderer.gutter(gutterKey)
           layers.gutter.contentsScale = renderer.scale
+          layers.gutter.backgroundColor = theme.cg(renderer.gutterBackground(cell.role))
         }
         layers.clip.isHidden = false
         updateText(
           layers, cell: cell, offset: horizontalOffset, scrollableWidth: scrollableWidth, renderer: renderer,
-          typeset: typeset)
+          visible: visible, typeset: typeset)
+      } else if height > DiffRenderer.maximumWholeTextHeight {
+        // Beside a very tall wrapped row, filler is a plain fill rather than a bitmap as tall as the row.
+        updateBackground(layers, key: AnyHashable([AnyHashable("tall filler"), AnyHashable(theme.generation)])) {
+          layers.background.contents = nil
+          layers.background.backgroundColor = theme.cg(palette.filler)
+        }
+        layers.gutter.isHidden = true
+        layers.clip.isHidden = true
+        layers.textKey = nil
       } else {
         let size = CGSize(width: content.columns.side(side).width, height: height)
         let fillerKey = DiffRenderer.FillerKey(
@@ -246,8 +268,13 @@ final class RowView: NSView {
 
   private func updateText(
     _ layers: SideLayers, cell: RowContent.Side, offset: CGFloat, scrollableWidth: CGFloat, renderer: DiffRenderer,
-    typeset: (TypesetCache.Key) -> TypesetLine?
+    visible: Range<CGFloat>, typeset: (TypesetCache.Key) -> TypesetLine?
   ) {
+    if let wrap = cell.text.wrap {
+      updateWrappedText(layers, cell: cell, wrap: wrap, renderer: renderer, visible: visible, typeset: typeset)
+      return
+    }
+    layers.removeTiles()
     let visibleWidth = layers.clip.bounds.width
     let lineOffset = offset
     let inset = renderer.metrics.textInset
@@ -272,16 +299,102 @@ final class RowView: NSView {
     }
   }
 
+  /// Wrapped text fills its column and never scrolls sideways. A row up to
+  /// ``DiffRenderer/maximumWholeTextHeight`` tall is one bitmap. A taller one is tiles near `visible`, each drawn
+  /// as it comes within a tile of the viewport and dropped when it is further.
+  private func updateWrappedText(
+    _ layers: SideLayers, cell: RowContent.Side, wrap: WrappedLine, renderer: DiffRenderer, visible: Range<CGFloat>,
+    typeset: (TypesetCache.Key) -> TypesetLine?
+  ) {
+    let inset = renderer.metrics.textInset
+    let width = max(0, layers.clip.bounds.width - inset)
+    let changed = cell.text != layers.textKey
+    var line: TypesetLine?
+    func typesetLine() -> TypesetLine? {
+      if line == nil, case let .line(drawn) = cell.text.content { line = typeset(drawn.key) }
+      return line
+    }
+    let height = cell.text.height
+    guard height > DiffRenderer.maximumWholeTextHeight else {
+      layers.removeTiles()
+      guard changed else { return }
+      layers.textKey = cell.text
+      layers.rendered = DiffRenderer.RenderedText(image: nil, minX: 0, maxX: width, isComplete: true, minY: 0, maxY: height)
+      layers.text.contents = renderer.wrappedText(cell.text, wrap: wrap, line: typesetLine(), width: width, span: 0..<height)
+      layers.text.contentsScale = renderer.scale
+      layers.text.bounds = CGRect(x: 0, y: 0, width: width, height: height)
+      layers.text.position = CGPoint(x: inset, y: 0)
+      return
+    }
+    if changed {
+      layers.removeTiles()
+      layers.textKey = cell.text
+      layers.text.contents = nil
+      layers.rendered = DiffRenderer.RenderedText(
+        image: nil, minX: 0, maxX: width, isComplete: true, minY: 0, maxY: 0, isVerticallyComplete: false)
+    }
+    let tileHeight = DiffRenderer.wrappedTileHeight
+    let wanted = Self.tiles(near: visible, height: height)
+    for (index, tile) in layers.tiles where !wanted.contains(index) {
+      tile.removeFromSuperlayer()
+      layers.tiles[index] = nil
+    }
+    for index in wanted where layers.tiles[index] == nil {
+      let top = CGFloat(index) * tileHeight
+      let bottom = min(height, top + tileHeight)
+      guard bottom > top else { continue }
+      let tile = CALayer()
+      tile.actions = ["position": NSNull(), "bounds": NSNull(), "contents": NSNull(), "hidden": NSNull()]
+      tile.anchorPoint = .zero
+      tile.contents = renderer.wrappedText(cell.text, wrap: wrap, line: typesetLine(), width: width, span: top..<bottom)
+      tile.contentsScale = renderer.scale
+      tile.bounds = CGRect(x: 0, y: 0, width: width, height: bottom - top)
+      tile.position = CGPoint(x: inset, y: top)
+      layers.clip.addSublayer(tile)
+      layers.tiles[index] = tile
+    }
+    // What the tiles cover, so the view knows when scrolling needs more.
+    layers.rendered?.minY = CGFloat(wanted.lowerBound) * tileHeight
+    layers.rendered?.maxY = min(height, CGFloat(wanted.upperBound + 1) * tileHeight)
+  }
+
+  /// The tiles of a very tall wrapped row to keep: those the visible span is in, and one either side.
+  static func tiles(near visible: Range<CGFloat>, height: CGFloat) -> ClosedRange<Int> {
+    let tileHeight = DiffRenderer.wrappedTileHeight
+    let count = max(1, Int(ceil(height / tileHeight)))
+    let first = min(count - 1, max(0, Int(floor(visible.lowerBound / tileHeight)) - 1))
+    let last = min(count - 1, max(first, Int(ceil(visible.upperBound / tileHeight)) - 1 + 1))
+    return first...last
+  }
+
+  /// Whether a very tall wrapped row needs tiles it has not drawn, for the part on screen. Checked before the
+  /// row's content is worked out, which hashes the whole line.
+  func needsTextReveal(_ visible: Range<CGFloat>) -> Bool {
+    sides.contains { side in
+      guard !side.clip.isHidden, let key = side.textKey, key.wrap != nil, key.height > DiffRenderer.maximumWholeTextHeight
+      else { return false }
+      return Self.tiles(near: visible, height: key.height).contains { side.tiles[$0] == nil }
+    }
+  }
+
+  /// Draws the tiles of a very tall wrapped row's text that have come near the viewport.
+  func revealText(_ visible: Range<CGFloat>, content: RowContent, renderer: DiffRenderer, typeset: (TypesetCache.Key) -> TypesetLine?) {
+    for side in DiffSide.allCases {
+      guard let cell = content.side(side), let wrap = cell.text.wrap, !sides[side.index].clip.isHidden else { continue }
+      updateWrappedText(sides[side.index], cell: cell, wrap: wrap, renderer: renderer, visible: visible, typeset: typeset)
+    }
+  }
+
   /// Moves each side's text for a new horizontal offset, redrawing only a very long line's window.
   func scrollText(
     to offset: CGFloat, content: RowContent, scrollableWidth: CGFloat, renderer: DiffRenderer,
     typeset: (TypesetCache.Key) -> TypesetLine?
   ) {
     for side in DiffSide.allCases {
-      guard let cell = content.side(side), !sides[side.index].clip.isHidden else { continue }
+      guard let cell = content.side(side), cell.text.wrap == nil, !sides[side.index].clip.isHidden else { continue }
       updateText(
         sides[side.index], cell: cell, offset: offset, scrollableWidth: scrollableWidth, renderer: renderer,
-        typeset: typeset)
+        visible: 0..<content.size.height, typeset: typeset)
     }
   }
 
@@ -296,6 +409,9 @@ final class RowView: NSView {
     }
   }
 
+  /// How many tiles of a very tall wrapped row's text a side holds, for tests.
+  func textTileCount(_ side: DiffSide) -> Int { sides[side.index].tiles.count }
+
   /// The text key last drawn on a side, for tests.
   func drawnTextKey(_ side: DiffSide) -> DiffRenderer.TextKey? {
     sides[side.index].clip.isHidden ? nil : sides[side.index].textKey
@@ -309,6 +425,7 @@ final class RowView: NSView {
       side.textKey = nil
       side.rendered = nil
       side.text.contents = nil
+      side.removeTiles()
       side.gutter.contents = nil
       side.background.contents = nil
     }

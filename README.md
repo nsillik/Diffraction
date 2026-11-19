@@ -7,6 +7,7 @@ Milestone 2 is done: comment in the diff, then send the review to your agent.
 Milestone 3 is done: Send to Agent pushes the prompt into the Claude Code session that opened the window, each send records the diff you sent, and you can see what changed since.
 Milestone 4 is done: unified layout, word highlights, hiding whitespace, expandable context, one search across the diff, and a sidebar with counts, filters, viewed marks, a full tree, and commit stepping. Generated files and lockfiles are collapsed.
 After milestone 4, a bug-fix round added the diff's font and size, Approve, comments in the changes since a round, and fixes from daily use.
+A second bug-fix round added line wrapping, Review › Send Again, inline code drawn as on GitHub, and a steadier toolbar.
 
 ## Requirements
 
@@ -134,7 +135,7 @@ A bare launch then opens one window for the sample, and highlighting uses the pr
 Two more arguments work with a sample:
 
 - `-DiffractionBenchmark <file.json>` measures the diff view in a floating window, writes the results, and quits. Use a Release build and an otherwise idle machine.
-  Add `-DiffractionLayout unified` to measure the unified layout, and `-DiffFontSize 24` to measure another text size. Values on the command line are read but never saved.
+  Add `-DiffractionLayout unified` to measure the unified layout, `-DiffFontSize 24` to measure another text size, and `-DiffWrapLines YES` to measure wrapped lines. Values on the command line are read but never saved.
 - `-DiffractionDrive "<steps>"` sends real key and mouse events to the window and captures screenshots. The steps are listed in `Sources/App/Development/DevelopmentDriver.swift`. `snap:` renders the window in process, which works while the screen is locked.
 
 Comments made on a sample go to a store in the temporary folder, unless `DIFFRACTION_STORE` names one.

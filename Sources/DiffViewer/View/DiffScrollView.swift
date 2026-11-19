@@ -16,8 +16,8 @@ public final class DiffScrollView: NSScrollView {
   /// The axis a scroll gesture moves along, decided by its first event and kept until it ends.
   private var gestureAxis: NSEvent.GestureAxis?
 
-  public init(model: DiffViewModel, font: DiffFont = .standard) {
-    diffView = DiffDocumentView(model: model, font: font)
+  public init(model: DiffViewModel, font: DiffFont = .standard, wrapsLines: Bool = false) {
+    diffView = DiffDocumentView(model: model, font: font, wrapsLines: wrapsLines)
     super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
     hasVerticalScroller = true
     hasHorizontalScroller = false
@@ -74,6 +74,12 @@ public final class DiffScrollView: NSScrollView {
       stickyHeader.fontSize = newValue.size
       diffView.setFont(newValue)
     }
+  }
+
+  /// Whether long lines wrap to the width of their column (issue #44). Changing it keeps the reader's place.
+  public var wrapsLines: Bool {
+    get { diffView.wrapsLines }
+    set { diffView.wrapsLines = newValue }
   }
 
   /// Makes the diff the first responder, so the cursor keys work at once.
@@ -159,6 +165,18 @@ public final class DiffScrollView: NSScrollView {
     case let .fileHeader(file):
       guard layout.headerRows.indices.contains(file) else { return }
       scroll(toVisibleTop: layout.top(of: layout.headerRows[file]), forCommand: true)
+    case let .text(row, side, offset):
+      guard let span = diffView.textSpan(row: row, side: side, offset: offset) else {
+        self.reveal(.row(row))
+        return
+      }
+      let area = visibleArea
+      guard
+        let target = layout.scrollTarget(
+          revealingFrom: span.lowerBound, to: span.upperBound, viewportTop: area.minY, viewportHeight: area.height,
+          topObscured: diffView.metrics.rows.headerHeight, margin: diffView.metrics.lineHeight * 3)
+      else { return }
+      scroll(toVisibleTop: target, forCommand: true)
     case let .attachment(id):
       guard let frame = diffView.attachmentFrame(id) else { return }
       let area = visibleArea

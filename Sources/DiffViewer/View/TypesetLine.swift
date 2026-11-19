@@ -30,6 +30,8 @@ final class TypesetLine {
   private let attributes: TextAttributes
   /// Each segment's Core Text line, made when it is first drawn or hit-tested.
   private var typeset: [CTLine?]
+  /// The line's visual lines for the wrap last asked for, each typeset when it is first drawn or hit-tested.
+  private var wrapped: (wrap: WrappedLine, lines: [CTLine?])?
 
   init(text: NSString, runs: ArraySlice<StyleRun>, attributes: TextAttributes) {
     self.text = text
@@ -89,6 +91,49 @@ final class TypesetLine {
     attributes.string(
       text.substring(with: NSRange(location: range.lowerBound, length: range.count)) as NSString,
       runs: runs.clipped(to: range), offset: range.lowerBound)
+  }
+
+  // MARK: Wrapped
+
+  /// One visual line of a wrapped line: its UTF-16 range, its left edge, and its Core Text line.
+  struct VisualLine {
+    let index: Int
+    let range: Range<Int>
+    let x: CGFloat
+    let line: CTLine
+  }
+
+  /// Visual line `index` of the line wrapped as `wrap`. Continuation lines start after the indent.
+  func visualLine(_ index: Int, wrap: WrappedLine) -> VisualLine {
+    if wrapped?.wrap != wrap { wrapped = (wrap, Array(repeating: nil, count: wrap.lineCount)) }
+    let range = wrap.range(ofVisualLine: index, length: length)
+    let line: CTLine
+    if let made = wrapped?.lines[index] {
+      line = made
+    } else {
+      line = CTLineCreateWithAttributedString(Self.string(text, runs, attributes, range))
+      wrapped?.lines[index] = line
+    }
+    return VisualLine(index: index, range: range, x: index == 0 ? 0 : CGFloat(wrap.indent) * attributes.advance, line: line)
+  }
+
+  /// The visual line and x position of a UTF-16 offset in the wrapped line. The end of the line is on its
+  /// last visual line.
+  func position(at offset: Int, wrap: WrappedLine) -> (line: Int, x: CGFloat) {
+    let offset = min(max(0, offset), length)
+    let index = min(wrap.visualLine(containing: offset), wrap.lineCount - 1)
+    let visual = visualLine(index, wrap: wrap)
+    return (index, visual.x + CTLineGetOffsetForStringIndex(visual.line, offset - visual.range.lowerBound, nil))
+  }
+
+  /// The UTF-16 offset nearest to an x position on visual line `index`.
+  func offset(atX x: CGFloat, visualLine index: Int, wrap: WrappedLine) -> Int {
+    let visual = visualLine(min(max(0, index), wrap.lineCount - 1), wrap: wrap)
+    guard x > visual.x else { return visual.range.lowerBound }
+    let found = CTLineGetStringIndexForPosition(visual.line, CGPoint(x: x - visual.x, y: 0))
+    let offset = found == kCFNotFound ? visual.range.upperBound : visual.range.lowerBound + found
+    // A position past a continued line's end is its end, not the start of the next visual line.
+    return min(offset, visual.range.upperBound)
   }
 
   /// The segments that overlap a horizontal span, in line coordinates.

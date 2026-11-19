@@ -122,7 +122,8 @@ import Testing
     // Lines 1–4 and new lines 9–19 are hidden, and say "new" too.
     #expect(model.searchStatus == "3 of 4 in 1 file, 15 hidden")
     #expect(view.searchChanges > 0)
-    #expect(view.reveals.last == .row(5))
+    // The match itself, which a wrapped line could hold far below the row's top.
+    #expect(view.reveals.last == .text(row: 5, side: .new, offset: 0))
   }
 
   /// Matches on rows 2, 3, 5, and 6; collapsed rows 1 and 7 hide more, and are stops in row order.

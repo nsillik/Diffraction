@@ -53,12 +53,32 @@ final class DiffDocumentView: NSView {
   private(set) var replacements = 0
   /// True while a replacement swaps the layout, so nothing tiles at the old scroll position.
   private var isReplacing = false
+  /// Whether long lines wrap to the width of their column (issue #44). Off, they scroll sideways.
+  var wrapsLines = false {
+    didSet {
+      guard wrapsLines != oldValue else { return }
+      horizontalOffset = 0
+      rewrap()
+      tile(forceUpdate: true)
+    }
+  }
+  /// Each row's visual lines while lines wrap, by row. Empty when they don't.
+  var lineCounts: [Int32] = []
+  /// The rows of a long document being counted off the main actor.
+  var wrapTask: Task<Void, Never>?
+  /// Counts each recount, so a count that finishes after another started is dropped.
+  var wrapGeneration = 0
+  /// Wrapped lines drawn or hit-tested, by text and columns.
+  var wrapCache: [WrapKey: WrappedLine] = [:]
+  /// Files whose text arrived while the rows were counted off the main actor, counted again when it is done.
+  var filesLoadedWhileCounting: Set<Int> = []
+
   /// After a font change, the row being read and how far below the reading line it sits. Threads take their
   /// new heights after the change, so the place is held while they grow, until the reader scrolls or moves the
   /// cursor, or the document changes.
   var heldPlace: (row: Int, offset: CGFloat)?
 
-  init(model: DiffViewModel, font: DiffFont = .standard) {
+  init(model: DiffViewModel, font: DiffFont = .standard, wrapsLines: Bool = false) {
     self.model = model
     let metrics = DiffMetrics(font: font)
     self.metrics = metrics
@@ -68,6 +88,7 @@ final class DiffDocumentView: NSView {
     renderer = DiffRenderer(metrics: metrics, theme: theme)
     layout = RowLayout(document: model.document, metrics: metrics.rows)
     columns = ColumnLayout(width: 0, largestLineNumber: 1, metrics: metrics)
+    self.wrapsLines = wrapsLines
     super.init(frame: .zero)
     wantsLayer = true
     layerContentsRedrawPolicy = .never
@@ -137,10 +158,14 @@ final class DiffDocumentView: NSView {
   /// Lays out the model's document. Views stay where they are until the next tile.
   private func rebuildLayout() {
     let document = model.document
+    largestLineNumber = document.files.reduce(1) { max($0, $1.old?.lineCount ?? 0, $1.new?.lineCount ?? 0) }
+    // The columns decide where lines wrap.
+    updateColumns()
     layout = RowLayout(document: document, metrics: metrics.rows)
+    recountLines()
+    layout.setLineCounts(lineCounts)
     stats = FileStats.compute(document)
     headerContents = Array(repeating: nil, count: document.files.count)
-    largestLineNumber = document.files.reduce(1) { max($0, $1.old?.lineCount ?? 0, $1.new?.lineCount ?? 0) }
     fileIndexByPath = Dictionary(
       document.files.enumerated().map { ($0.element.path, $0.offset) }, uniquingKeysWith: { first, _ in first })
     resolveAttachmentRows()
@@ -219,8 +244,11 @@ final class DiffDocumentView: NSView {
     let widthChanged = newSize.width != frame.width
     super.setFrameSize(newSize)
     if widthChanged {
+      let wrapped = (wrapColumns(.old), wrapColumns(.new))
       updateColumns()
       horizontalOffset = min(horizontalOffset, maximumHorizontalOffset)
+      // Lines wrap again to the new width.
+      if wrapsLines, wrapped != (wrapColumns(.old), wrapColumns(.new)) { rewrap() }
       positionAttachments()
       tile(forceUpdate: true)
     }
@@ -251,7 +279,7 @@ final class DiffDocumentView: NSView {
   // MARK: Tiling
 
   /// The part of the document under the scroll view, including what shows through the toolbar.
-  private var tilingRect: CGRect {
+  var tilingRect: CGRect {
     scrollView?.contentView.bounds ?? visibleRect
   }
 
@@ -297,7 +325,13 @@ final class DiffDocumentView: NSView {
       view.rowID = row.id
       if view.frame != frame { view.frame = frame }
       // A kept row can still show new line numbers, after lines were inserted above it in its file.
-      if existing == nil || forceUpdate || moved { update(view) }
+      if existing == nil || forceUpdate || moved {
+        update(view)
+      } else if frame.height > DiffRenderer.maximumWholeTextHeight, view.needsTextReveal(visibleSpan(ofRow: index)) {
+        // A very tall wrapped row draws the part near the viewport, which scrolling moves.
+        view.revealText(
+          visibleSpan(ofRow: index), content: content(forRow: index), renderer: renderer, typeset: typesetLine)
+      }
       keptRows[row.id] = view
     }
     for view in rowViews.values { recycle(view) }
@@ -368,7 +402,17 @@ final class DiffDocumentView: NSView {
     rowUpdates += 1
     view.update(
       content(forRow: view.rowIndex), horizontalOffset: horizontalOffset, scrollableWidth: scrollableTextWidth,
-      renderer: renderer, typeset: typesetLine)
+      renderer: renderer, visible: visibleSpan(ofRow: view.rowIndex), typeset: typesetLine)
+  }
+
+  /// The part of a row under the scroll view, from the row's top. A row off screen gives its first line.
+  func visibleSpan(ofRow index: Int) -> Range<CGFloat> {
+    let top = layout.top(of: index)
+    let height = layout.height(of: index)
+    let rect = tilingRect
+    let lower = min(max(0, rect.minY - top), height)
+    let upper = min(max(lower, rect.maxY - top), height)
+    return upper > lower ? lower..<upper : 0..<min(height, metrics.lineHeight)
   }
 
   /// Tells the model which rows are wholly visible, so it can load text near them.
@@ -466,8 +510,7 @@ final class DiffDocumentView: NSView {
       line: cell.line, role: cell.role,
       text: DiffRenderer.TextKey(
         content: content, marks: marks, selection: selection, selectionContinues: continues, focused: isFocused,
-        height: height,
-        theme: renderer.theme.generation))
+        height: height, theme: renderer.theme.generation, wrap: wrap(row: row, side: side)))
   }
 
   /// The text a side of a row draws: its own line, or while that has not arrived, the same line of the
@@ -559,7 +602,9 @@ final class DiffDocumentView: NSView {
   var scrollableTextWidth: CGFloat { max(widestLine, columns.text(.old).width) }
 
   var maximumHorizontalOffset: CGFloat {
-    max(0, widestLine - min(columns.text(.old).width, columns.text(.new).width))
+    // Wrapped lines fit their column.
+    guard !wrapsLines else { return 0 }
+    return max(0, widestLine - min(columns.text(.old).width, columns.text(.new).width))
   }
 
   /// Scrolls both sides' text sideways. Rows move their text layers and redraw nothing, unless a very
@@ -678,7 +723,13 @@ final class DiffDocumentView: NSView {
       let line = typesetLine(TypesetCache.Key(blob: source.content.id, line: source.line, highlighted: source.highlight != nil))
     {
       let x = point.x - columns.text(side).minX - metrics.textInset + horizontalOffset
-      offset = line.offset(atX: x)
+      if let wrap = wrap(row: documentRow, side: side) {
+        // The visual line under the point, within the row.
+        let visual = Int(max(0, point.y - layout.top(of: row)) / metrics.lineHeight)
+        offset = line.offset(atX: x, visualLine: visual, wrap: wrap)
+      } else {
+        offset = line.offset(atX: x)
+      }
     }
     return (row, side, offset)
   }
@@ -722,6 +773,8 @@ extension DiffDocumentView: DiffModelView {
 
   func modelDidLoadText(fileIndex: Int) {
     measureWidestLine(fileIndex)
+    // The text decides where the file's lines wrap.
+    rewrap(file: fileIndex)
     let file = model.document.files[fileIndex].rows
     updateRows { file.contains($0) }
     refreshHeader(forFile: fileIndex)

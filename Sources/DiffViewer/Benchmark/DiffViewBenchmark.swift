@@ -16,6 +16,7 @@ public enum DiffViewBenchmark {
     results["config"] = [
       "diffLines": lineRows, "rows": document.rows.count, "files": document.files.count,
       "fontSize": Double(DiffFont.current.size), "fontFamily": DiffFont.current.family ?? "system",
+      "wrapsLines": LineWrapping.current,
     ]
     let memoryBefore = footprintMB()
 
@@ -30,8 +31,9 @@ public enum DiffViewBenchmark {
     // Data ready to first frame.
     let start = now()
     let model = DiffViewModel(document: document, repository: repository)
-    // `-DiffFontSize 24` on the command line measures another size, without changing the saved one.
-    let scrollView = DiffScrollView(model: model, font: .current)
+    // `-DiffFontSize 24` on the command line measures another size, and `-DiffWrapLines YES` wrapped lines,
+    // without changing the saved settings.
+    let scrollView = DiffScrollView(model: model, font: .current, wrapsLines: LineWrapping.current)
     let constructed = now() - start
     scrollView.frame = window.contentView!.bounds
     scrollView.autoresizingMask = [.width, .height]
@@ -158,6 +160,22 @@ public enum DiffViewBenchmark {
       switches.append(now() - began)
     }
     results["switchLayoutMs"] = stats(switches)
+
+    // Resizing the window, as a drag or the inspector opening does. With lines wrapping, every row's visual
+    // lines are counted again: the rows near the viewport in the frame, the rest off the main actor.
+    var resizes: [Double] = []
+    var recounts: [Double] = []
+    for index in 0..<10 {
+      _ = await clock.next()
+      let began = now()
+      window.setContentSize(NSSize(width: index.isMultiple(of: 2) ? 1_100 : 1_500, height: 950))
+      frame(window)
+      resizes.append(now() - began)
+      await view.wrapTask?.value
+      recounts.append(now() - began)
+    }
+    results["resizeMs"] = stats(resizes)
+    results["resizeCountedMs"] = stats(recounts)
     memory["endMB"] = round(footprintMB())
     // Where the memory is: bitmaps held by tiled rows, and lines held by the typesetting cache.
     memory["rowBitmapsMB"] = round(Double(view.tiledRowViews.reduce(0) { $0 + $1.bitmapBytes }) / 1_048_576)

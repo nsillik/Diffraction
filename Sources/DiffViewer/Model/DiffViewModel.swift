@@ -1286,6 +1286,9 @@ public final class DiffViewModel {
     case fileHeader(Int)
     /// Scroll as little as possible to show an attachment.
     case attachment(String)
+    /// Scroll as little as possible to show a character of a row's line on a side: its visual line when lines
+    /// wrap, and otherwise the row.
+    case text(row: Int, side: DiffSide, offset: Int)
   }
 }
 
