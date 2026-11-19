@@ -101,7 +101,7 @@ In the unified layout:
 
 One search covers the whole diff, every file at once.
 
-- The search field leads the toolbar's trailing items, before the inspector toggle, the agent session, and Send to Agent. With the inspector open, it stays over the diff, and the review's controls sit over the inspector (issue #34). **Edit › Search Diff…** (⌘F), or `/` in the diff, puts the keys in it.
+- The search field leads the toolbar's trailing items, beside Reload, before the agent session, Send to Agent, and the inspector toggle. With the inspector open, it stays over the diff, and the review's controls sit over the inspector (issue #34). **Edit › Search Diff…** (⌘F), or `/` in the diff, puts the keys in it.
 - In a window narrower than 1,250 points, the toolbar shows a magnifying glass instead, and the field opens in the find bar under the toolbar, so the toolbar keeps its width and Send to Agent stays out of the overflow menu. The bar closes again if the field is left empty.
 - Typing searches, ignoring case, after a short pause. Every match is outlined in the scroll, and the first match at or after the cursor, or the top of the screen, becomes current: filled as well as outlined, with the cursor on its line, scrolled into view.
 - Return goes to the next match and gives the keys back to the diff. There, `n` and `N` step forward and back, as do **Edit › Find Next** (⌘G) and **Find Previous** (⇧⌘G) anywhere. Stepping wraps around.
@@ -160,13 +160,15 @@ The diff updates automatically when the code changes, with no refresh banner.
 |---|---|
 | Leading | Sidebar toggle, and a title naming the comparison. |
 | Centre | Changes since the last round, layout switch, whitespace toggle, previous and next change. |
-| Trailing | Search, inspector toggle, the agent session, and "Send to agent". |
+| Trailing | Three groups, each its own capsule: Reload and search; the agent session and "Send to agent"; the inspector toggle, at the trailing end (issue #48). |
 
 - "Send to agent" is the single prominent, tinted action. It pushes the prompt to the review's Claude Code session, or copies it (see [agentic features](agentic-features.md#live-push)), and its shortcut is ⌥⌘S.
 - With no draft and no open thread, it becomes **Approve**, with a checkmark, in the same place (see [agentic features](agentic-features.md#approving)). **Review › Approve Without Notifying** only records the approval, and **Review › Approve With Note** approves with a draft review comment as its note.
 - A disabled Send or Approve, such as while a send is in flight, is drawn as a plain bordered button, because the toolbar does not dim a prominent button's tint (issue #35).
 - After a send, Send to Agent stays disabled until there is something new: a draft, or a reply, reopen, or edit in a sent thread. Its help and the inspector's summary say the review was sent and is waiting for the agent, or, where the agent replied and left a thread open, that it answered and the user can reply or resolve. **Review › Send Again** repeats the latest round's prompt without a new round (issue #46).
 - The agent session button names the session Send pushes to, "Any Session Here", or "Copy Prompt". It opens a sheet to change it, as does **Review › Choose Agent Session…**.
+- Every trailing item keeps one width. The session button is as wide as "Any Session Here" and shortens a longer name in the middle, such as "nsillik-…-docs-4a". The whole name is in its help and at the top of the inspector. Send to Agent and Approve share one width, in either style (issues #47 and #48).
+- The changes-since banner has the file headers' margins, so its title starts where their badges do, and Show Whole Review ends where their comment buttons do.
 - The centre group collapses into the system overflow menu when the window narrows.
 
 ## Adding a comment

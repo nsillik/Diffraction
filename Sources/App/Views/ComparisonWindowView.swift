@@ -135,7 +135,9 @@ struct ComparisonWindowView: View {
       // Where Send goes (see docs/agentic-features.md, "Choosing the session"), and the single prominent
       // action: Send to Agent, or Approve when there is nothing to send (see docs/ux.md, "Toolbar").
       ToolbarItemGroup(placement: .primaryAction) {
-        SessionButton(review: model.review)
+        SessionButton(name: model.review?.targetDescription ?? "Agent Session", isEnabled: model.review?.review != nil) {
+          Task { await model.review?.chooseSessionTapped() }
+        }
         PrimaryReviewButton(review: model.review, canApprove: model.canApprove) {
           Task { await model.primaryReviewActionTapped() }
         }
@@ -732,7 +734,10 @@ struct ChangesSinceView: View {
       Button("Show Whole Review", action: showWholeReview)
         .help("Go back to the review's whole diff")
     }
-    .padding(.horizontal, 16)
+    // The file headers' margins, so the title starts where their badges do and the button ends where their
+    // comment buttons do (issue #48).
+    .padding(.leading, 10)
+    .padding(.trailing, 8)
     .padding(.vertical, 10)
     .background(.background)
     .accessibilityElement(children: .contain)
@@ -848,6 +853,18 @@ struct PrimaryReviewButton: View {
   }
 
   var body: some View {
+    PrimaryReviewButtonFace(isApprove: isApprove, isEnabled: isEnabled, help: help, action: action)
+  }
+}
+
+/// How the toolbar's prominent button looks, apart from the review that decides it.
+struct PrimaryReviewButtonFace: View {
+  let isApprove: Bool
+  let isEnabled: Bool
+  var help = ""
+  let action: () -> Void
+
+  var body: some View {
     let button = Button(action: action) {
       // Both labels take space, so switching between them, or between the plain and prominent styles, never
       // changes the button's width.
@@ -875,13 +892,12 @@ struct PrimaryReviewButton: View {
 /// toolbar's layout (issues #47 and #48). A longer name is shortened in the middle, and the whole name is in
 /// the help and in the inspector.
 struct SessionButton: View {
-  let review: WindowReviewModel?
+  let name: String
+  var isEnabled = true
+  let action: () -> Void
 
   var body: some View {
-    let name = review?.targetDescription ?? "Agent Session"
-    Button {
-      Task { await review?.chooseSessionTapped() }
-    } label: {
+    Button(action: action) {
       Label {
         // The hidden title sets the width; the name is drawn over it, shortened to fit.
         Text("Any Session Here")
@@ -896,7 +912,7 @@ struct SessionButton: View {
       }
       .labelStyle(.titleAndIcon)
     }
-    .disabled(review?.review == nil)
+    .disabled(!isEnabled)
     .help("Send to Agent pushes to \(name). Choose the Claude Code session it pushes the review to.")
     .accessibilityLabel("Agent session: \(name)")
   }
