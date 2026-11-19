@@ -108,9 +108,9 @@ struct ComparisonWindowView: View {
         .disabled(model.activeDiff?.canGoToNextChange != true)
       }
       // The trailing items, in three groups (issue #48): Reload and search share one capsule; the session
-      // button and Send to Agent are the review's actions, each drawn as its own button; the inspector toggle
-      // is alone at the trailing end. Neighbouring items share a capsule unless one has a bordered style, as
-      // Send always does, or hides the shared background, as the session button does. `ToolbarSpacer` cannot
+      // button and Send to Agent are the review's actions, each its own bordered button; the inspector toggle
+      // is alone at the trailing end. Neighbouring items share a capsule unless they hide the shared background,
+      // as the session button and Send do, so each draws its own bezel in every state. `ToolbarSpacer` cannot
       // split them here: SwiftUI places every spacer at the leading end, beside the sidebar toggle, whatever
       // its placement. Every item keeps one width whatever it says, so nothing in the toolbar changes size as
       // the review changes (issue #47).
@@ -137,7 +137,8 @@ struct ComparisonWindowView: View {
       }
       ToolbarItem(placement: .primaryAction) {
         SessionButton(
-          name: model.review?.targetDescription ?? "Agent Session", isEnabled: model.review?.review != nil
+          name: model.review?.targetDescription ?? "Agent Session", isEnabled: model.review?.review != nil,
+          showsTitle: !searchInFindBar
         ) {
           Task { await model.review?.chooseSessionTapped() }
         }
@@ -149,6 +150,9 @@ struct ComparisonWindowView: View {
           Task { await model.primaryReviewActionTapped() }
         }
       }
+      // Its own bezel in either style. A disabled, plain bordered button would otherwise join the inspector
+      // toggle's capsule.
+      .sharedBackgroundVisibility(.hidden)
       ToolbarItem(placement: .primaryAction) {
         InspectorToggle(model: model)
       }
@@ -883,10 +887,22 @@ struct PrimaryReviewButtonFace: View {
     }
     .disabled(!isEnabled)
     .help(help)
-    if isEnabled {
-      button.buttonStyle(.borderedProminent)
+    // One button whose style changes, rather than two buttons, so the toolbar keeps one item for it. Swapping
+    // the view made the toolbar add a new item beside the old one's space, which pushed the inspector toggle
+    // out of a 1,500-point window after a send.
+    button.buttonStyle(ProminentWhenEnabled(isProminent: isEnabled))
+  }
+}
+
+/// Bordered and prominent when the button can be pressed, plain bordered when it cannot (issue #35).
+struct ProminentWhenEnabled: PrimitiveButtonStyle {
+  let isProminent: Bool
+
+  func makeBody(configuration: Configuration) -> some View {
+    if isProminent {
+      Button(configuration).buttonStyle(.borderedProminent)
     } else {
-      button.buttonStyle(.bordered)
+      Button(configuration).buttonStyle(.bordered)
     }
   }
 }
@@ -900,6 +916,9 @@ struct PrimaryReviewButtonFace: View {
 struct SessionButton: View {
   let name: String
   var isEnabled = true
+  /// False in a window too narrow for the search field, where the button is its icon alone, so Send to Agent
+  /// and the inspector toggle stay out of the overflow menu. It changes only with the window's width.
+  var showsTitle = true
   let action: () -> Void
 
   var body: some View {
@@ -916,12 +935,24 @@ struct SessionButton: View {
       } icon: {
         Image(systemName: "terminal")
       }
-      .labelStyle(.titleAndIcon)
+      .labelStyle(TitleWhenShown(showsTitle: showsTitle))
     }
     .buttonStyle(.bordered)
     .disabled(!isEnabled)
     .help("Send to Agent pushes to \(name). Choose the Claude Code session it pushes the review to.")
     .accessibilityLabel("Agent session: \(name)")
+  }
+}
+
+/// A label with its title and icon, or its icon alone, as one view either way.
+struct TitleWhenShown: LabelStyle {
+  let showsTitle: Bool
+
+  func makeBody(configuration: Configuration) -> some View {
+    HStack(spacing: 4) {
+      configuration.icon
+      if showsTitle { configuration.title }
+    }
   }
 }
 

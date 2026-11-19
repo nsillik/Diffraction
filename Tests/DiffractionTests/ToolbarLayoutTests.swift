@@ -19,6 +19,13 @@ import Testing
     #expect(widths[0] > 0)
   }
 
+  /// In a narrow window the button is its icon alone, whatever the name.
+  @Test func theNarrowSessionButtonIsItsIcon() {
+    let narrow = ["Any Session Here", "nsillik-sandbar-ui-docs-4a"].map { width(SessionButton(name: $0, showsTitle: false) {}) }
+    #expect(narrow[0] == narrow[1])
+    #expect(narrow[0] < width(SessionButton(name: "Any Session Here") {}) - 50)
+  }
+
   @Test func sendAndApproveKeepOneWidthInEitherStyle() {
     var widths: [CGFloat] = []
     for isApprove in [false, true] {
