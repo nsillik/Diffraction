@@ -20,8 +20,8 @@ public struct ReviewInspector: View {
   @State private var opened: Set<CommentID> = []
 
   public init(
-    threads: [ThreadModel], rounds: [RoundSummary] = [], problem: String?, agentStatus: String? = nil, sessionName: String? = nil,
-    threadTextScale: CGFloat = 1, select: @escaping (ThreadModel) -> Void, commentOnReview: @escaping () -> Void
+    threads: [ThreadModel], rounds: [RoundSummary] = [], problem: String?, agentStatus: String? = nil,
+    sessionName: String? = nil, threadTextScale: CGFloat = 1, select: @escaping (ThreadModel) -> Void, commentOnReview: @escaping () -> Void
   ) {
     self.threads = threads
     self.agentStatus = agentStatus

@@ -135,7 +135,9 @@ struct ComparisonWindowView: View {
       // Where Send goes (see docs/agentic-features.md, "Choosing the session"), and the single prominent
       // action: Send to Agent, or Approve when there is nothing to send (see docs/ux.md, "Toolbar").
       ToolbarItemGroup(placement: .primaryAction) {
-        SessionButton(name: model.review?.targetDescription ?? "Agent Session", isEnabled: model.review?.review != nil) {
+        SessionButton(
+          name: model.review?.targetDescription ?? "Agent Session", isEnabled: model.review?.review != nil
+        ) {
           Task { await model.review?.chooseSessionTapped() }
         }
         PrimaryReviewButton(review: model.review, canApprove: model.canApprove) {
