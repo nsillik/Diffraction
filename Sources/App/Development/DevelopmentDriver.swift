@@ -24,6 +24,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `menu:Title` | Chooses the menu item with that title. |
 /// | `appearance:dark`, `appearance:light`, `appearance:dark-contrast`, `appearance:light-contrast` | Sets the app's appearance. |
 /// | `size:1500,800` | Resizes the window's content. |
+/// | `frame:3440,1410` | Sets the whole window's size, at the top left of the widest screen. |
 /// | `wait:0.5` | Waits that many seconds. |
 /// | `shot-popover:/path.png` | Captures the popover that shows, such as why a line cannot take a comment. |
 /// | `shot:/path.png` | Captures the window with `screencapture`. |
@@ -31,6 +32,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `snap-frame:/path.png` | Renders the whole window, toolbar included, in process. |
 /// | `snap-sheet:/path.png` | Renders the window's sheet, such as the session sheet, in process. |
 /// | `views:/path.txt` | Writes the window's view tree with frames. |
+/// | `toolbar:/path.txt` | Writes the toolbar's items in order, with where each is drawn, and the split view's panes. |
 /// | `snap-inspector:/path.png` | Renders the inspector alone, in a window of its own. |
 /// | `snap-settings:/path.png` | Renders Settings › General alone, in a window of its own. |
 /// | `snap-sidebar:/path.png` | Renders the sidebar alone, in a window of its own, since the window's own sidebar does not render in process. |
@@ -95,6 +97,15 @@ enum DevelopmentDriver {
       case "size":
         let size = numbers(argument)
         window.setContentSize(NSSize(width: size[0], height: size[1]))
+      case "frame":
+        // The whole window, at the top left of the widest screen, such as an ultrawide display.
+        let size = numbers(argument)
+        if let screen = NSScreen.screens.max(by: { $0.visibleFrame.width < $1.visibleFrame.width }) {
+          let visible = screen.visibleFrame
+          window.setFrame(
+            NSRect(x: visible.minX, y: visible.maxY - size[1], width: size[0], height: size[1]), display: true)
+        }
+        logger.info("Window frame: \(NSStringFromRect(window.frame), privacy: .public)")
       case "shot": capture(window, to: argument)
       case "shot-popover":
         // A popover is a window of its own, so neither `shot` nor `snap` includes it.
@@ -110,6 +121,7 @@ enum DevelopmentDriver {
       // Menu commands act on the key window, and a window cannot become key while the screen is locked.
       case "inspector": model.inspectorButtonTapped()
       case "views": writeViewTree(of: window, to: argument)
+      case "toolbar": writeToolbar(of: window, to: argument)
       case "snap-inspector": await snapshotInspector(of: model, to: argument)
       case "snap-sidebar": await snapshotSidebar(of: model, to: argument)
       case "snap-settings": await snapshotSettings(to: argument)
@@ -465,7 +477,7 @@ enum DevelopmentDriver {
     let view = NSHostingView(
       rootView: ReviewInspector(
         threads: review.threads, rounds: review.roundSummaries, problem: review.problem,
-        agentStatus: review.agentStatus,
+        agentStatus: review.agentStatus, sessionName: review.review == nil ? nil : review.targetDescription,
         threadTextScale: DiffFont.current.scale, select: { _ in }, commentOnReview: {}
       )
       .frame(width: 300, height: 700))
@@ -514,6 +526,27 @@ enum DevelopmentDriver {
   }
 
   /// Writes the window's view tree, one view per line with its class and frame, to see what is on screen.
+  /// The toolbar's items in order, with their kind and where each is drawn, and the inspector's left edge.
+  private static func writeToolbar(of window: NSWindow, to path: String) {
+    var lines: [String] = []
+    for item in window.toolbar?.items ?? [] {
+      let frame = item.view.map { $0.convert($0.bounds, to: nil) }
+      let place = frame.map { "\(Int($0.minX))..\(Int($0.maxX))" } ?? "no view"
+      lines.append("\(type(of: item)) \(item.itemIdentifier.rawValue) \(place)\(item.isBordered ? " bordered" : "")")
+    }
+    func splitItems(_ view: NSView) {
+      if let split = view as? NSSplitView {
+        lines.append("Split view panes: " + split.arrangedSubviews.map { pane in
+          let frame = pane.convert(pane.bounds, to: nil)
+          return "\(Int(frame.minX))..\(Int(frame.maxX))"
+        }.joined(separator: ", "))
+      }
+      for subview in view.subviews { splitItems(subview) }
+    }
+    if let content = window.contentView { splitItems(content) }
+    try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+  }
+
   private static func writeViewTree(of window: NSWindow, to path: String) {
     var lines: [String] = []
     func walk(_ view: NSView, depth: Int) {

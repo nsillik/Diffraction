@@ -31,16 +31,18 @@ struct ComparisonWindowView: View {
         selectCommit: { model.commitSelected($0) },
         selection: Binding(get: { model.selectedFilePath }, set: { model.sidebarFileSelected($0) })
       )
+      .paneSizeFromColumnOnly()
       .navigationSplitViewColumnWidth(min: 200, ideal: 260, max: 420)
     } detail: {
       DiffDetailView(model: model, searchInFindBar: searchInFindBar)
+        .paneSizeFromColumnOnly()
     }
     .inspector(isPresented: $model.isInspectorPresented) {
       Group {
         if let review = model.review {
           ReviewInspector(
             threads: review.threads, rounds: review.roundSummaries, problem: review.problem,
-            agentStatus: review.agentStatus,
+            agentStatus: review.agentStatus, sessionName: review.review == nil ? nil : review.targetDescription,
             // A thread opened in the inspector follows the diff's text size; the list follows the system's.
             threadTextScale: DiffFont(size: CGFloat(diffTextSize)).scale,
             select: { thread in
@@ -53,6 +55,7 @@ struct ComparisonWindowView: View {
           InspectorPlaceholderView()
         }
       }
+      .paneSizeFromColumnOnly()
       .inspectorColumnWidth(min: 240, ideal: 300, max: 420)
     }
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
@@ -104,6 +107,13 @@ struct ComparisonWindowView: View {
         .help("Go to the next change")
         .disabled(model.activeDiff?.canGoToNextChange != true)
       }
+      // The trailing items, in three groups (issue #48): Reload and search share one capsule; the session
+      // button and Send to Agent are the review's actions, each its own bordered button; the inspector toggle
+      // is alone at the trailing end. Neighbouring items share a capsule unless they hide the shared background,
+      // as the session button and Send do, so each draws its own bezel in every state. `ToolbarSpacer` cannot
+      // split them here: SwiftUI places every spacer at the leading end, beside the sidebar toggle, whatever
+      // its placement. Every item keeps one width whatever it says, so nothing in the toolbar changes size as
+      // the review changes (issue #47).
       ToolbarItem(placement: .primaryAction) {
         Button {
           Task { await model.reloadButtonTapped() }
@@ -112,11 +122,7 @@ struct ComparisonWindowView: View {
         }
         .help("Reload the diff")
       }
-      // One search across the whole diff (see docs/ux.md, "Search"). It leads the trailing items, so it stays
-      // beside the diff's controls when the inspector shows (issue #34).
       ToolbarItem(placement: .primaryAction) {
-        // In a narrow window the field is in the find bar, under the toolbar, and this is a button that opens
-        // it, so the toolbar keeps its width and Send to Agent its place.
         if !searchInFindBar {
           DiffSearchField(model: model)
             .frame(width: 140)
@@ -130,25 +136,25 @@ struct ComparisonWindowView: View {
         }
       }
       ToolbarItem(placement: .primaryAction) {
-        InspectorToggle(model: model)
-      }
-      // Where Send goes (see docs/agentic-features.md, "Choosing the session").
-      ToolbarItem(placement: .primaryAction) {
-        Button {
+        SessionButton(
+          name: model.review?.targetDescription ?? "Agent Session", isEnabled: model.review?.review != nil,
+          showsTitle: !searchInFindBar
+        ) {
           Task { await model.review?.chooseSessionTapped() }
-        } label: {
-          Label(model.review?.targetDescription ?? "Agent Session", systemImage: "terminal")
-            .labelStyle(.titleAndIcon)
         }
-        .disabled(model.review?.review == nil)
-        .help("Choose the Claude Code session Send to Agent pushes the review to")
       }
-      // The single prominent, tinted action (see docs/ux.md, "Toolbar"): Send to Agent, or Approve when there
-      // is nothing to send.
+      // Its own bordered button beside Send, not part of the diff tools' capsule.
+      .sharedBackgroundVisibility(.hidden)
       ToolbarItem(placement: .primaryAction) {
         PrimaryReviewButton(review: model.review, canApprove: model.canApprove) {
           Task { await model.primaryReviewActionTapped() }
         }
+      }
+      // Its own bezel in either style. A disabled, plain bordered button would otherwise join the inspector
+      // toggle's capsule.
+      .sharedBackgroundVisibility(.hidden)
+      ToolbarItem(placement: .primaryAction) {
+        InspectorToggle(model: model)
       }
     }
     .sheet(item: sessionChoice) { choice in
@@ -281,7 +287,8 @@ struct SidebarView: View {
             ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
       }
       .menuStyle(.borderlessButton)
-      .fixedSize()
+      .lineLimit(1)
+      .truncationMode(.tail)
       .help("Show only files of chosen types")
       Spacer(minLength: 0)
     }
@@ -737,7 +744,10 @@ struct ChangesSinceView: View {
       Button("Show Whole Review", action: showWholeReview)
         .help("Go back to the review's whole diff")
     }
-    .padding(.horizontal, 16)
+    // The file headers' margins, so the title starts where their badges do and the button ends where their
+    // comment buttons do (issue #48).
+    .padding(.leading, 10)
+    .padding(.trailing, 8)
     .padding(.vertical, 10)
     .background(.background)
     .accessibilityElement(children: .contain)
@@ -853,16 +863,95 @@ struct PrimaryReviewButton: View {
   }
 
   var body: some View {
+    PrimaryReviewButtonFace(isApprove: isApprove, isEnabled: isEnabled, help: help, action: action)
+  }
+}
+
+/// How the toolbar's prominent button looks, apart from the review that decides it.
+struct PrimaryReviewButtonFace: View {
+  let isApprove: Bool
+  let isEnabled: Bool
+  var help = ""
+  let action: () -> Void
+
+  var body: some View {
     let button = Button(action: action) {
-      Label(isApprove ? "Approve" : "Send to Agent", systemImage: isApprove ? "checkmark.seal" : "paperplane")
-        .labelStyle(.titleAndIcon)
+      // Both labels take space, so switching between them, or between the plain and prominent styles, never
+      // changes the button's width.
+      ZStack {
+        Label("Send to Agent", systemImage: "paperplane").hidden()
+        Label("Approve", systemImage: "checkmark.seal").hidden()
+        Label(isApprove ? "Approve" : "Send to Agent", systemImage: isApprove ? "checkmark.seal" : "paperplane")
+      }
+      .labelStyle(.titleAndIcon)
     }
     .disabled(!isEnabled)
     .help(help)
-    if isEnabled {
-      button.buttonStyle(.borderedProminent)
+    // One button whose style changes, rather than two buttons, so the toolbar keeps one item for it. Swapping
+    // the view made the toolbar add a new item beside the old one's space, which pushed the inspector toggle
+    // out of a 1,500-point window after a send.
+    button.buttonStyle(ProminentWhenEnabled(isProminent: isEnabled))
+  }
+}
+
+/// Bordered and prominent when the button can be pressed, plain bordered when it cannot (issue #35).
+struct ProminentWhenEnabled: PrimitiveButtonStyle {
+  let isProminent: Bool
+
+  func makeBody(configuration: Configuration) -> some View {
+    if isProminent {
+      Button(configuration).buttonStyle(.borderedProminent)
     } else {
-      button.buttonStyle(.bordered)
+      Button(configuration).buttonStyle(.bordered)
+    }
+  }
+}
+
+/// Where Send to Agent goes: the review's session, "Any Session Here", or "Copy Prompt". It opens the sheet that
+/// changes it.
+///
+/// It is always as wide as "Any Session Here", so a session's name, however long, never changes the
+/// toolbar's layout (issues #47 and #48). A longer name is shortened in the middle, and the whole name is in
+/// the help and in the inspector.
+struct SessionButton: View {
+  let name: String
+  var isEnabled = true
+  /// False in a window too narrow for the search field, where the button is its icon alone, so Send to Agent
+  /// and the inspector toggle stay out of the overflow menu. It changes only with the window's width.
+  var showsTitle = true
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      Label {
+        // The hidden title sets the width; the name is drawn over it, shortened to fit.
+        Text("Any Session Here")
+          .hidden()
+          .overlay(alignment: .leading) {
+            Text(name)
+              .lineLimit(1)
+              .truncationMode(.middle)
+          }
+      } icon: {
+        Image(systemName: "terminal")
+      }
+      .labelStyle(TitleWhenShown(showsTitle: showsTitle))
+    }
+    .buttonStyle(.bordered)
+    .disabled(!isEnabled)
+    .help("Send to Agent pushes to \(name). Choose the Claude Code session it pushes the review to.")
+    .accessibilityLabel("Agent session: \(name)")
+  }
+}
+
+/// A label with its title and icon, or its icon alone, as one view either way.
+struct TitleWhenShown: LabelStyle {
+  let showsTitle: Bool
+
+  func makeBody(configuration: Configuration) -> some View {
+    HStack(spacing: 4) {
+      configuration.icon
+      if showsTitle { configuration.title }
     }
   }
 }
@@ -878,5 +967,18 @@ struct InspectorToggle: View {
       Label(model.isInspectorPresented ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.trailing")
     }
     .help(model.isInspectorPresented ? "Hide the inspector" : "Show the inspector")
+  }
+}
+
+extension View {
+  /// Lets a pane of the split view take its size limits from its column alone, never from its content.
+  ///
+  /// A pane's hosting view reports its content's smallest and largest size to the split view, and a change
+  /// relayouts the whole window. When those limits followed the content, typing in the sidebar's filter, or
+  /// choosing file types, changed them on every keystroke. A window whose limits change during its own
+  /// constraint pass can loop until AppKit aborts, as in issue #47. Content narrower than its pane is clipped
+  /// or truncates instead.
+  func paneSizeFromColumnOnly() -> some View {
+    frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
   }
 }

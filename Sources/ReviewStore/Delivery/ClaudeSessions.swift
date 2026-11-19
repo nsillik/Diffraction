@@ -141,5 +141,5 @@ public struct ClaudeVersion: Hashable, Sendable, Comparable, CustomStringConvert
 
   /// The versions live push has been run against (see docs/agentic-features.md, "Live push"). The inbox
   /// message format is not a public contract, so other versions get the prompt copied instead.
-  public static let tested = ClaudeVersion([2, 1, 325])...ClaudeVersion([2, 1, 326])
+  public static let tested = ClaudeVersion([2, 1, 325])...ClaudeVersion([2, 1, 327])
 }
