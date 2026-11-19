@@ -169,6 +169,8 @@ final class FileHeaderView: NSView {
     // A path keeps both ends in the middle. A note on highlighting reads from its start, so a narrow header
     // still says why the file is uncoloured.
     details.lineBreakMode = content.highlightNote == nil ? .byTruncatingMiddle : .byTruncatingTail
+    // The whole path and details, for a header too narrow to show them. The comment button keeps its own.
+    toolTip = ([content.path, content.statusName] + content.details).joined(separator: " \u{00B7} ")
     details.textColor = palette.secondaryText.nsColor
     let counts = NSMutableAttributedString()
     let font = NSFont.monospacedDigitSystemFont(ofSize: smallSize, weight: .medium)
