@@ -50,12 +50,50 @@ Image diff comes before entry points, because snapshot-test images are in daily 
 | 4 | Done on 2026-11-17. |
 | Bug-fix round | Done on 2026-11-17. |
 | Second bug-fix round | Done on 2026-11-18. |
-| 5 and 6 | Not started. |
+| Third bug-fix round | Done on 2026-11-19. |
+| 5 | Done on 2026-11-20. |
+| 6 | Not started. |
 
 Milestone 1 also delivered two things planned for later milestones.
 
 - The staged comparison works, from the URL scheme and from `diffraction --staged`.
 - The CLI opens a commit or range, as `diffraction [path] [revision]`.
+
+Milestone 5 shows image files, mainly snapshot-test images, in place of the diff (see [user experience](docs/ux.md#image-diff)).
+
+- PNG, JPEG, HEIC, GIF (its first frame), and TIFF open from their row's Show Image or the sidebar, in the review's diff, the changes since a round, and a commit of a range.
+- **Two-Up** with synced zoom and pan, **One-Up** switched with Space, **Difference** with changed pixels red and a box around them, and **Split** with a divider dragged or moved with the arrow keys.
+- A line says what changed: the share or count of pixels and the changed area's box. Lossless pairs compare exactly, so a one-level change shows; JPEG and HEIC ignore 3 levels of noise.
+- Both sides are drawn into one working space chosen for the pair, which keeps every level: their shared space, sRGB for greys that stay exact there, or extended sRGB in half floats.
+- ImageIO decodes off the main actor, at most 4,096 pixels on a side. Comparing runs off the main actor in bands, and Core Image draws Difference's image.
+- Images take comments on the whole file. The canvas uses no Liquid Glass and extends under the sidebar and the inspector.
+
+Milestone 5 left these gaps open.
+
+- The screen was locked throughout, so pinch zoom, dragging one Two-Up pane to watch the other follow, and the canvas under the sidebar and inspector were not checked by hand. Split's drag ran through the development driver's mouse events.
+- VoiceOver was not run on the canvas's labels, Split's arrow keys, or the row's Show Image action.
+- A huge image's peak memory while decoding was not measured; ImageIO's thumbnail call is what bounds it.
+- A pair whose sides take more than 512 MB decoded together, such as two 8-bit 8,200 × 8,200 images, is compared at reduced size. A small change can be missed there, so finding none reads "No change found at reduced size", and counts are approximate: a 400-pixel change in a 6,000-pixel-wide image counted as 511. Smaller pairs, though downsampled for display, are compared at full size.
+- Two sides in different colour spaces ignore 3 levels of rounding, so a smaller real change between them does not count, and a few dark, saturated colours count as changed with no change.
+- The comparison grid is in pixels, so a pair whose names give different scales, such as a rename from `icon.png` to `icon@2x.png`, lines up in Difference by pixels and in Two-Up by points.
+
+A third bug-fix round took the next issues from daily use.
+
+- Turning on the changes since a round could hang the window (#62). The hang was not reproduced, so its cause is not proven. Every step it could have stalled in now has a limit:
+  - Comparing gives up after 20 seconds, with **Try Again** and **Show Whole Review**.
+  - Re-anchoring has a time budget, and comments it has not placed yet say so.
+  - Laying out the diff draws at most 2,000 rows at a time, and a view that leaves its window lets go of its model.
+  - A watchdog logs main-thread stalls over 2 seconds, with what was under way. If the app is quit during one, the next launch says so.
+- Send to Agent and Approve warn when comments are still being written, with **Send Anyway** or **Approve Anyway** and **Cancel**, the default (#61).
+- **Mark as Reviewed**, from the ▾ beside Send or Approve and **Review › Mark as Reviewed** (⌥⌘K), closes a round as a checkpoint without sending anything, so the changes since start there. The next send tells the agent. **Undo** takes it back while no comment has changed since (#63).
+- Each review remembers whether its changes since a round were showing, and shows them again when reopened (#56).
+- After a rebase onto a moved upstream branch, the changes since a round leave out upstream's changes, with a count and **Show** in the banner. The whole review's base moves too. Commits the agent made or rebased are never counted as upstream's, and once its work is on the upstream branch, the base stays. Nothing is written into the repository (#60).
+
+The third bug-fix round left these gaps open.
+
+- The screen was locked throughout, so the warning sheet, the ▾ menu, and the banners were checked in in-process renders and through the development driver, not clicked by hand.
+- VoiceOver was not run on the warning sheet, the ▾ menu, or the upstream count.
+- **Try Again** compares without the 20-second limit, so a comparison that truly hangs keeps trying until stopped.
 
 A second bug-fix round took the next issues from daily use.
 

@@ -23,6 +23,8 @@ nonisolated public struct DecodedImage: @unchecked Sendable {
   public let frameCount: Int
   /// The format git's file name gives.
   public let format: ImageFormat
+  /// The file's bits a channel. Past 8, the working space's half floats keep about 11 bits of each.
+  public let sourceBitsPerComponent: Int
 
   /// The size the image is drawn at, in points: its pixels divided by its scale.
   public var pointSize: CGSize {
@@ -115,7 +117,8 @@ nonisolated public enum ImageDecoder {
   }
 
   /// The space two sides are drawn into. Snapshots are nearly always in one RGB space, which keeps every level
-  /// as it is. Greyscale goes into sRGB, where each grey is exact. Anything else, such as an sRGB image against
+  /// as it is. Greyscale whose 256 greys stay apart in sRGB, such as Gamma 2.2 grey, the usual one, goes into
+  /// sRGB; linear grey would merge some, so it does not. Anything else, such as an sRGB image against
   /// a Display P3 one, or a side with more than 8 bits a channel, goes into extended sRGB in half floats: sRGB's
   /// primaries, with values past 0 and 1 for wider colours, which keeps every 8-bit level of sRGB and of Display
   /// P3 apart. Display P3, even at 16 bits or in floats, merges some of sRGB's levels, so two snapshots one level
@@ -127,11 +130,28 @@ nonisolated public enum ImageDecoder {
       if first.model == .rgb, spaces.allSatisfy({ CFEqual($0, first) }) {
         return WorkingSpace(space: first, bitsPerComponent: 8)
       }
-      if spaces.allSatisfy({ $0.model == .monochrome || CFEqual($0, sRGB) }) {
+      if spaces.allSatisfy({ CFEqual($0, sRGB) || ($0.model == .monochrome && keepsEveryLevelInSRGB($0)) }) {
         return WorkingSpace(space: sRGB, bitsPerComponent: 8)
       }
     }
     return WorkingSpace(space: extendedSRGB, bitsPerComponent: 16)
+  }
+
+  /// Whether 256 levels of a grey space stay 256 levels drawn into 8-bit sRGB. Measured, not assumed: Gamma 2.2
+  /// grey keeps them, and linear grey keeps 183.
+  static func keepsEveryLevelInSRGB(_ space: CGColorSpace) -> Bool {
+    guard
+      let ramp = CGContext(
+        data: nil, width: 256, height: 1, bitsPerComponent: 8, bytesPerRow: 256, space: space,
+        bitmapInfo: CGImageAlphaInfo.none.rawValue),
+      let pixels = ramp.data?.assumingMemoryBound(to: UInt8.self)
+    else { return false }
+    for level in 0..<256 { pixels[level] = UInt8(level) }
+    guard let image = ramp.makeImage(), let drawn = redraw(image, in: WorkingSpace(space: sRGB, bitsPerComponent: 8)),
+      let data = drawn.dataProvider?.data as Data?
+    else { return false }
+    let bytesPerPixel = drawn.bitsPerPixel / 8
+    return Set((0..<256).map { data[$0 * bytesPerPixel] }).count == 256
   }
 
   /// One side drawn into the working space, with premultiplied alpha.
@@ -139,7 +159,37 @@ nonisolated public enum ImageDecoder {
     guard let image = redraw(source.image, in: working) else { throw ImageDecodeError.unreadable }
     return DecodedImage(
       image: image, pixelSize: source.pixelSize, scale: source.scale, hasAlpha: source.hasAlpha,
-      colorSpaceName: source.colorSpace.name as String?, frameCount: source.frameCount, format: source.format)
+      colorSpaceName: source.colorSpace.name as String?, frameCount: source.frameCount, format: source.format,
+      sourceBitsPerComponent: source.image.bitsPerComponent)
+  }
+
+  /// How many bytes the file's pixels take decoded at full size: 4 a pixel, or 8 past 8 bits a channel.
+  static func fullSizeBytes(_ data: Data) -> Int? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+      let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue
+    else { return nil }
+    let depth = (properties[kCGImagePropertyDepth] as? NSNumber)?.intValue ?? 8
+    return width * height * (depth > 8 ? 8 : 4)
+  }
+
+  /// The file's pixels at full size, with its orientation applied, in its own colour space. For comparing a pair
+  /// that was downsampled for display.
+  static func fullSize(_ data: Data) -> CGImage? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+      let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue
+    else { return nil }
+    let options =
+      [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceShouldCacheImmediately: true,
+        kCGImageSourceThumbnailMaxPixelSize: max(width, height),
+      ] as CFDictionary
+    return CGImageSourceCreateThumbnailAtIndex(source, 0, options)
   }
 
   /// Reads and draws one image on its own, as if it were both sides.
