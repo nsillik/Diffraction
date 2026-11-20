@@ -34,9 +34,6 @@ public final class ImageDiffModel {
       case .split: "Split"
       }
     }
-
-    /// Whether the mode needs both sides, so an added or deleted image cannot show it.
-    public var comparesSides: Bool { self == .difference || self == .split }
   }
 
   /// One side as it stands.

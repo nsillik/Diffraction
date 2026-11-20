@@ -251,8 +251,6 @@ import UniformTypeIdentifiers
       Issue.record("An added image was compared: \(other.change)")
       return
     }
-    #expect(ImageDiffModel.Mode.difference.comparesSides && ImageDiffModel.Mode.split.comparesSides)
-    #expect(!ImageDiffModel.Mode.oneUp.comparesSides)
   }
 
   @Test func theSplitStaysWithinTheImages() {

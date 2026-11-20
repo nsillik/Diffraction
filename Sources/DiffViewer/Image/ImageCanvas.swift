@@ -15,7 +15,6 @@ public final class ImageCanvas: NSView {
 
   private var mode: ImageDiffModel.Mode = .twoUp
   private var sides: [ImageDiffModel.Side] = [.loading, .loading]
-  private var change: ImageDiffModel.Change = .notCompared
   private var oneUpSide: DiffSide = .new
   private var splitFraction: Double = 0.5
   private var isSyncing = false
@@ -87,7 +86,6 @@ public final class ImageCanvas: NSView {
     let layoutChanged = mode != self.mode || (mode == .oneUp && oneUpSide != self.oneUpSide)
     self.mode = mode
     self.oneUpSide = oneUpSide
-    self.change = change
     self.splitFraction = splitFraction
     sides = [old, new]
     let canvas = canvasSize
