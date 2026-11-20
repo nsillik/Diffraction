@@ -12,6 +12,7 @@ struct UnsavedCommentsPrompt {
     case send
     case sendAgain
     case approve
+    case markReviewed
   }
 
   let action: Action
@@ -23,18 +24,25 @@ struct UnsavedCommentsPrompt {
 
   /// The button that goes ahead.
   var proceedTitle: String {
-    action == .approve ? "Approve Anyway" : "Send Anyway"
+    switch action {
+    case .send, .sendAgain: "Send Anyway"
+    case .approve: "Approve Anyway"
+    case .markReviewed: "Mark Anyway"
+    }
   }
 
   /// One comment a line, since a place such as "Foo.swift, line 12" has commas of its own, then what going
   /// ahead does.
   var message: String {
     let list = comments.map { "\u{2022} \($0.description.prefix(1).uppercased())\($0.description.dropFirst())" }
-    var after = [
-      action == .approve
-        ? "Approving leaves them out, and keeps their text where it is."
-        : "Sending leaves them out, and keeps their text where it is."
-    ]
+    let doing =
+      switch action {
+      case .send, .sendAgain: "Sending"
+      case .approve: "Approving"
+      case .markReviewed: "Marking the code reviewed"
+      }
+    let leaves = comments.count == 1 ? "leaves it out, and keeps its text" : "leaves them out, and keeps their text"
+    var after = ["\(doing) \(leaves) where it is."]
     if comments.contains(where: { $0.kind == .keptFromEscape }) {
       after.append("A closed comment's text was kept when it was closed with Escape, and comes back when you start that comment again.")
     }

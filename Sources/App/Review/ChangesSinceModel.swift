@@ -96,7 +96,8 @@ final class ChangesSinceModel {
   }
 
   /// Compares again after a comparison was given up on, this time with no time limit, since the reader asked
-  /// for it. A comparison that always takes longer than the limit could otherwise never be seen.
+  /// for it. A comparison that always takes longer than the limit could otherwise never be seen. Comparisons
+  /// that follow it, after a refresh during it, have no limit either, until it finishes.
   func tryAgain(review: WindowReviewModel) {
     stop()
     timedOut = false

@@ -30,7 +30,8 @@ public struct ReviewTools: ToolProvider {
         surrounding diff, whether that code has changed since the comment, and earlier replies. Line comments \
         on side "new" refer to the current code; side "old" refers to the base the review compares against. \
         Without review_id, returns the newest review on this worktree that still has open comments. Reading a \
-        review tells the user you picked it up.
+        review tells the user you picked it up. A checkpoint round means the user reviewed the code as it was \
+        then and asked for nothing, so later comments are about what changed after it.
         """,
       inputSchema: [
         "type": "object",

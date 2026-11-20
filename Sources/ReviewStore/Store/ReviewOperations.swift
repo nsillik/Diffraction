@@ -84,6 +84,20 @@ public struct ReviewThread: Hashable, Sendable, Identifiable {
   }
 
   public var id: CommentID { comment.id }
+
+  /// A fingerprint of a review's threads: each comment's status, round, text, and follow-up, and its replies.
+  /// Any comment, reply, edit, status change, or deletion changes it. A checkpoint keeps the one it was made
+  /// with, and can be undone only while it still matches (issue #63).
+  public static func state(of threads: [ReviewThread]) -> String {
+    var text = ""
+    for thread in threads.sorted(by: { $0.comment.id.rawValue < $1.comment.id.rawValue }) {
+      let comment = thread.comment
+      text += "\(comment.id.rawValue)|\(comment.status.rawValue)|\(comment.roundID?.rawValue ?? 0)|"
+      text += "\(comment.updatedAt.timeIntervalSince1970)|\(comment.hasUnsentFollowUp)|\(comment.body)|"
+      text += thread.replies.map { "\($0.id.rawValue)" }.joined(separator: ",") + "\n"
+    }
+    return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+  }
 }
 
 extension ReviewStore {
@@ -398,7 +412,58 @@ extension ReviewStore {
   @concurrent public func send(
     _ reviewID: ReviewID, headCommit: String?, record: RoundRecord = RoundRecord()
   ) async throws -> Round {
-    try await write { db in try Self.closeRound(reviewID, headCommit: headCommit, record: record, approved: false, db) }
+    try await write { db in try Self.closeRound(reviewID, headCommit: headCommit, record: record, kind: .feedback, db) }
+  }
+
+  /// Marks the code reviewed: closes a checkpoint round with the snapshot of the diff on screen, so "changes
+  /// since" starts from here, and tells the agent nothing (issue #63).
+  ///
+  /// Open threads stay open, and drafts stay drafts for the next send: no comment joins a checkpoint, and the
+  /// follow-ups waiting for the next round still wait.
+  @concurrent public func markReviewed(
+    _ reviewID: ReviewID, headCommit: String?, record: RoundRecord = RoundRecord()
+  ) async throws -> Round {
+    try await write { db in
+      try Self.closeRound(reviewID, headCommit: headCommit, record: record, kind: .checkpoint, db)
+    }
+  }
+
+  /// Takes back a checkpoint, while it is the latest round and the review's comments are as they were when
+  /// it was made: no comment, reply, edit, status change, or deletion since.
+  ///
+  /// A checkpoint that started the review, with no comment and no other round, takes the review with it, so
+  /// the window follows HEAD again as before. Returns whether it did.
+  @discardableResult
+  @concurrent public func undoCheckpoint(_ roundID: RoundID) async throws -> Bool {
+    let deleted: Review? = try await write { db in
+      guard let round = try Round.find(roundID).fetchOne(db), round.checkpoint else {
+        throw StoreError.notAllowed("Round \(roundID.rawValue) is not a checkpoint.")
+      }
+      let latest = try Round.where { $0.reviewID.eq(round.reviewID) }.select { $0.number.max() }.fetchOne(db) ?? nil
+      guard latest == round.number else {
+        throw StoreError.notAllowed("Round \(round.number) is no longer the latest round.")
+      }
+      let threads = try Self.threads(in: round.reviewID, includingDrafts: true, db)
+      guard let state = round.checkpointState, ReviewThread.state(of: threads) == state else {
+        throw StoreError.notAllowed("Comments changed after round \(round.number), so it cannot be undone.")
+      }
+      try Round.find(roundID).delete().execute(db)
+      guard threads.isEmpty, round.number == 1, let review = try Review.find(round.reviewID).fetchOne(db) else {
+        return nil
+      }
+      try Review.find(review.id).delete().execute(db)
+      return review
+    }
+    guard let deleted else { return false }
+    removeObjectsLeavingRows(of: deleted)
+    return true
+  }
+
+  /// What a round closes as.
+  enum RoundKind {
+    case feedback
+    case approval
+    case checkpoint
   }
 
   /// Approves the changes: closes a round that asks for nothing more, with the snapshot of the diff on screen,
@@ -417,7 +482,7 @@ extension ReviewStore {
       if comments.contains(where: { $0.isDraft && $0.scope != .review }) {
         throw StoreError.notAllowed("Review \(reviewID) has draft comments on the code. Send them instead of approving.")
       }
-      let round = try Self.closeRound(reviewID, headCommit: headCommit, record: record, approved: true, db)
+      let round = try Self.closeRound(reviewID, headCommit: headCommit, record: record, kind: .approval, db)
       try Comment.where { $0.reviewID.eq(reviewID) && $0.status.eq(CommentStatus.addressed) }
         .update { $0.status = #bind(CommentStatus.resolved) }
         .execute(db)
@@ -425,24 +490,29 @@ extension ReviewStore {
     }
   }
 
-  /// Closes the review's next round, which the draft comments join.
+  /// Closes the review's next round, which the draft comments join, unless it is a checkpoint.
   private static func closeRound(
-    _ reviewID: ReviewID, headCommit: String?, record: RoundRecord, approved: Bool, _ db: Database
+    _ reviewID: ReviewID, headCommit: String?, record: RoundRecord, kind: RoundKind, _ db: Database
   ) throws -> Round {
     @Dependency(\.date.now) var now
     guard let review = try Review.find(reviewID).fetchOne(db) else { throw StoreError.reviewNotFound(reviewID) }
     guard review.closedAt == nil else { throw StoreError.notAllowed("Review \(reviewID) is closed.") }
     let last = try Round.where { $0.reviewID.eq(reviewID) }.select { $0.number.max() }.fetchOne(db) ?? nil
+    let checkpointState =
+      kind == .checkpoint ? ReviewThread.state(of: try threads(in: reviewID, includingDrafts: true, db)) : nil
     let round = try Round.insert {
       Round.Draft(
         reviewID: reviewID, number: (last ?? 0) + 1, sentAt: now, headCommit: headCommit,
         snapshotTree: record.snapshot?.tree.rawValue, agentBusy: record.agentBusy,
         contentNotKept: record.snapshot?.contentNotKept ?? [], changedAfterViewing: record.changedAfterViewing,
         changedAfterViewingUnknown: record.changedAfterViewingUnknown, snapshotProblem: record.snapshotProblem,
-        approved: approved)
+        approved: kind == .approval, checkpoint: kind == .checkpoint,
+        checkpointState: checkpointState)
     }
     .returning(\.self)
     .fetchOne(db)!
+    // A checkpoint sends nothing, so drafts and follow-ups wait for the next send.
+    guard kind != .checkpoint else { return round }
     try Comment.where { $0.reviewID.eq(reviewID) && $0.roundID.is(nil) }
       .update { $0.roundID = #bind(round.id) }
       .execute(db)
@@ -489,7 +559,8 @@ extension ReviewStore {
           .execute(db)
         }
       }
-      let latest = Round.where { $0.reviewID.eq(reviewID) }.order { $0.number.desc() }
+      // A checkpoint was never sent, so the agent picks up the latest round that was.
+      let latest = Round.where { $0.reviewID.eq(reviewID) && !$0.checkpoint }.order { $0.number.desc() }
       guard var round = try latest.fetchOne(db) else { return nil }
       if round.pickedUpAt == nil {
         try Round.find(round.id).update {

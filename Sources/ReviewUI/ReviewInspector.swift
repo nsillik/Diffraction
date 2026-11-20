@@ -94,9 +94,9 @@ public struct ReviewInspector: View {
     let pending = threads.count { $0.isPlacementPending }
     if pending > 0 { parts.append("\(pending) not placed yet") }
     if let agentStatus { parts.append(agentStatus) }
-    // Rounds are newest first. An approval stands until the next round, or until the user reopens a thread
-    // from before it; the approval's own notes are open by design.
-    if let latest = rounds.first, latest.approved,
+    // Rounds are newest first. An approval stands until the next round sent, or until the user reopens a
+    // thread from before it; the approval's own notes are open by design. A checkpoint after it sends nothing.
+    if let latest = rounds.first(where: { !$0.checkpoint }), latest.approved,
       !threads.contains(where: { thread in
         thread.comment.status == .open && !thread.comment.isDraft
           && (thread.comment.roundID != latest.roundID || thread.thread.replies.last?.author == .user)

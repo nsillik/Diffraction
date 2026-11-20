@@ -327,6 +327,19 @@ final class ComparisonWindowModel {
     await closeRound(.approval, notifies: notifies)
   }
 
+  /// Mark as Reviewed: closes a checkpoint round, which tells the agent nothing, so changes since start from
+  /// the code on screen now (issue #63). Drafts and open threads wait for the next send.
+  func markAsReviewedTapped() async {
+    guard review?.canMarkReviewed == true, await mayLeaveOutUnsavedComments(.markReviewed) else { return }
+    await closeRound(.checkpoint)
+  }
+
+  /// Takes back the latest checkpoint, while nothing has happened since.
+  func undoMarkAsReviewedTapped() async {
+    await review?.undoMarkReviewed()
+    changesSinceMayHaveChanged()
+  }
+
   // MARK: Unsaved comments
 
   /// Asks whether to go ahead without the comments typed but not saved. The window shows it as a sheet;

@@ -50,6 +50,10 @@ final class WindowReviewModel {
     case copied(round: Int, prompt: String, reason: CopyReason, approval: Bool = false, again: Bool = false)
     /// The round approved the changes, and the agent was not told, as Approve Without Notifying does.
     case approvedQuietly(round: Int)
+    /// The user marked the code reviewed: a checkpoint, which tells the agent nothing (issue #63).
+    case markedReviewed(round: Int)
+    /// The checkpoint was taken back.
+    case checkpointUndone(round: Int)
     case failed(String)
   }
 
@@ -57,6 +61,8 @@ final class WindowReviewModel {
   enum RoundKind: Equatable, Sendable {
     case feedback
     case approval
+    /// The user marked the code reviewed. Changes since start here, and nothing is sent (issue #63).
+    case checkpoint
   }
 
   /// Sessions offered to the user: when Send finds several in the worktree, or when the user changes the
@@ -320,7 +326,7 @@ final class WindowReviewModel {
 
   /// Open sent threads with nothing new from the user, which are the agent's to work on or answer.
   private var sentOpenThreads: [ThreadModel] {
-    guard !hasUnsentFeedback, rounds.last != nil else { return [] }
+    guard !hasUnsentFeedback, rounds.latestSent != nil else { return [] }
     return threads.filter { !$0.comment.isDraft && $0.comment.status == .open }
   }
 
@@ -345,7 +351,7 @@ final class WindowReviewModel {
   /// agent" or "the agent answered c3".
   var agentStatus: String? {
     var parts: [String] = []
-    if isWaitingForAgent, let round = rounds.last { parts.append("sent in round \(round.number), waiting for the agent") }
+    if isWaitingForAgent, let round = rounds.latestSent { parts.append("sent in round \(round.number), waiting for the agent") }
     let answered = threadsAnsweredByAgent
     if !answered.isEmpty { parts.append("the agent answered \(Self.list(answered.map(\.description)))") }
     return parts.isEmpty ? nil : parts.joined(separator: ", ")
@@ -384,9 +390,13 @@ final class WindowReviewModel {
     headCommit: @escaping @Sendable () async -> String?,
     unseenChanges: @escaping @Sendable () async -> UnseenChanges = { UnseenChanges() }
   ) async {
-    guard kind == .feedback ? canSend : canApprove && Self.hasSomethingToApprove(review: review, diff: diff) else {
-      return
-    }
+    let allowed =
+      switch kind {
+      case .feedback: canSend
+      case .approval: canApprove && Self.hasSomethingToApprove(review: review, diff: diff)
+      case .checkpoint: canMarkReviewed
+      }
+    guard allowed else { return }
     isSending = true
     defer { isSending = false }
     // Approving with no comments yet starts the review, pinning the base on screen, as a first comment does.
@@ -394,7 +404,8 @@ final class WindowReviewModel {
     // The diff the user sent is the one on screen now, and so are the changes it does not show yet.
     let context = SendContext(
       kind: kind, headCommit: headCommit, document: diff?.document, unseenChanges: await unseenChanges())
-    guard notifies else {
+    // A checkpoint tells no one.
+    guard notifies, kind != .checkpoint else {
       await deliver(review, to: nil, context: context)
       return
     }
@@ -423,23 +434,58 @@ final class WindowReviewModel {
     return review != nil || !diff.document.files.isEmpty
   }
 
-  /// The review a round closes: the open one, or for an approval with none yet, a new one.
+  /// The review a round closes: the open one, or for an approval or a checkpoint with none yet, a new one.
   private func reviewForRound(_ kind: RoundKind) async -> Review? {
     if let review { return review }
-    guard kind == .approval, let diff else { return nil }
+    guard kind != .feedback, let diff else { return nil }
     do {
       return try await connection.store().startReview(
         for: key, base: diff.document.comparison.base.id, launchedBy: launchSession)
     } catch {
-      lastSend = .failed("Could not approve. \(Self.message(error))")
+      lastSend = .failed("Could not \(kind == .approval ? "approve" : "mark the code reviewed"). \(Self.message(error))")
       return nil
+    }
+  }
+
+  // MARK: Marking the code reviewed
+
+  /// Whether the code can be marked reviewed: the diff has loaded, and the review has started or the diff has
+  /// changes to start one on. Open threads and drafts do not stop it; they wait for the next send.
+  var canMarkReviewed: Bool {
+    guard !isSending, problem == nil else { return false }
+    return Self.hasSomethingToApprove(review: review, diff: diff)
+  }
+
+  /// The checkpoint that can be taken back: the latest round, while the review's comments are as they were
+  /// when it was made, with no comment, reply, edit, status change, or deletion since. The store checks the
+  /// same before it deletes it.
+  var undoableCheckpoint: Round? {
+    guard !isSending, let round = rounds.last, round.checkpoint, let state = round.checkpointState,
+      ReviewThread.state(of: threads.map(\.thread)) == state
+    else { return nil }
+    return round
+  }
+
+  /// Takes back the latest checkpoint, so changes since start from the round before it again.
+  func undoMarkReviewed() async {
+    guard let round = undoableCheckpoint else { return }
+    isSending = true
+    defer { isSending = false }
+    do {
+      let removedReview = try await connection.store().undoCheckpoint(round.id)
+      rounds.removeAll { $0.id == round.id }
+      if removedReview { logger.info("Undoing round \(round.number) removed the review it had started") }
+      logger.info("Undid checkpoint round \(round.number)")
+      lastSend = .checkpointUndone(round: round.number)
+    } catch {
+      lastSend = .failed("Could not undo round \(round.number). \(Self.message(error))")
     }
   }
 
   /// Review › Send Again: delivers the latest round's prompt again, pushed or copied as Send does, without
   /// closing a new round (issue #46). For an agent that missed the push, or a session that was restarted.
   func sendAgain() async {
-    guard canSendAgain, let review, let round = rounds.last else { return }
+    guard canSendAgain, let review, let round = rounds.latestSent else { return }
     isSending = true
     defer { isSending = false }
     let context = SendContext(kind: round.approved ? .approval : .feedback, repeating: round)
@@ -486,10 +532,18 @@ final class WindowReviewModel {
         roundRecord.changedAfterViewing = context.unseenChanges.paths
         roundRecord.changedAfterViewingUnknown = context.unseenChanges.mayIncludeOthers
         if case let .push(session, _)? = target { roundRecord.agentBusy = session.status.map { $0 == "busy" } }
-        round =
-          approval
-          ? try await store.approve(review.id, headCommit: head, record: roundRecord)
-          : try await store.send(review.id, headCommit: head, record: roundRecord)
+        switch context.kind {
+        case .feedback: round = try await store.send(review.id, headCommit: head, record: roundRecord)
+        case .approval: round = try await store.approve(review.id, headCommit: head, record: roundRecord)
+        case .checkpoint: round = try await store.markReviewed(review.id, headCommit: head, record: roundRecord)
+        }
+        // The observation brings the round too, but changes since compare with it at once.
+        if !rounds.contains(where: { $0.id == round.id }) { rounds.append(round) }
+      }
+      if context.kind == .checkpoint {
+        logger.info("Marked round \(round.number) of \(review.id, privacy: .public) reviewed")
+        lastSend = .markedReviewed(round: round.number)
+        return
       }
       let sent = try await store.threads(in: review.id, includingDrafts: false)
       let prompt: String
@@ -500,7 +554,10 @@ final class WindowReviewModel {
           review: review.id, headCommit: round.headCommit, includesUncommitted: key.comparison.includesUncommitted,
           notes: notes)
       } else {
-        prompt = AgentPrompt.text(review: review.id, openComments: sent.count { $0.comment.status == .open })
+        // The first send after a checkpoint says the code up to it was already reviewed.
+        let checkpoint = AgentPrompt.checkpoint(before: round, in: try await store.rounds(of: review.id))
+        prompt = AgentPrompt.text(
+          review: review.id, openComments: sent.count { $0.comment.status == .open }, checkpoint: checkpoint)
       }
       guard let target else {
         logger.info("Approved round \(round.number) of \(review.id, privacy: .public) without notifying the agent")
@@ -531,7 +588,13 @@ final class WindowReviewModel {
       await record(.copied, of: round, to: nil, in: store)
       lastSend = .copied(round: round.number, prompt: prompt, reason: reason, approval: approval, again: again)
     } catch {
-      let action = again ? "send the review again" : approval ? "approve" : "send the review"
+      let action: String =
+        switch context.kind {
+        case _ where again: "send the review again"
+        case .feedback: "send the review"
+        case .approval: "approve"
+        case .checkpoint: "mark the code reviewed"
+        }
       lastSend = .failed("Could not \(action). \(Self.message(error))")
     }
   }
@@ -623,8 +686,8 @@ final class WindowReviewModel {
       switch round.delivery {
       case .pushed?: delivery = "Pushed to \(round.deliveredTo.map(displayName(forSession:)) ?? "a session")"
       case .copied?: delivery = "Prompt copied"
-      // Approve Without Notifying records the round and tells no one.
-      case nil: delivery = round.approved ? "Agent not told" : "Sent"
+      // Approve Without Notifying records the round and tells no one, and a checkpoint sends nothing.
+      case nil: delivery = round.checkpoint ? "Nothing sent" : round.approved ? "Agent not told" : "Sent"
       }
       let pickedUp = round.pickedUpAt.map { time in
         let who = round.pickedUpBy.map(displayName(forSession:)) ?? "an agent"
@@ -633,28 +696,29 @@ final class WindowReviewModel {
       let comments = threads.count { $0.comment.roundID == round.id }
       return RoundSummary(
         number: round.number, sentAt: round.sentAt, delivery: delivery, pickedUp: pickedUp, commentCount: comments,
-        notes: Self.notes(for: round), approved: round.approved, roundID: round.id)
+        notes: Self.notes(for: round), approved: round.approved, checkpoint: round.checkpoint, roundID: round.id)
     }
   }
 
   /// What a round's snapshot means for "changes since" (see docs/agentic-features.md, "Consistency").
   static func notes(for round: Round) -> [String] {
     var notes: [String] = []
+    let sent = round.checkpoint ? "marked it reviewed" : "sent"
     if round.agentBusy == true { notes.append(busyNote) }
     let unseen = round.changedAfterViewing.count
     if round.changedAfterViewingUnknown {
       notes.append(
         unseen > 0
-          ? "\(unseen) or more files changed after you last looked, before you sent."
-          : "Files may have changed after you last looked, before you sent.")
+          ? "\(unseen) or more files changed after you last looked, before you \(sent)."
+          : "Files may have changed after you last looked, before you \(sent).")
     } else if unseen > 0 {
-      notes.append("\(unseen == 1 ? "1 file" : "\(unseen) files") changed after you last looked, before you sent.")
+      notes.append("\(unseen == 1 ? "1 file" : "\(unseen) files") changed after you last looked, before you \(sent).")
     }
     if !round.contentNotKept.isEmpty {
       notes.append("Content not kept: \(round.contentNotKept.joined(separator: ", ")).")
     }
     if let problem = round.snapshotProblem {
-      notes.append("The diff you sent could not be recorded. \(problem)")
+      notes.append("The diff you \(round.checkpoint ? "marked reviewed" : "sent") could not be recorded. \(problem)")
     } else if round.snapshotTree == nil {
       notes.append("Sent before Diffraction recorded rounds' diffs.")
     }
@@ -664,11 +728,11 @@ final class WindowReviewModel {
   static let busyNote = "The agent was still working when you sent this. Its later edits appear under Changes since."
 
   /// Whether the agent was working when the latest round was sent.
-  var lastRoundAgentWasBusy: Bool { rounds.last?.agentBusy == true }
+  var lastRoundAgentWasBusy: Bool { rounds.latestSent?.agentBusy == true }
 
   /// Where the latest round stands, if it was pushed.
   var deliveryState: DeliveryState? {
-    guard let round = rounds.last, round.delivery == .pushed else { return nil }
+    guard let round = rounds.latestSent, round.delivery == .pushed else { return nil }
     if round.pickedUpAt != nil { return .pickedUp }
     if let session = round.deliveredTo, liveSessions.first(where: { $0.id == session })?.isWaitingOnPermission == true {
       return .waitingOnPermission
@@ -1146,8 +1210,9 @@ final class WindowReviewModel {
         let blocks = elsewhereCandidates.map { Reanchoring.squeezedHashes(of: $0.2, lines: $0.1) }
         let started = ContinuousClock.now
         let found = await Self.otherFiles(sources, reader: reader, blocks: blocks, known: lineHashes, budget: budget)
-        if !found.made.isEmpty { madeProgress = true }
         lineHashes = Self.keptLineHashes(found.made, known: lineHashes, sources: sources)
+        // Only hashes kept for the next pass count: past the limit, the same files are hashed every pass.
+        if found.made.keys.contains(where: { lineHashes[$0] != nil }) { madeProgress = true }
         logger.info(
           "Rule 5 searched \(sources.count) files for \(blocks.count) blocks: \(found.made.count) hashed, \(found.files.count) read in full, \(found.complete ? "complete" : "stopped", privacy: .public), \((ContinuousClock.now - started).description, privacy: .public)")
         for (id, lines, stored, path) in elsewhereCandidates {

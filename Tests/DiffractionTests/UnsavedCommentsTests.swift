@@ -105,7 +105,12 @@ struct UnsavedCommentsPromptTests {
     #expect(
       approval.message
         == "\u{2022} A new review comment\n\u{2022} An edit of c2\n\u{2022} A closed comment on a.swift\n\nApproving leaves them out, and keeps their text where it is. A closed comment's text was kept when it was closed with Escape, and comes back when you start that comment again.")
-    #expect(UnsavedCommentsPrompt(action: .sendAgain, comments: [Self.comment("a reply in c1")]).title == "1 Comment Isn't Saved")
+    let one = UnsavedCommentsPrompt(action: .sendAgain, comments: [Self.comment("a reply in c1", .reply)])
+    #expect(one.title == "1 Comment Isn't Saved")
+    #expect(one.message == "\u{2022} A reply in c1\n\nSending leaves it out, and keeps its text where it is.")
+    let checkpoint = UnsavedCommentsPrompt(action: .markReviewed, comments: [Self.comment("a reply in c1", .reply)])
+    #expect(checkpoint.proceedTitle == "Mark Anyway")
+    #expect(checkpoint.message.hasSuffix("Marking the code reviewed leaves it out, and keeps its text where it is."))
   }
 
   /// Cancel is the default, so Return never sends without the comments.
