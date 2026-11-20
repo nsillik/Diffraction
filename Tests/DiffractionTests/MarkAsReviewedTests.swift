@@ -31,6 +31,12 @@ extension WindowReviewModelTests {
     #expect(sessions.pushes.value.isEmpty)
     #expect(review.roundSummaries.first?.checkpoint == true)
     #expect(review.roundSummaries.first?.delivery == "Nothing sent")
+
+    // Undoing it takes the review it started too, and the footer says so.
+    await review.undoMarkReviewed()
+    #expect(review.lastSend == .checkpointUndone(round: 1, removedReview: true))
+    #expect(SidebarView.checkpointUndoneText(round: 1, removedReview: true) == "Round 1 was undone, and the review it had started was removed.")
+    await waitUntil { review.review == nil }
   }
 
   @Test func draftsWaitForTheNextSendWhichSaysTheCodeWasReviewed() async throws {
