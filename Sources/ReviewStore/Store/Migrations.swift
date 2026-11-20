@@ -8,7 +8,7 @@ import SQLiteData
 /// in one statement. Migrations that may have reached a user's database are never edited.
 enum Schema {
   /// The schema this build reads and writes.
-  static let version = 8
+  static let version = 9
 
   static func migrator() -> DatabaseMigrator {
     var migrator = DatabaseMigrator()
@@ -204,6 +204,14 @@ enum Schema {
       // The review's comments as they were when it was marked, so it can be undone only until they change.
       try #sql(#"ALTER TABLE "rounds" ADD COLUMN "checkpointState" TEXT"#).execute(db)
       try #sql("PRAGMA user_version = 8").execute(db)
+    }
+    // Whether the review's window last showed the changes since its latest round, so the next one does (issue #56).
+    migrator.registerMigration("9: changes since, remembered") { db in
+      try #sql(
+        #"ALTER TABLE "reviews" ADD COLUMN "showsChangesSince" INTEGER NOT NULL DEFAULT 0 CHECK ("showsChangesSince" IN (0, 1))"#
+      )
+      .execute(db)
+      try #sql("PRAGMA user_version = 9").execute(db)
     }
     return migrator
   }

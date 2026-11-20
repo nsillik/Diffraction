@@ -29,11 +29,14 @@ import SQLiteData
   public var agentSession: String?
   /// Why the review is tied to ``agentSession``, or nil if it is not tied.
   public var agentTie: AgentTie?
+  /// Whether the review's window last showed "Changes Since My Review", so the next window for it opens
+  /// there (issue #56).
+  public var showsChangesSince: Bool = false
 
   public init(
     id: ReviewID, repositoryKey: String, commonDirectory: String, worktree: String, comparison: String,
     base: String, objectFormat: ObjectFormat, createdAt: Date, closedAt: Date? = nil, agentSession: String? = nil,
-    agentTie: AgentTie? = nil
+    agentTie: AgentTie? = nil, showsChangesSince: Bool = false
   ) {
     self.id = id
     self.repositoryKey = repositoryKey
@@ -46,6 +49,7 @@ import SQLiteData
     self.closedAt = closedAt
     self.agentSession = agentSession
     self.agentTie = agentTie
+    self.showsChangesSince = showsChangesSince
   }
 }
 

@@ -52,8 +52,8 @@ final class WindowReviewModel {
     case approvedQuietly(round: Int)
     /// The user marked the code reviewed: a checkpoint, which tells the agent nothing (issue #63).
     case markedReviewed(round: Int)
-    /// The checkpoint was taken back.
-    case checkpointUndone(round: Int)
+    /// The checkpoint was taken back. `removedReview` says the review it had started went with it.
+    case checkpointUndone(round: Int, removedReview: Bool = false)
     case failed(String)
   }
 
@@ -107,6 +107,11 @@ final class WindowReviewModel {
   @ObservationIgnored private weak var changesSinceDiff: DiffViewModel?
   /// Called when the review's pinned base is first known, or changes, so the window compares against it.
   @ObservationIgnored var baseChanged: ((ObjectID?) -> Void)?
+  /// Called after each snapshot from the store is applied, such as the first, which says whether the window
+  /// should open on the changes since the latest round (issue #56).
+  @ObservationIgnored var snapshotApplied: (() -> Void)?
+  /// Whether the store has answered at least once, so ``review`` and ``rounds`` say what it holds.
+  private(set) var hasLoaded = false
   /// Called with the paths that have line comments, when they change, so the window shows those files in
   /// full even if they are generated: a collapsed file has no lines for a thread to sit on.
   @ObservationIgnored var lineCommentPathsChanged: ((Set<String>) -> Void)?
@@ -181,6 +186,10 @@ final class WindowReviewModel {
   }
 
   func apply(_ snapshot: ReviewSnapshot) {
+    defer {
+      hasLoaded = true
+      snapshotApplied?()
+    }
     let previousBase = review?.base
     let previousSession = review?.agentSession
     review = snapshot.review
@@ -447,6 +456,25 @@ final class WindowReviewModel {
     }
   }
 
+  // MARK: Changes since, remembered
+
+  /// Whether the review's window last showed "Changes Since My Review" (issue #56).
+  var showsChangesSince: Bool { review?.showsChangesSince == true }
+
+  /// Remembers whether the window shows the changes since the latest round. A review not started yet has no
+  /// rounds to compare with, so there is nothing to remember.
+  func rememberShowsChangesSince(_ shows: Bool) {
+    guard let review, review.showsChangesSince != shows else { return }
+    let id = review.id
+    Task {
+      do {
+        try await connection.store().setShowsChangesSince(shows, for: id)
+      } catch {
+        logger.error("Could not remember changes since for \(id, privacy: .public): \(Self.message(error), privacy: .public)")
+      }
+    }
+  }
+
   // MARK: Marking the code reviewed
 
   /// Whether the code can be marked reviewed: the diff has loaded, and the review has started or the diff has
@@ -476,7 +504,7 @@ final class WindowReviewModel {
       rounds.removeAll { $0.id == round.id }
       if removedReview { logger.info("Undoing round \(round.number) removed the review it had started") }
       logger.info("Undid checkpoint round \(round.number)")
-      lastSend = .checkpointUndone(round: round.number)
+      lastSend = .checkpointUndone(round: round.number, removedReview: removedReview)
     } catch {
       lastSend = .failed("Could not undo round \(round.number). \(Self.message(error))")
     }
