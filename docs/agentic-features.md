@@ -17,7 +17,7 @@ Claude Code is the first target, and the design must work for other agents.
 
 - **A review pins its base.** Starting a review records the base commit, and the review always shows that base against the current code.
 - **The agent committing changes nothing.** A working-tree review shows the pinned base against the current working tree, wherever HEAD has moved.
-- **A pinned review does not follow a rebase.** A branch or PR review keeps the base it started with.
+- **A pinned review follows its branch onto newer upstream commits.** When the agent rebases onto `main`, or merges it, a working-tree or staged review moves its base too, so it shows the agent's changes and not the upstream's (see [After a rebase](#after-a-rebase), issue #60). A branch or PR review keeps the base it started with.
 - **A review is a sequence of rounds.** Each "Send to agent" closes a round and records the state of the code.
 - **There is one draft per comparison.** Opening the same comparison in another window shows the same draft.
 - **A review stores its comparison twice.** It keeps the symbolic spec, such as `main...feature`, and the resolved base and head for each round.
@@ -137,7 +137,7 @@ Milestone 2 applies rules 1, 2, 3, and 6, in `Reanchoring` in `Sources/ReviewSto
 
 - Rule 4 needs every line of the range to have been removed in place, with the replacement at most 4 × lines + 8 lines long. Each significant line of the range takes its best Dice bigram similarity, ignoring whitespace, to a replacement line. The mean must be at least 0.5, and the comment spans the replacement lines that matched at 0.5 or more.
 - Rule 5 needs a block of at least 40 identifier characters, as `git blame -C` does. It must appear exactly once, ignoring whitespace, in exactly one other changed file on the comment's side, and not in that file's base. A second file, a second copy, or a copy already in the base finds nothing.
-- Rule 5 searches the other changed files' new sides, so the window reads them only when an outdated new-side comment carries enough to be followed, and never caches that outcome. Old-side comments sit on the pinned base, which cannot move.
+- Rule 5 searches the other changed files' new sides, so the window reads them only when an outdated new-side comment carries enough to be followed, and never caches that outcome. Old-side comments sit on the pinned base, which moves only after a rebase onto newer upstream commits, when they re-anchor against the new base (see [After a rebase](#after-a-rebase)).
 - Rule 5 reads the files off the main actor, through `DiffTextReader`, never through the diff, which would keep, colour, and draw every file (issue #62). It hashes each file's lines with whitespace squeezed out, and reads in full, with its base, only a file that has every line of a block. The hashes are kept by blob for the next pass, up to 64 MB, so a pass reads only the files that changed. It reads up to 8 files at once.
 - Each pass has 5 seconds. A comment it has not placed by then shows Not Placed Yet in the inspector, rather than in the diff. If the pass hashed a file or placed a comment, another follows at once and starts where it stopped; one that got nowhere waits for the next change, so a diff too large for the budget cannot loop. Rule 5 needs every file, so a search cut short places nothing.
 - A comment that moved to another file sits and is described in that file, as Moved. The agent's `show_review` names the file too.
@@ -233,6 +233,7 @@ The code is `ChangesSince` in `Sources/ReviewStore/Snapshots`, and `ChangesSince
 - The review remembers whether its window shows the changes since or the whole review, in the store (`reviews.showsChangesSince`, migration 9), so the next window for it opens the same way, including one `diffraction .` opens (issue #56). Every switch is remembered: the toggle, ⌥⌘R, Show Whole Review, and picking a thread in the inspector.
   - A review with no rounds has nothing to compare with, so it opens on the whole review, as before.
   - A latest round with no snapshot, or a comparison that fails when the window opens, opens on the whole review with a note above the diff saying why, and Dismiss. The choice stays remembered for when there is something to compare.
+- After a rebase onto newer upstream commits, the changes since a round leave the upstream's changes out (see [After a rebase](#after-a-rebase)).
 - After **Mark as Reviewed**, the latest round is the checkpoint, so the changes since start there (see [Mark as Reviewed](#mark-as-reviewed)).
 - A comparison that takes longer than 20 seconds is cancelled, and the banner says so and offers Try Again beside Show Whole Review (issue #62). It does not compare again by itself until Try Again, which has no limit, since the reader asked for it. Comparisons after a refresh have the limit again once that run finishes. Reading the new sides, writing the snapshot's trees, and git each stop when cancelled, and going back to the whole review cancels a comparison too.
 - The banner names the round and when it was sent, and adds the round's labels: the agent was working, files changed after the user last looked, and paths not compared.
@@ -247,6 +248,30 @@ The code is `ChangesSince` in `Sources/ReviewStore/Snapshots`, and `ChangesSince
 | A binary not kept at Send | Listed as not compared, and no git error |
 | `.git/objects` before and after, in tests; the whole `.git` before and after, in the real app | Unchanged |
 | Real app: send, the agent edits two files, open changes since, then the agent edits a third | Two files, then three, with no reload by hand |
+
+### After a rebase
+
+The user decided on 2026-11-19 that a review follows its branch onto newer upstream commits, that the upstream's changes are hidden with a count and a Show button, and that comments on lines only the upstream changed go outdated as usual (issue #60).
+
+- **Detecting it:** after the window loads, and after each refresh in which HEAD moved, the window looks for the branch the base came from: `origin/HEAD`'s branch, then `origin/main`, `origin/master`, `main`, and `master`, never the branch HEAD is on. If HEAD's fork point from that branch strictly descends from the base's, the agent rebased onto newer upstream commits or merged them. A squash or reword of the agent's own commits leaves the fork point where it was, so it changes nothing.
+- **The agent's own commits are never upstream.** They reach the upstream branch too, when the agent pushes to it or its branch is merged there and fetched. So the base moves only if none of the commits between the two fork points is the agent's: one its branch's reflog says was made there (`commit`, `commit (amend)`, `commit (merge)`, `cherry-pick`, `revert`), or one in the history of the HEAD a round was sent at. Commits a fetch, pull, merge, or rebase brought in are someone else's, and so are upstream commits made locally on another branch, which the branch's reflog does not list.
+- **The new base:** a review that started on the upstream, the usual case, moves its base to the new fork point, a commit in the repository. One that started on the agent's own commits moves to those commits' changes replayed onto the new fork point, as a commit written into the review's object folder. Where those changes and the upstream's touched the same lines, the base keeps the old version of the file, so the review shows the upstream's changes there.
+- The store moves `reviews.base`. Each round keeps the base its snapshot was built on (`rounds.base`, migration 10), filled in for older rounds when the base first moves.
+- **Changes since a round** built on an older base replay the round's snapshot onto the base on screen, so the diff holds what the agent changed since the round and not what the upstream brought in. A file both changed in the same lines keeps the round's version, and the banner says it shows the upstream's changes too.
+- The banner says the branch moved onto newer upstream commits, from which base to which, and how many files the upstream's changes touched. **Show Upstream Changes** compares from the round's own snapshot instead, and **Hide Upstream Changes** leaves them out again.
+- The sidebar's footer says when the review's base moved, and to which commit.
+- Comments are re-anchored as always: one on lines the upstream changed goes outdated, and an old-side comment follows the new base.
+- **Nothing is written into the repository.** git's `merge-tree` and `commit-tree` would write into the review's folder, but writing an object the repository already has makes git touch the repository's copy, to keep it from being pruned. So the replay reads with `diff-tree`, `cat-file`, and `merge-file -p` on temporary files, and writes its trees and commit with the review store's own object writer, as snapshots do. The tests compare every file under `.git/objects`, with its modification time, before and after.
+
+| Check | Result |
+|---|---|
+| Rebase onto `main` with no overlap, and with the agent and `main` editing one file in different places | Only the agent's changes, in the whole review and since the round; the file merges |
+| `main` and the agent edited the same line | The base keeps the old version, the changes since keep the round's, and the banner names the file |
+| A merge of `main` instead of a rebase | The same as a rebase |
+| A squash of the agent's own commits, `main` unchanged | No move |
+| The agent pushes its commit to `origin/main` and commits again | No move |
+| The agent's branch merged into `origin/main` elsewhere and fetched, with or without the reflog | No move |
+| `.git/objects` before and after, in tests and in the real app | Unchanged, modification times included |
 
 ### Snapshots
 

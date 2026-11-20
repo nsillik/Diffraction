@@ -320,6 +320,12 @@ final class ComparisonWindowModel {
     changesSinceFallback = nil
   }
 
+  /// Shows or leaves out the upstream changes in the changes since a round (issue #60).
+  func changesSinceUpstreamToggled() {
+    guard let changesSince, let review else { return }
+    changesSince.upstreamToggled(review: review)
+  }
+
   /// Compares again after a comparison was given up on for taking too long.
   func changesSinceTryAgain() {
     guard let changesSince, let review else { return }
@@ -478,7 +484,11 @@ final class ComparisonWindowModel {
           guard let self else { return }
           Task { await self.lineCommentPathsChanged(paths) }
         }
-        review.snapshotApplied = { [weak self] in self?.restoreChangesSinceIfRemembered() }
+        review.snapshotApplied = { [weak self] in
+          self?.restoreChangesSinceIfRemembered()
+          // The review's base is known once the store answers, so the check waits for it too (issue #60).
+          self?.checkBaseMoved()
+        }
         self.review = review
         reviewCreatedContinuation.yield()
         loadViewedMarks(key)
@@ -490,6 +500,8 @@ final class ComparisonWindowModel {
         } else {
           repository.pinnedBase = await review?.pinnedBase()
         }
+        // A base replayed after a rebase is read from the review's folder (issue #60).
+        repository.objectDirectories = await review?.objectFolders(holding: repository.pinnedBase) ?? []
       }
       repository.ignoresWhitespace = ignoresWhitespace
       repository.shownGeneratedPaths = effectiveShownGeneratedPaths
@@ -522,6 +534,7 @@ final class ComparisonWindowModel {
       sidebar.update(from: document)
       content = .loaded
       restoreChangesSinceIfRemembered()
+      checkBaseMoved()
       loadCommits(of: document)
       documentLoadedContinuation.yield()
     } catch let GitError.unsupportedComparison(comparison) {
@@ -578,6 +591,7 @@ final class ComparisonWindowModel {
           if case .failing = liveUpdatesProblem { liveUpdatesProblem = nil }
           documentDidRefresh(update, from: previous)
           review?.documentDidChange()
+          checkBaseMoved()
           changesSinceMayHaveChanged()
           logger.info(
             "Applied generation \(update.document.generation): prefetch \((prefetched - received).milliseconds) ms, apply \((ContinuousClock.now - prefetched).milliseconds) ms, \(update.document.rows.count) rows")
@@ -612,6 +626,36 @@ final class ComparisonWindowModel {
     }
   }
 
+  /// The base-move check running now, and whether another should follow it.
+  @ObservationIgnored private var baseMoveCheck: Task<Void, Never>?
+  @ObservationIgnored private var needsAnotherBaseMoveCheck = false
+  /// HEAD when the base was last checked. A rebase or merge moves HEAD, so a refresh that leaves it is skipped.
+  @ObservationIgnored private var headAtLastBaseMoveCheck: String?
+
+  /// Moves the review's base if the agent rebased onto, or merged, newer upstream commits (issue #60). Only one
+  /// check runs at a time, and only when HEAD moved since the last.
+  func checkBaseMoved() {
+    guard Self.followsHEAD(comparison), review?.review != nil, repository?.pinnedBase != nil else { return }
+    guard baseMoveCheck == nil else {
+      needsAnotherBaseMoveCheck = true
+      return
+    }
+    needsAnotherBaseMoveCheck = false
+    let git = git
+    let path = repositoryPath
+    baseMoveCheck = Task {
+      defer {
+        baseMoveCheck = nil
+        if needsAnotherBaseMoveCheck { checkBaseMoved() }
+      }
+      guard let located = try? await Self.locateRepository(git, path), let head = located.head.commit,
+        head != headAtLastBaseMoveCheck, let repository
+      else { return }
+      headAtLastBaseMoveCheck = head
+      await review?.checkBaseMoved(in: repository)
+    }
+  }
+
   /// Whether a comparison's base is HEAD, which moves. A review pins it instead.
   static func followsHEAD(_ comparison: Comparison) -> Bool {
     comparison == .workingTree || comparison == .staged
@@ -622,6 +666,7 @@ final class ComparisonWindowModel {
   func pin(_ base: ObjectID?) async {
     guard Self.followsHEAD(comparison), var repository, repository.pinnedBase != base else { return }
     repository.pinnedBase = base
+    repository.objectDirectories = await review?.objectFolders(holding: base) ?? []
     self.repository = repository
     await replaceRefresherAndReload(refreshClient.refresher(repository, comparison))
   }

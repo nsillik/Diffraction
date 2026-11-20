@@ -161,6 +161,19 @@ extension ReviewStore {
     }
   }
 
+  /// Moves the review's base, as after the agent rebased onto newer upstream commits, so the review shows only
+  /// the agent's changes (issue #60). Rounds keep the base their snapshot was built on.
+  @concurrent public func moveBase(of id: ReviewID, to base: ObjectID) async throws {
+    try await write { db in
+      guard let review = try Review.find(id).fetchOne(db) else { throw StoreError.reviewNotFound(id) }
+      guard review.base != base.rawValue else { return }
+      try Round.where { $0.reviewID.eq(id) && $0.base.is(nil) }
+        .update { $0.base = #bind(review.base) }
+        .execute(db)
+      try Review.find(id).update { $0.base = #bind(base.rawValue) }.execute(db)
+    }
+  }
+
   /// Deletes a review, its comments, and its objects.
   ///
   /// Once the rows are gone the review is deleted. A folder of objects that cannot be removed is logged and
@@ -515,7 +528,7 @@ extension ReviewStore {
         contentNotKept: record.snapshot?.contentNotKept ?? [], changedAfterViewing: record.changedAfterViewing,
         changedAfterViewingUnknown: record.changedAfterViewingUnknown, snapshotProblem: record.snapshotProblem,
         approved: kind == .approval, checkpoint: kind == .checkpoint,
-        checkpointState: checkpointState)
+        checkpointState: checkpointState, base: review.base)
     }
     .returning(\.self)
     .fetchOne(db)!

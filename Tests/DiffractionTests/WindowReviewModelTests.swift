@@ -71,6 +71,8 @@ final class WindowReviewModelTests {
   let changesSinceCancelled = AsyncStream.makeStream(of: Void.self)
   /// Holds reads of one blob by the fake diff client, when set.
   let readGate = LockIsolated<ReadGate?>(nil)
+  /// What the fake base-move client finds (issue #60).
+  let movedBase = LockIsolated<MovedBase?>(nil)
   nonisolated static let snapshotTree = ObjectID(String(repeating: "c", count: 40))
 
   /// A review model and its diff, with the store and a fixed clock.
@@ -125,6 +127,7 @@ final class WindowReviewModelTests {
           currentTree: Self.snapshotTree)
       }
       $0.continuousClock = clock
+      $0.baseMove = BaseMoveClient { [movedBase] _, _, _, _, _ in movedBase.value }
       $0.snapshots = SnapshotClient { [snapshotRequests, snapshotFailure] request in
         if let failure = snapshotFailure.value { throw failure }
         snapshotRequests.withValue { $0.append(request) }

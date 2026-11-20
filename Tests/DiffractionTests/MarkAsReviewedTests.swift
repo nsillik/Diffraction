@@ -119,4 +119,35 @@ extension WindowReviewModelTests {
     _ = try await store.setStatus(.addressed, of: [thread.id], by: .agent(session: nil))
     await waitUntil { review.undoableCheckpoint == nil }
   }
+
+  /// After the agent rebases onto newer upstream commits, the review's base moves, and rounds keep the base
+  /// their snapshot was built on (issue #60).
+  @Test func aRebaseMovesTheReviewsBaseAndRoundsKeepTheirs() async throws {
+    sessions.live.setValue([])
+    let (review, observer) = try await reviewWithADraft()
+    defer { observer.cancel() }
+    await review.sendToAgent { nil }
+    await waitUntil { review.rounds.count == 1 }
+    let newBase = ObjectID(String(repeating: "d", count: 40))
+    let oldBase = Self.base
+    let moved = MovedBase(
+      commit: newBase, move: UpstreamMove(upstream: "main", oldFork: oldBase, newFork: newBase), inReviewFolder: false)
+    movedBase.setValue(moved)
+    var baseChanges: [ObjectID?] = []
+    review.baseChanged = { baseChanges.append($0) }
+
+    var repository = repository
+    repository.pinnedBase = Self.base
+    await review.checkBaseMoved(in: repository)
+    await waitUntil { review.review?.base == newBase.rawValue }
+    #expect(baseChanges.last == newBase)
+    #expect(review.lastBaseMove?.commit == newBase)
+    #expect(review.rounds.first?.base == Self.base.rawValue)
+    #expect(SidebarView.baseMoveText(try #require(review.lastBaseMove)).hasPrefix("The branch moved onto main at"))
+
+    // A repository pinned elsewhere, as before the window re-pins, is not checked again.
+    movedBase.setValue(nil)
+    await review.checkBaseMoved(in: repository)
+    #expect(review.review?.base == newBase.rawValue)
+  }
 }
