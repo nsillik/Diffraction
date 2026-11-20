@@ -137,10 +137,21 @@ Milestone 2 applies rules 1, 2, 3, and 6, in `Reanchoring` in `Sources/ReviewSto
 
 - Rule 4 needs every line of the range to have been removed in place, with the replacement at most 4 × lines + 8 lines long. Each significant line of the range takes its best Dice bigram similarity, ignoring whitespace, to a replacement line. The mean must be at least 0.5, and the comment spans the replacement lines that matched at 0.5 or more.
 - Rule 5 needs a block of at least 40 identifier characters, as `git blame -C` does. It must appear exactly once, ignoring whitespace, in exactly one other changed file on the comment's side, and not in that file's base. A second file, a second copy, or a copy already in the base finds nothing.
-- Rule 5 searches the other changed files' new sides, so the window loads them only when an outdated new-side comment carries enough to be followed, and never caches that outcome. Each file's lines are squeezed of whitespace once per pass, however many comments are tried (issue #27). Old-side comments sit on the pinned base, which cannot move.
+- Rule 5 searches the other changed files' new sides, so the window reads them only when an outdated new-side comment carries enough to be followed, and never caches that outcome. Old-side comments sit on the pinned base, which cannot move.
+- Rule 5 reads the files off the main actor, through `DiffTextReader`, never through the diff, which would keep, colour, and draw every file (issue #62). It hashes each file's lines with whitespace squeezed out, and reads in full, with its base, only a file that has every line of a block. The hashes are kept by blob for the next pass, up to 64 MB, so a pass reads only the files that changed. It reads up to 8 files at once.
+- Each pass has 5 seconds. A comment it has not placed by then shows Not Placed Yet in the inspector, rather than in the diff, and the next pass tries again with the hashes this one made. Rule 5 needs every file, so a search cut short places nothing.
 - A comment that moved to another file sits and is described in that file, as Moved. The agent's `show_review` names the file too.
 - A comment follows its file through a rename: on the new side by git's rename pairing against the base, and on the old side by the base path. A file renamed between refreshes that was not in the base is followed by rule 5, if its block is long enough.
 - The app and `diffraction mcp` share `DiffDocument.fileIndex(following:side:)` and the same rules, so an agent sees the comment where the user does.
+
+Measured on 2026-11-19 in a Debug build, a review of 1,500 changed files of 400 lines each, with a comment that needs rule 5:
+
+| Pass | Main actor | Rule 5, off the main actor |
+|---|---|---|
+| Before issue #62, each pass | 0.8 s to 1.5 s in each 5-second sample, squeezing every file | – |
+| First pass | Idle | 2.2 s, every file hashed |
+| After the agent edited 400 files | Idle | 0.26 s, 400 files hashed |
+| Nothing changed | Idle | 3 ms |
 
 An opt-in test replays the spike's synthetic sets, ported with their seeds, against these rules. Set `TEST_RUNNER_DIFFRACTION_REANCHOR_CORPUS` to the spike's swift-syntax clone to run it (`ReanchoringCorpusTests`).
 
@@ -219,6 +230,7 @@ The code is `ChangesSince` in `Sources/ReviewStore/Snapshots`, and `ChangesSince
 - Scratch folders are kept under a folder for the app's process. Quitting removes it, and a launch removes the folders of processes that are gone, as after a crash (issue #27).
 - A path either round could not keep, such as a binary that changed between display and Send, is not compared. The round's entry is set to the current one, so git never reads the missing object, and the banner lists the path. A collapsed untracked folder is in neither tree, and the banner lists it too.
 - The comparison follows the review's diff: it runs again after each refresh and after each send, always against the latest round. One runs at a time, and changes that arrive meanwhile run one more.
+- A comparison that takes longer than 20 seconds is cancelled, and the banner says so and offers Try Again beside Show Whole Review (issue #62). It does not compare again by itself until Try Again. Reading the new sides, writing the snapshot's trees, and git each stop when cancelled, and going back to the whole review cancels a comparison too.
 - The banner names the round and when it was sent, and adds the round's labels: the agent was working, files changed after the user last looked, and paths not compared.
 - The sidebar lists the changed files. Picking a thread in the inspector goes back to the review.
 - Comments go on the new side, which is the review's new side, so a comment written here is a comment on the review's diff and shows in both. A line removed since the round cannot take one, and says why (see [user experience](ux.md#comments-in-other-diffs)).

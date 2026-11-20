@@ -90,6 +90,8 @@ public enum RoundSnapshot {
         if !existed { storedUnshown += 1 }
         return true
       }
+      // A comparison that is given up on stops here, before writing anything more.
+      try Task.checkCancellation()
       let writer = SnapshotWriter(objects: objects, directory: request.objectDirectory, format: request.format) { ids in
         try await reader.contents(of: ids)
       }
@@ -112,6 +114,8 @@ public enum RoundSnapshot {
   ) async -> [SnapshotChange] {
     var changes: [SnapshotChange] = []
     for file in request.document.files {
+      // The caller checks for cancellation once this returns.
+      if Task.isCancelled { break }
       if case .renamed = file.status, let old = file.old { changes.append(.remove(path: old.path)) }
       if case .untrackedDirectory = file.content {
         changes.append(.excluded(path: file.path.hasSuffix("/") ? file.path : file.path + "/"))

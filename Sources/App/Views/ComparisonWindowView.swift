@@ -608,7 +608,8 @@ struct DiffDetailView: View {
     if let commit = model.commitDiff {
       CommitView(model: commit, showAllChanges: { model.commitSelected(nil) })
     } else if let since = model.changesSince {
-      ChangesSinceView(model: since, showWholeReview: { model.showWholeReview() })
+      ChangesSinceView(
+        model: since, showWholeReview: { model.showWholeReview() }, tryAgain: { model.changesSinceTryAgain() })
     } else {
       reviewDiff
     }
@@ -713,6 +714,7 @@ struct CommitView: View {
 struct ChangesSinceView: View {
   let model: ChangesSinceModel
   let showWholeReview: () -> Void
+  let tryAgain: () -> Void
 
   var body: some View {
     VStack(spacing: 0) {
@@ -740,6 +742,10 @@ struct ChangesSinceView: View {
         ProgressView()
           .controlSize(.small)
           .accessibilityLabel("Comparing again")
+      }
+      if model.timedOut {
+        Button("Try Again", action: tryAgain)
+          .help("Compare with round \(model.round.number) again")
       }
       Button("Show Whole Review", action: showWholeReview)
         .help("Go back to the review's whole diff")
@@ -773,6 +779,11 @@ struct ChangesSinceView: View {
       } else {
         DiffView(model: diff)
       }
+    } else if model.timedOut {
+      // The banner says why, and offers Try Again and Show Whole Review.
+      ContentUnavailableView(
+        "Comparison Stopped", systemImage: "clock.badge.exclamationmark",
+        description: Text("Comparing with round \(model.round.number) took too long."))
     } else {
       ProgressView("Comparing…")
         .controlSize(.small)

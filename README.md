@@ -208,3 +208,10 @@ The app logs window and launch decisions under the `dev.diffraction.Diffraction`
 ```sh
 /usr/bin/log show --last 5m --info --predicate 'subsystem == "dev.diffraction.Diffraction"'
 ```
+
+When the main thread stops answering for 2 seconds, the app logs a fault under the `watchdog` category that names what it was doing, and logs again when it recovers.
+If the app is quit while hung, the next launch says so and offers the `log show` command for that time:
+
+```sh
+/usr/bin/log show --last 1d --predicate 'subsystem == "dev.diffraction.Diffraction" AND category == "watchdog"'
+```

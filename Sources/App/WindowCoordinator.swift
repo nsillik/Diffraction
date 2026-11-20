@@ -1,5 +1,6 @@
 import AppKit
 import Dependencies
+import DiffViewer
 import Git
 import Observation
 import OSLog
@@ -141,7 +142,7 @@ final class WindowCoordinator {
       alert.messageText = "The Command Line Tool Was Not Installed"
       alert.informativeText = error.errorDescription ?? "\(error)"
     }
-    alert.runModal()
+    ActivityLog.shared.during("showing an alert", waitsForUser: true) { _ = alert.runModal() }
   }
 
   // MARK: Windows
@@ -195,7 +196,7 @@ final class WindowCoordinator {
     alert.messageText = title
     alert.informativeText = message
     NSApp.activate()
-    alert.runModal()
+    ActivityLog.shared.during("showing an alert", waitsForUser: true) { _ = alert.runModal() }
   }
 }
 
@@ -285,6 +286,9 @@ enum TrustAlert {
     open.keyEquivalent = ""
     cancel.keyEquivalent = "\r"
     NSApp.activate()
-    return alert.runModal() == .alertFirstButtonReturn
+    let response = ActivityLog.shared.during("asking whether to trust a repository", waitsForUser: true) {
+      alert.runModal()
+    }
+    return response == .alertFirstButtonReturn
   }
 }

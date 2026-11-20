@@ -45,12 +45,14 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `state:/path.txt` | Writes what the sidebar's footer and the session button say about sending. |
 /// | `text:/path.txt` | Writes each file's text and highlighting state, one line per file. |
 /// | `since` | Shows the changes since the latest round, or the whole review again, as ⌥⌘R does. |
+/// | `since-again` | Compares again after a comparison took too long, as the banner's Try Again does. |
 /// | `font:20`, `font:Menlo,20`, `font:reset` | Sets the diff's font size, and family, as Settings does (which writes the preference), or removes both. |
 /// | `unified`, `side-by-side` | Switches the layout, as the toolbar does, without remembering it. |
 /// | `whitespace`, `next-change` | Hides or shows whitespace changes, or goes to the next change, without the menu or toolbar. |
 /// | `choose:1`, `choose:copy`, `choose:auto`, `choose:cancel` | Answers the session sheet: the session at that index, copying the prompt, choosing automatically, or Cancel. |
 /// | `ax:/path.txt` | Writes the window's accessibility tree, as assistive apps would read it. |
 /// | `run:command` | Runs a shell command and waits for it, such as an edit for live refresh to pick up. |
+/// | `stall:3` | Blocks the main thread for that many seconds, to see the watchdog's fault in the log. |
 /// | `quit` | Quits. |
 @MainActor
 enum DevelopmentDriver {
@@ -148,12 +150,14 @@ enum DevelopmentDriver {
         let lines = model.activeDiff?.textStateDescription ?? ["No diff"]
         try? lines.joined(separator: "\n").write(toFile: argument, atomically: true, encoding: .utf8)
       case "since": model.changesSinceToggled()
+      case "since-again": model.changesSinceTryAgain()
       case "whitespace": await model.whitespaceToggled()
       case "unified": model.layoutChosen(.unified)
       case "side-by-side": model.layoutChosen(.sideBySide)
       case "next-change": model.activeDiff?.nextChange()
       case "ax": writeAccessibilityTree(of: window, to: argument)
       case "run": runShell(argument)
+      case "stall": blockMainThread(seconds: Double(argument) ?? 3)
       case "quit": NSApp.terminate(nil)
       default: logger.error("Unknown step \(step, privacy: .public)")
       }
@@ -440,6 +444,11 @@ enum DevelopmentDriver {
   private static func setAppearance(_ name: String) {
     NSApp.appearance = NSAppearance(named: name.hasPrefix("dark") ? .darkAqua : .aqua)
     DiffScrollView.increasedContrastOverride = name.hasSuffix("contrast") ? true : nil
+  }
+
+  /// Blocks the main thread, as a hang would, so the watchdog reports it.
+  private static func blockMainThread(seconds: Double) {
+    Thread.sleep(forTimeInterval: seconds)
   }
 
   private static func runShell(_ command: String) {

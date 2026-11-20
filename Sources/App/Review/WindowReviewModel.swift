@@ -114,6 +114,9 @@ final class WindowReviewModel {
   @ObservationIgnored private var anchorCache: [AnchorKey: LineAnchor] = [:]
   /// The re-anchoring pass running now, if any.
   @ObservationIgnored private var anchoring: Task<Void, Never>?
+  /// The squeezed lines' hashes of the changed files rule 5 read in earlier passes, by blob. Only files of
+  /// the diff on screen are kept, up to ``lineHashesLimit``.
+  @ObservationIgnored private var lineHashes: [ObjectID: Reanchoring.LineHashes] = [:]
   /// Something changed while a pass ran, so one more pass follows it.
   @ObservationIgnored private var needsAnotherPass = false
   /// Composers whose comment is saved, waiting for its thread to arrive before they close.
@@ -561,6 +564,8 @@ final class WindowReviewModel {
   private static func newSides(of document: DiffDocument, in diff: DiffViewModel) async -> [String: FileContent] {
     var texts: [String: FileContent] = [:]
     for file in document.files {
+      // A cancelled caller checks once this returns.
+      if Task.isCancelled { break }
       guard case .text = file.content, let new = file.new, let blob = new.blob, blob != file.old?.blob,
         !new.mode.isSubmodule
       else { continue }
@@ -584,6 +589,8 @@ final class WindowReviewModel {
     let store = try await connection.store()
     let document = diff.document
     let texts = await Self.newSides(of: document, in: diff)
+    // Reading every changed file can take a while, and the comparison may have been given up on meanwhile.
+    try Task.checkCancellation()
     let request = ChangesSinceRequest(
       round: round,
       current: SnapshotRequest(
@@ -907,6 +914,8 @@ final class WindowReviewModel {
     case .file: return comment.path.map { .file(path: $0) }
     case .line:
       guard let path = comment.path, let side = comment.side, let lines = comment.lines else { return nil }
+      // Until it is placed, a comment shows only in the inspector.
+      guard !thread.isPlacementPending else { return nil }
       if let anchor = thread.anchor {
         guard let current = anchor.lines else { return nil }
         // Rule 5 can move a comment to another file.
@@ -942,11 +951,19 @@ final class WindowReviewModel {
     var current: ObjectID?
   }
 
+  /// How long one pass may take. Comments it has not placed by then are marked not placed yet, rather than
+  /// holding up the threads it has placed, and the next pass tries them again (issue #62).
+  static let reanchorBudget: Duration = .seconds(5)
+  /// The most memory rule 5 keeps for the changed files' hashes between passes, which is a few bytes a line.
+  /// The files beyond it are read again each time rule 5 runs.
+  static let lineHashesLimit = 64 * 1024 * 1024
+
   /// Works out where every line comment and composer sits in the document on screen, off the main actor,
   /// then moves their views.
   ///
   /// A running pass is never cancelled, so an agent that writes continuously cannot starve it. Changes that
-  /// arrive meanwhile run one more pass when it finishes, as live refresh does.
+  /// arrive meanwhile run one more pass when it finishes, as live refresh does. Each pass has a time budget,
+  /// ``reanchorBudget``.
   private func reanchor() {
     guard anchoring == nil else {
       needsAnotherPass = true
@@ -969,12 +986,24 @@ final class WindowReviewModel {
       return (composer.id, path, side, lines)
     }
     guard !groups.isEmpty || !lineComposers.isEmpty else { return }
+    let budget = TimeBudget(Self.reanchorBudget, clock: clock)
+    let commentCount = groups.values.reduce(0) { $0 + $1.count }
+    let activity = ActivityLog.shared.begin(
+      "re-anchoring \(commentCount) comments in \(URL(fileURLWithPath: diff.repository.topLevel).lastPathComponent)")
     anchoring = Task {
+      defer { ActivityLog.shared.end(activity) }
       var anchors: [CommentID: LineAnchor] = [:]
+      /// Comments the budget ran out before.
+      var unplaced: Set<CommentID> = []
       var elsewhereCandidates: [(CommentID, ClosedRange<Int>, FileContent, String)] = []
       var cache: [AnchorKey: LineAnchor] = [:]
       var versions: [ObjectID: FileContent] = [:]
       for (group, comments) in groups {
+        if let kept = storedVersions[group.version] { versions[group.version] = kept }
+        guard !budget.isSpent() else {
+          unplaced.formUnion(comments.map(\.0))
+          continue
+        }
         let current = await currentContent(path: group.path, side: group.side, in: diff)
         var pending: [(CommentID, ClosedRange<Int>)] = []
         for (id, lines) in comments {
@@ -986,7 +1015,6 @@ final class WindowReviewModel {
             pending.append((id, lines))
           }
         }
-        if let kept = storedVersions[group.version] { versions[group.version] = kept }
         guard !pending.isEmpty else { continue }
         var stored = versions[group.version]
         if stored == nil, let review { stored = await Self.readVersion(group.version, of: review, connection: connection) }
@@ -1010,12 +1038,29 @@ final class WindowReviewModel {
           }
         }
       }
-      // Rule 5: outdated new-side comments whose block may have moved to another changed file.
+      // Rule 5: outdated new-side comments whose block may have moved to another changed file. It reads every
+      // changed file, so it reads them off the main actor and never through the diff, whose view would draw
+      // each one (issue #62).
       if !elsewhereCandidates.isEmpty {
-        let files = await changedNewSides(in: diff)
+        let sources = Self.changedNewSides(in: diff.document)
+        let reader = diff.textReader(files: sources.map(\.fileIndex))
+        let blocks = elsewhereCandidates.map { Reanchoring.squeezedHashes(of: $0.2, lines: $0.1) }
+        let started = ContinuousClock.now
+        let found = await Self.otherFiles(sources, reader: reader, blocks: blocks, known: lineHashes, budget: budget)
+        lineHashes = Self.keptLineHashes(found.made, known: lineHashes, sources: sources)
+        logger.info(
+          "Rule 5 searched \(sources.count) files for \(blocks.count) blocks: \(found.made.count) hashed, \(found.files.count) read in full, \(found.complete ? "complete" : "stopped", privacy: .public), \((ContinuousClock.now - started).description, privacy: .public)")
         for (id, lines, stored, path) in elsewhereCandidates {
-          if let moved = await Self.movedElsewhere(lines, in: stored, files: files, path: path) { anchors[id] = moved }
+          // Rule 5 needs every file: a block found in some of them could still be in another.
+          guard found.complete, !budget.isSpent() else {
+            unplaced.insert(id)
+            continue
+          }
+          if let moved = await Self.movedElsewhere(lines, in: stored, files: found.files, path: path) { anchors[id] = moved }
         }
+      }
+      if !unplaced.isEmpty {
+        logger.info("Re-anchoring ran out of time with \(unplaced.count) comments not placed")
       }
       var composerResults: [UUID: LineAnchor] = [:]
       for (id, path, side, lines) in lineComposers {
@@ -1028,7 +1073,12 @@ final class WindowReviewModel {
       storedVersions = versions
       anchorCache = cache
       for thread in threads where thread.comment.scope == .line {
-        thread.anchor = anchors[thread.id] ?? thread.anchor
+        if unplaced.contains(thread.id) {
+          thread.isPlacementPending = true
+        } else {
+          thread.anchor = anchors[thread.id] ?? thread.anchor
+          thread.isPlacementPending = false
+        }
       }
       composerAnchors = composerResults
       for composer in composers { composer.anchorStatus = composerResults[composer.id]?.status }
@@ -1091,18 +1141,98 @@ final class WindowReviewModel {
     return anchor.status == .moved ? anchor : nil
   }
 
-  /// The new side of every changed text file in the diff, with its base, for rule 5. Loaded only when an
-  /// outdated comment might have moved, and mostly cached by then.
-  private func changedNewSides(in diff: DiffViewModel) async -> [Reanchoring.OtherFile] {
-    var files: [Reanchoring.OtherFile] = []
-    let document = diff.document
-    for (index, file) in document.files.enumerated() {
-      guard case .text = file.content, let new = file.new, new.blob != nil, new.blob != file.old?.blob else { continue }
-      guard let current = await diff.content(file: index, side: .new) else { continue }
-      let base = file.old == nil ? nil : await diff.content(file: index, side: .old)
-      files.append(Reanchoring.OtherFile(path: new.path, current: current, base: base))
+  /// A changed file for rule 5 to read: its new side's path and blob, and where it is in the document.
+  nonisolated struct OtherFileSource: Sendable {
+    var path: String
+    var blob: ObjectID
+    var file: DiffFile
+    var fileIndex: Int
+  }
+
+  /// Every changed text file in the document whose new side rule 5 searches.
+  static func changedNewSides(in document: DiffDocument) -> [OtherFileSource] {
+    document.files.enumerated().compactMap { index, file in
+      guard case .text = file.content, let new = file.new, let blob = new.blob, blob != file.old?.blob else { return nil }
+      return OtherFileSource(path: new.path, blob: blob, file: file, fileIndex: index)
     }
-    return files
+  }
+
+  /// How many files rule 5 reads at once. Each read can start a git process.
+  nonisolated static let concurrentReads = 8
+
+  /// The changed files that might hold one of `blocks`, read in full for rule 5, off the main actor.
+  ///
+  /// Every file's squeezed lines are hashed, or taken from `known`, and only a file that has every line of a
+  /// block is read with its base and squeezed, so a pass keeps a few bytes a line rather than every file's
+  /// text (issue #62). It stops when the task is cancelled or the budget runs out, and then says it is not
+  /// complete. The hashes it made are returned for the next pass, even then.
+  @concurrent
+  static func otherFiles(
+    _ sources: [OtherFileSource], reader: DiffTextReader, blocks: [[UInt64]],
+    known: [ObjectID: Reanchoring.LineHashes], budget: TimeBudget
+  ) async -> (files: [Reanchoring.OtherFile], made: [ObjectID: Reanchoring.LineHashes], complete: Bool) {
+    var made: [ObjectID: Reanchoring.LineHashes] = [:]
+    /// Files that might hold a block, with their new side's text if it was read for the hashes.
+    var matched: [(source: OtherFileSource, current: FileContent?)] = []
+    var complete = true
+    func take(_ source: OtherFileSource, _ hashes: Reanchoring.LineHashes, _ current: FileContent?) {
+      if blocks.contains(where: hashes.mightContain) { matched.append((source, current)) }
+    }
+    await withTaskGroup(of: (OtherFileSource, FileContent?).self) { group in
+      var reading = 0
+      for source in sources {
+        guard !Task.isCancelled, !budget.isSpent() else {
+          complete = false
+          group.cancelAll()
+          break
+        }
+        if let hashes = known[source.blob] ?? made[source.blob] {
+          take(source, hashes, nil)
+          continue
+        }
+        if reading == concurrentReads, let (done, current) = await group.next() {
+          reading -= 1
+          if let current {
+            let hashes = Reanchoring.LineHashes(current)
+            made[done.blob] = hashes
+            take(done, hashes, current)
+          }
+        }
+        group.addTask { (source, await reader.content(of: source.file, side: .new)) }
+        reading += 1
+      }
+      for await (done, current) in group {
+        guard let current else { continue }
+        let hashes = Reanchoring.LineHashes(current)
+        made[done.blob] = hashes
+        take(done, hashes, current)
+      }
+    }
+    var files: [Reanchoring.OtherFile] = []
+    for (source, text) in matched {
+      guard !Task.isCancelled, !budget.isSpent() else { return (files, made, false) }
+      var current = text
+      if current == nil { current = await reader.content(of: source.file, side: .new) }
+      guard let current else { continue }
+      let base = source.file.old == nil ? nil : await reader.content(of: source.file, side: .old)
+      files.append(Reanchoring.OtherFile(path: source.path, current: current, base: base))
+    }
+    return (files, made, complete)
+  }
+
+  /// The hashes to keep for the next pass: those of the diff on screen, up to ``lineHashesLimit``.
+  static func keptLineHashes(
+    _ made: [ObjectID: Reanchoring.LineHashes], known: [ObjectID: Reanchoring.LineHashes], sources: [OtherFileSource]
+  ) -> [ObjectID: Reanchoring.LineHashes] {
+    var kept: [ObjectID: Reanchoring.LineHashes] = [:]
+    var bytes = 0
+    for source in sources where kept[source.blob] == nil {
+      guard let hashes = known[source.blob] ?? made[source.blob] else { continue }
+      bytes += hashes.memoryBytes
+      guard bytes <= lineHashesLimit else { break }
+      kept[source.blob] = hashes
+    }
+    return kept
   }
 
   nonisolated static func message(_ error: any Error) -> String {

@@ -10,6 +10,9 @@ import Testing
 /// Showing collapsed unchanged lines, and word-level highlights, in the model and the view.
 @MainActor
 @Suite struct ContextExpansionTests {
+  /// Each test's windows, kept open until it ends.
+  let openWindows = OpenWindows()
+
   let repository = Repository(
     topLevel: "/r", gitDirectory: "/r/.git", commonDirectory: "/r/.git", head: .branch("main", commit: "abc"),
     disablesFSMonitor: true)
@@ -175,6 +178,7 @@ import Testing
       contentRect: NSRect(x: 0, y: 0, width: 1000, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
     window.contentView = scrollView
     window.layoutIfNeeded()
+    openWindows.keep(window)
     return (model, scrollView, window)
   }
 

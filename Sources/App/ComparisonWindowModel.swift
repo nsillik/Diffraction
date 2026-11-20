@@ -37,7 +37,10 @@ final class ComparisonWindowModel {
   /// What is wrong with live updates, if anything.
   private(set) var liveUpdatesProblem: LiveUpdatesProblem?
   /// "Changes since my review", while it is shown in place of the review's diff.
-  private(set) var changesSince: ChangesSinceModel?
+  private(set) var changesSince: ChangesSinceModel? {
+    // A comparison nobody will see stops.
+    didSet { if oldValue !== changesSince { oldValue?.stop() } }
+  }
   /// The commits a range spans, oldest first, for stepping through them. Empty for anything else.
   private(set) var commits: [CommitSummary] = []
   /// One commit of the range, while it is shown in place of the whole range.
@@ -271,6 +274,12 @@ final class ComparisonWindowModel {
     }
     changesSince = model
     model.reload(review: review)
+  }
+
+  /// Compares again after a comparison was given up on for taking too long.
+  func changesSinceTryAgain() {
+    guard let changesSince, let review else { return }
+    changesSince.tryAgain(review: review)
   }
 
   /// Goes back to the review's diff, as when the reader picks a thread to read.

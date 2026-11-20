@@ -27,6 +27,9 @@ import Testing
 /// | 10–12 | change | | 1–3 |
 @MainActor
 @Suite struct UnifiedLayoutTests {
+  /// Each test's windows, kept open until it ends.
+  let openWindows = OpenWindows()
+
   let repository = Repository(
     topLevel: "/r", gitDirectory: "/r/.git", commonDirectory: "/r/.git", head: .branch("main", commit: "abc"),
     disablesFSMonitor: true)
@@ -185,6 +188,7 @@ import Testing
       contentRect: NSRect(x: 0, y: 0, width: 900, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
     window.contentView = scrollView
     window.layoutIfNeeded()
+    openWindows.keep(window)
     return (model, scrollView)
   }
 

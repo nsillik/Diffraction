@@ -1,3 +1,4 @@
+import Dependencies
 import DiffViewer
 import Foundation
 import Git
@@ -12,6 +13,9 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 ///
 /// It follows the window's diff: each time the review's diff refreshes, or a round is sent, it compares again.
 /// One comparison runs at a time, and changes that arrive meanwhile run one more when it finishes.
+///
+/// A comparison that takes longer than ``timeLimit`` is cancelled, and the banner offers Try Again (issue #62).
+/// Until then it does not compare again by itself.
 @MainActor
 @Observable
 final class ChangesSinceModel {
@@ -32,8 +36,28 @@ final class ChangesSinceModel {
   /// Why the comparison could not be shown, if it could not.
   private(set) var problem: String?
   private(set) var isLoading = false
+  /// Whether the last comparison ran past ``timeLimit`` and was given up on.
+  private(set) var timedOut = false
+
+  /// How long a comparison may take before it is given up on: 20 seconds. In development,
+  /// `-DiffractionChangesSinceTimeLimit <seconds>` on the command line shortens it, to see the banner.
+  static var timeLimit: Duration {
+    let seconds = UserDefaults.standard.double(forKey: "DiffractionChangesSinceTimeLimit")
+    return seconds > 0 ? .milliseconds(Int(seconds * 1000)) : .seconds(20)
+  }
+
+  /// The time limit in seconds, such as "20".
+  private static var timeLimitText: String {
+    let parts = timeLimit.components
+    let seconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+    return seconds.formatted(.number.precision(.fractionLength(0...2)))
+  }
 
   @ObservationIgnored private var needsAnotherLoad = false
+  /// The comparisons running now, one after another, and which run that is, so a run given up on never
+  /// clears a newer one's state.
+  @ObservationIgnored private var loadTask: Task<Void, Never>?
+  @ObservationIgnored private var loadGeneration = 0
   /// The scratch folder the diff on screen reads the code now from, and the one before it, kept one
   /// comparison longer for loads still reading it. Replacing them deletes the older folder.
   @ObservationIgnored private var scratch: ScratchObjects?
@@ -45,19 +69,66 @@ final class ChangesSinceModel {
   }
 
   /// Compares again, against the latest round, unless a comparison is running, in which case one more follows it.
+  /// After a comparison was given up on, only ``tryAgain(review:)`` compares again.
   func reload(review: WindowReviewModel) {
-    guard !isLoading else {
+    guard !timedOut else { return }
+    guard loadTask == nil else {
       needsAnotherLoad = true
       return
     }
+    // The clock of the caller's dependencies, as the comparison's diff takes its client from them.
+    @Dependency(\.continuousClock) var clock
     isLoading = true
-    Task {
+    loadGeneration += 1
+    let generation = loadGeneration
+    loadTask = Task {
+      let activity = ActivityLog.shared.begin("comparing changes since round \(round.number) in \(sidebar.repositoryName)")
+      defer { ActivityLog.shared.end(activity) }
       repeat {
         needsAnotherLoad = false
-        await load(review: review)
-      } while needsAnotherLoad
+        await loadWithinTimeLimit(review: review, generation: generation, clock: clock)
+      } while needsAnotherLoad && !timedOut && !Task.isCancelled
+      guard generation == loadGeneration else { return }
       isLoading = false
+      loadTask = nil
     }
+  }
+
+  /// Compares again after a comparison was given up on.
+  func tryAgain(review: WindowReviewModel) {
+    stop()
+    timedOut = false
+    reload(review: review)
+  }
+
+  /// Cancels the comparison running now, such as when the window goes back to the whole review.
+  func stop() {
+    loadTask?.cancel()
+    loadTask = nil
+    loadGeneration += 1
+    needsAnotherLoad = false
+    isLoading = false
+  }
+
+  /// One comparison, cancelled if it runs past ``timeLimit``. The banner says so at once, even if the
+  /// comparison takes a while to notice.
+  private func loadWithinTimeLimit(review: WindowReviewModel, generation: Int, clock: any Clock<Duration>) async {
+    let attempt = Task { await load(review: review) }
+    let timer = Task {
+      guard (try? await clock.sleep(for: Self.timeLimit)) != nil else { return }
+      attempt.cancel()
+      guard generation == loadGeneration else { return }
+      logger.error("Comparing with round \(self.round.number) took longer than \(Self.timeLimit), so it stopped")
+      timedOut = true
+      isLoading = false
+      loadTask = nil
+    }
+    await withTaskCancellationHandler {
+      await attempt.value
+    } onCancel: {
+      attempt.cancel()
+    }
+    timer.cancel()
   }
 
   private func load(review: WindowReviewModel) async {
@@ -68,6 +139,8 @@ final class ChangesSinceModel {
     round = latest
     do {
       let since = try await review.changesSince(round: latest, previous: diff?.document)
+      // A comparison given up on shows nothing it found.
+      guard !Task.isCancelled else { return }
       notCompared = since.notCompared
       problem = nil
       if let diff, diff.repository.topLevel == since.repository.topLevel {
@@ -89,6 +162,7 @@ final class ChangesSinceModel {
       previousScratch = scratch
       scratch = since.scratch
     } catch {
+      guard !Task.isCancelled, !(error is CancellationError) else { return }
       logger.error("Could not compare with round \(latest.number): \(WindowReviewModel.message(error), privacy: .public)")
       problem = WindowReviewModel.message(error)
     }
@@ -127,6 +201,10 @@ final class ChangesSinceModel {
     }
     if !notCompared.isEmpty {
       notes.append("Not compared, because their content was not kept: \(notCompared.joined(separator: ", ")).")
+    }
+    if timedOut {
+      notes.append(
+        "Comparing took longer than \(Self.timeLimitText) seconds, so it stopped. Try again, or show the whole review.")
     }
     return notes
   }

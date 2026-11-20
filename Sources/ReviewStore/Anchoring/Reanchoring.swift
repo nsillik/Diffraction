@@ -75,6 +75,48 @@ public enum Reanchoring {
     }
   }
 
+  /// A changed file's lines with whitespace squeezed out, hashed, for ruling a file out of rule 5 cheaply.
+  ///
+  /// A block can only be in a file that has every one of its lines, so a file whose hashes lack one of them
+  /// need not be read in full or squeezed (issue #62). Hashes can collide, which only lets a file through to
+  /// the full comparison. It holds a few bytes per distinct line, so a pass can keep one for every file.
+  public struct LineHashes: Sendable {
+    let hashes: Set<UInt64>
+
+    public init(_ content: FileContent) {
+      var hashes = Set<UInt64>(minimumCapacity: content.lineCount)
+      for line in stride(from: 1, through: content.lineCount, by: 1) {
+        hashes.insert(Reanchoring.squeezedHash(content.lineBytes(line)))
+      }
+      self.hashes = hashes
+    }
+
+    /// Whether the file has every line of a block, given as ``Reanchoring/squeezedHashes(of:lines:)``.
+    public func mightContain(_ block: [UInt64]) -> Bool {
+      block.allSatisfy { hashes.contains($0) }
+    }
+
+    /// About how much memory the hashes take.
+    public var memoryBytes: Int { hashes.capacity * 9 + 64 }
+  }
+
+  /// The hashes of a block's lines with whitespace squeezed out, for ``LineHashes/mightContain(_:)``.
+  public static func squeezedHashes(of content: FileContent, lines: ClosedRange<Int>) -> [UInt64] {
+    guard lines.lowerBound >= 1, lines.upperBound <= content.lineCount else { return [] }
+    return lines.map { squeezedHash(content.lineBytes($0)) }
+  }
+
+  /// FNV-1a over a line's bytes other than spaces, tabs, and carriage returns, as ``squeezed(_:)`` keeps them.
+  static func squeezedHash(_ line: ArraySlice<UInt8>) -> UInt64 {
+    var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+    line.withUnsafeBufferPointer { bytes in
+      for byte in bytes where byte != 0x20 && byte != 0x09 && byte != 0x0D {
+        hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01B3
+      }
+    }
+    return hash
+  }
+
   /// Rule 4: the most replacement lines, as a multiple of the comment's lines, plus a constant.
   static let replacementLimit = (factor: 4, extra: 8)
   /// Rule 4: the mean similarity the comment's significant lines need to their best replacement lines.

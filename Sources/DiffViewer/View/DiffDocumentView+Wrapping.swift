@@ -64,6 +64,8 @@ extension DiffDocumentView {
   /// Works out every row's visual lines again, such as after the width or the setting changed, and lays the
   /// rows out to fit, keeping the reader's place.
   func rewrap() {
+    let activity = ActivityLog.shared.begin("wrapping lines")
+    defer { ActivityLog.shared.end(activity) }
     recountLines()
     applyLineCounts()
   }
@@ -116,6 +118,8 @@ extension DiffDocumentView {
   /// Counts again the rows of one file, whose text has just arrived.
   func rewrap(file fileIndex: Int) {
     guard wrapsLines, model.document.files.indices.contains(fileIndex) else { return }
+    let activity = ActivityLog.shared.begin("wrapping lines")
+    defer { ActivityLog.shared.end(activity) }
     let rows = model.document.files[fileIndex].rows
     let source = wrapSource()
     guard rows.count <= Self.wrapRowsCountedAtOnce, lineCounts.count == model.document.rows.count,

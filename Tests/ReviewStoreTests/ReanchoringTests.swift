@@ -30,6 +30,18 @@ import Testing
     Reanchoring.anchor(lines: lines, in: Self.original, to: text.map(content))
   }
 
+  /// Rule 5 rules a file out by its lines' hashes before reading it in full (issue #62). Whitespace does not
+  /// count, as in the full comparison, and a file missing any line of the block is out.
+  @Test func lineHashesRuleOutFilesWithoutEveryLineOfTheBlock() {
+    let block = content("let subtotalAmount = 1\nlet discountedPrice = 2\n")
+    let hashes = Reanchoring.squeezedHashes(of: block, lines: 1...2)
+    let reindented = Reanchoring.LineHashes(content("// prices\n    let subtotalAmount = 1\n\tlet discountedPrice = 2\n"))
+    let partial = Reanchoring.LineHashes(content("let subtotalAmount = 1\nlet shipping = 3\n"))
+    #expect(reindented.mightContain(hashes))
+    #expect(!partial.mightContain(hashes))
+    #expect(Reanchoring.squeezedHashes(of: block, lines: 2...3).isEmpty)
+  }
+
   @Test func theSameContentKeepsTheSameLines() {
     #expect(Reanchoring.anchor(lines: 6...8, in: Self.original, to: Self.original) == LineAnchor(status: .current, lines: 6...8))
   }

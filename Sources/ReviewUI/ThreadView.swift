@@ -248,6 +248,12 @@ struct Badge: View {
     self.color = color
   }
 
+  /// Re-anchoring ran out of time before placing the comment (issue #62).
+  static var notPlacedYet: some View {
+    Badge(text: "Not Placed Yet", color: .secondary)
+      .help("Placing this comment in the diff took too long. The next refresh tries again.")
+  }
+
   /// A non-current anchor is always labelled, so no comment moves silently.
   init(anchor: AnchorStatus) {
     switch anchor {

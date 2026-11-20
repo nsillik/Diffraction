@@ -38,6 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   let coordinator = WindowCoordinator()
   let textSize = DiffTextSize()
   private let reviewStoreWatcher = ReviewStoreWatcher()
+  private var watchdog: MainThreadWatchdog?
   private var receivedURL = false
 
   func applicationWillFinishLaunching(_ notification: Notification) {
@@ -64,6 +65,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     guard context != .test else { return }
     // Scratch folders of copies that quit without cleaning up, such as after a crash (issue #27).
     Task.detached(priority: .utility) { ScratchObjects.removeAbandonedFolders() }
+    // A hang is logged as it happens, and one the app was quit during is mentioned at the next launch (issue #62).
+    let marker = MainThreadWatchdog.marker(in: StoreLocation.standard.directory)
+    let previousHang = MainThreadWatchdog.previousHang(at: marker)
+    watchdog = MainThreadWatchdog(marker: marker)
+    watchdog?.start()
+    if let previousHang {
+      logger.info("The previous session hung: \(previousHang.activities.joined(separator: "; "), privacy: .public)")
+      // From the run loop, not a task: a task's modal alert would hold up the main queue until it is closed.
+      RunLoop.main.perform { MainActor.assumeIsolated { MainThreadWatchdog.explain(previousHang) } }
+    }
     textSize.start()
     reviewStoreWatcher.start()
     if let output = SampleLaunch.benchmarkOutput, SampleLaunch.current != nil {

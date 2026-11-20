@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Git
 
@@ -65,5 +66,18 @@ enum Fixture {
     let file = document.files[row.fileIndex]
     guard let blob = file.side(side)?.blob, let content = content(for: blob) else { return nil }
     return content.line(number)
+  }
+}
+
+/// Keeps a test's windows until the test ends. A diff view whose window goes away stops hearing from its
+/// model (issue #62), so a test that drops its window would see no text arrive.
+@MainActor
+final class OpenWindows {
+  private var windows: [NSWindow] = []
+
+  @discardableResult
+  func keep(_ window: NSWindow) -> NSWindow {
+    windows.append(window)
+    return window
   }
 }
