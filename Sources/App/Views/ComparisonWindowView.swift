@@ -447,7 +447,13 @@ struct TreeRow<Row: View>: View {
 extension SidebarView {
   /// The footer after the review's base moved, because the branch moved onto newer upstream commits (issue #60).
   static func baseMoveText(_ moved: MovedBase) -> String {
-    "The branch moved onto \(moved.move.upstream) at \(moved.move.newFork.short), so the review's base moved to \(moved.commit.short) and the upstream's changes are left out."
+    var text =
+      "The branch moved onto \(moved.move.upstream) at \(moved.move.newFork.short), so the review's base moved to \(moved.commit.short) and the upstream's changes are left out."
+    if !moved.conflicts.isEmpty {
+      let files = ListFormatter.localizedString(byJoining: moved.conflicts)
+      text += " \(files) still \(moved.conflicts.count == 1 ? "shows" : "show") them, since the agent and the upstream changed the same lines."
+    }
+    return text
   }
 
   /// The footer after Mark as Reviewed (issue #63).
