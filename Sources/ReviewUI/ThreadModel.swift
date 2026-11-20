@@ -30,6 +30,8 @@ public final class ThreadModel: Identifiable {
   public var isCollapsed: Bool
   public var isEditing = false
   public var editDraft = ""
+  /// Increases to put the keys in the thread's field: the edit if one is open, otherwise the reply.
+  public private(set) var focusRequest = 0
   public private(set) var isWorking = false
   public var errorMessage: String?
   /// Where a line comment sits in the code on screen. Nil until it is worked out, and for other scopes.
@@ -78,6 +80,16 @@ public final class ThreadModel: Identifiable {
   }
 
   public var canReply: Bool { !comment.isDraft && comment.status != .resolved }
+
+  /// Whether there is typed text that is not saved: a reply, or an edit that differs from the comment (issue #61).
+  public var hasUnsavedReply: Bool { !replyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+  public var hasUnsavedEdit: Bool { isEditing && editDraft != comment.body }
+
+  /// Expands the thread and puts the keys in its field.
+  public func requestFocus() {
+    isCollapsed = false
+    focusRequest += 1
+  }
 
   // MARK: Actions
 
@@ -164,6 +176,8 @@ public final class ComposerModel: Identifiable {
   /// How the composer's lines relate to the code now, after a refresh. Nil until there is one.
   public var anchorStatus: AnchorStatus?
   public var text = ""
+  /// Increases to put the keys back in the composer's field.
+  public private(set) var focusRequest = 0
   public private(set) var isSaving = false
   public var errorMessage: String?
   @ObservationIgnored public weak var actions: (any ReviewActions)?
@@ -186,6 +200,14 @@ public final class ComposerModel: Identifiable {
   }
 
   public var canSubmit: Bool { !isSaving && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+  /// Whether the composer holds text that is not saved (issue #61).
+  public var hasUnsavedText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+  /// Puts the keys in the composer's field.
+  public func requestFocus() {
+    focusRequest += 1
+  }
 
   public func submitTapped() async {
     guard canSubmit, let actions else { return }

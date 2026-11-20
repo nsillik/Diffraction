@@ -10,6 +10,8 @@ struct CommentTextEditor: NSViewRepresentable {
   let prompt: String
   @Binding var text: String
   let focusOnAppear: Bool
+  /// Increases to put the keys in the field again, such as after a warning about unsaved text (issue #61).
+  var focusRequest = 0
   let submit: () -> Void
   let cancel: () -> Void
 
@@ -22,6 +24,7 @@ struct CommentTextEditor: NSViewRepresentable {
     view.wantsFocusWhenShown = focusOnAppear
     view.onSubmit = submit
     view.onCancel = cancel
+    context.coordinator.focusRequest = focusRequest
     return view
   }
 
@@ -35,6 +38,10 @@ struct CommentTextEditor: NSViewRepresentable {
     }
     view.onSubmit = submit
     view.onCancel = cancel
+    if focusRequest != context.coordinator.focusRequest {
+      context.coordinator.focusRequest = focusRequest
+      view.takeFocus()
+    }
     if view.prompt != prompt {
       view.prompt = prompt
       view.needsDisplay = true
@@ -55,6 +62,8 @@ struct CommentTextEditor: NSViewRepresentable {
 
   final class Coordinator: NSObject, NSTextViewDelegate {
     var parent: CommentTextEditor
+    /// The focus request the field last answered.
+    var focusRequest = 0
 
     init(parent: CommentTextEditor) {
       self.parent = parent
@@ -129,6 +138,19 @@ final class CommentTextView: NSTextView {
     layer?.cornerRadius = 4
     layer?.borderWidth = 1
     updateColors()
+  }
+
+  /// Takes the keys now if the field is in a window, or when it joins one.
+  func takeFocus() {
+    guard let window else {
+      wantsFocusWhenShown = true
+      return
+    }
+    // A thread that was collapsed is still laying out its field, so focus moves on the next turn.
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.window === window else { return }
+      window.makeFirstResponder(self)
+    }
   }
 
   override func viewDidMoveToWindow() {

@@ -870,6 +870,103 @@ final class WindowReviewModel {
     return Task { await diff.content(of: file, side: side, in: document) }
   }
 
+  // MARK: Unsaved comments
+
+  /// A comment typed but not saved, which a send or an approval would leave out (issue #61).
+  struct UnsavedComment {
+    enum Kind: Equatable {
+      /// An open composer for a new comment.
+      case new
+      case reply
+      case edit
+      /// Text kept from a composer closed with Escape, which comes back when the same comment is started.
+      case keptFromEscape
+    }
+
+    var kind: Kind
+    /// Where it is, such as "a reply in c4" or "a new comment on Foo.swift, line 12".
+    var description: String
+    /// Shows it and puts the keys in it.
+    var reveal: @MainActor () -> Void
+  }
+
+  /// Every comment typed into this window and not saved, in the order the alert lists them: composers, then
+  /// replies and edits by thread, then text kept from composers closed with Escape.
+  var unsavedComments: [UnsavedComment] {
+    var unsaved: [UnsavedComment] = []
+    for composer in composers where composer.hasUnsavedText {
+      unsaved.append(
+        UnsavedComment(kind: .new, description: "a new \(Self.describe(composer.target))") { [weak self, weak composer] in
+          guard let self, let composer else { return }
+          self.reveal(Self.attachmentID(composer))
+          composer.requestFocus()
+        })
+    }
+    for thread in threads {
+      if thread.hasUnsavedEdit {
+        unsaved.append(UnsavedComment(kind: .edit, description: "an edit of \(thread.id)") { [weak self, weak thread] in
+          guard let self, let thread else { return }
+          thread.requestFocus()
+          self.reveal(Self.attachmentID(thread))
+        })
+      }
+      if thread.hasUnsavedReply {
+        unsaved.append(UnsavedComment(kind: .reply, description: "a reply in \(thread.id)") { [weak self, weak thread] in
+          guard let self, let thread else { return }
+          thread.requestFocus()
+          self.reveal(Self.attachmentID(thread))
+        })
+      }
+    }
+    let open = Set(composers.map(\.target))
+    let kept = unsavedText.filter { !open.contains($0.key) && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    for target in kept.keys.sorted(by: { Self.describe($0) < Self.describe($1) }) {
+      unsaved.append(
+        UnsavedComment(kind: .keptFromEscape, description: "a closed \(Self.describe(target))") { [weak self] in
+          self?.reopen(target)
+        })
+    }
+    return unsaved
+  }
+
+  /// A comment's target as the alert names it, such as "comment on Foo.swift, line 12".
+  static func describe(_ target: ComposerModel.Target) -> String {
+    switch target {
+    case .review: "review comment"
+    case let .file(path): "comment on \(path)"
+    case let .lines(path, _, lines):
+      lines.count == 1
+        ? "comment on \(path), line \(lines.lowerBound)"
+        : "comment on \(path), lines \(lines.lowerBound)\u{2013}\(lines.upperBound)"
+    }
+  }
+
+  /// Scrolls whichever diff shows to an attachment.
+  private func reveal(_ id: String) {
+    diff?.revealAttachment(id)
+    changesSinceDiff?.revealAttachment(id)
+  }
+
+  /// Opens the composer for a comment closed with Escape, with its text, where the reader is.
+  private func reopen(_ target: ComposerModel.Target) {
+    // The changes since a round have no old side, so an old-side comment opens in the review's diff.
+    var source = changesSinceDiff ?? diff
+    if case .lines(_, .old, _) = target { source = diff }
+    let request: CommentRequest.Target =
+      switch target {
+      case .review: .review
+      case let .file(path): .file(path: path)
+      case let .lines(path, side, lines): .lines(path: path, side: side.diffSide, lines: lines)
+      }
+    let path: String? =
+      switch target {
+      case .review: nil
+      case let .file(path), let .lines(path, _, _): path
+      }
+    let fileIndex = path.flatMap { path in source?.document.files.firstIndex { $0.path == path } }
+    commentRequested(CommentRequest(target: request, fileIndex: fileIndex), from: source)
+  }
+
   /// Starts a comment on the whole review.
   func commentOnReview() {
     // The changes since a round are attached only while they show, so the composer opens where the reader is.

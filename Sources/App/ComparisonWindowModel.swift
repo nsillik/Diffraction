@@ -310,18 +310,52 @@ final class ComparisonWindowModel {
   /// "Send to agent", from the toolbar or the Review menu. The round records HEAD as it is now, since the
   /// agent may have committed since the window last loaded.
   func sendToAgentTapped() async {
+    guard await mayLeaveOutUnsavedComments(.send) else { return }
     await closeRound(.feedback)
   }
 
   /// Review › Send Again: the latest round's prompt again, with no new round (issue #46).
   func sendAgainTapped() async {
+    guard await mayLeaveOutUnsavedComments(.sendAgain) else { return }
     await review?.sendAgain()
   }
 
   /// Approve: closes a round that asks for nothing more and tells the agent, or with `notifies` false, only
   /// records it (issue #37).
   func approveTapped(notifies: Bool = true) async {
+    guard await mayLeaveOutUnsavedComments(.approve) else { return }
     await closeRound(.approval, notifies: notifies)
+  }
+
+  // MARK: Unsaved comments
+
+  /// Asks whether to go ahead without the comments typed but not saved. The window shows it as a sheet;
+  /// tests answer it themselves.
+  @ObservationIgnored var confirmUnsavedComments: (UnsavedCommentsPrompt) async -> Bool = { prompt in
+    await prompt.ask(on: nil)
+  }
+  /// The unsaved comments of other windows on the same review, from the window coordinator.
+  @ObservationIgnored var otherWindowsUnsavedComments: (ReviewKey) -> [WindowReviewModel.UnsavedComment] = { _ in [] }
+  /// True while the warning shows, so a second press does not ask twice.
+  @ObservationIgnored private var isAskingAboutUnsavedComments = false
+
+  /// Every comment typed into this window, or another on the same review, and not saved (issue #61).
+  var unsavedComments: [WindowReviewModel.UnsavedComment] {
+    guard let review else { return [] }
+    return review.unsavedComments + otherWindowsUnsavedComments(review.key)
+  }
+
+  /// Whether a send or an approval may go ahead: there is nothing unsaved, or the reader chose to go ahead
+  /// without it. Cancel takes the reader to the first unsaved comment.
+  private func mayLeaveOutUnsavedComments(_ action: UnsavedCommentsPrompt.Action) async -> Bool {
+    guard !isAskingAboutUnsavedComments else { return false }
+    let unsaved = unsavedComments
+    guard !unsaved.isEmpty else { return true }
+    isAskingAboutUnsavedComments = true
+    defer { isAskingAboutUnsavedComments = false }
+    let proceeds = await confirmUnsavedComments(UnsavedCommentsPrompt(action: action, comments: unsaved))
+    if !proceeds { unsaved.first?.reveal() }
+    return proceeds
   }
 
   /// Whether Approve can be chosen: the review allows it, and its diff has loaded. With no review yet, the diff

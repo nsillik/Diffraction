@@ -45,6 +45,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `state:/path.txt` | Writes what the sidebar's footer and the session button say about sending. |
 /// | `text:/path.txt` | Writes each file's text and highlighting state, one line per file. |
 /// | `since` | Shows the changes since the latest round, or the whole review again, as ⌥⌘R does. |
+/// | `unsaved:cancel:/path.png`, `unsaved:anyway:/path.png` | Answers the next warning about unsaved comments (issue #61) after rendering its sheet to the path, which may be left out. The warning shows as a real sheet. Put it before the step that sends. |
 /// | `since-again` | Compares again after a comparison took too long, as the banner's Try Again does. |
 /// | `font:20`, `font:Menlo,20`, `font:reset` | Sets the diff's font size, and family, as Settings does (which writes the preference), or removes both. |
 /// | `unified`, `side-by-side` | Switches the layout, as the toolbar does, without remembering it. |
@@ -151,6 +152,7 @@ enum DevelopmentDriver {
         try? lines.joined(separator: "\n").write(toFile: argument, atomically: true, encoding: .utf8)
       case "since": model.changesSinceToggled()
       case "since-again": model.changesSinceTryAgain()
+      case "unsaved": answerUnsavedComments(argument, in: window, model: model)
       case "whitespace": await model.whitespaceToggled()
       case "unified": model.layoutChosen(.unified)
       case "side-by-side": model.layoutChosen(.sideBySide)
@@ -444,6 +446,26 @@ enum DevelopmentDriver {
   private static func setAppearance(_ name: String) {
     NSApp.appearance = NSAppearance(named: name.hasPrefix("dark") ? .darkAqua : .aqua)
     DiffScrollView.increasedContrastOverride = name.hasSuffix("contrast") ? true : nil
+  }
+
+  /// Shows the next unsaved-comments warning as a real sheet, renders it, and answers it: `cancel` or `anyway`,
+  /// then an optional path.
+  private static func answerUnsavedComments(_ argument: String, in window: NSWindow, model: ComparisonWindowModel) {
+    let parts = argument.split(separator: ":", maxSplits: 1).map(String.init)
+    let proceeds = parts.first == "anyway"
+    let path = parts.count > 1 ? parts[1] : nil
+    model.confirmUnsavedComments = { prompt in
+      let alert = prompt.makeAlert()
+      async let response = alert.beginSheetModal(for: window)
+      try? await Task.sleep(for: .milliseconds(500))
+      logger.info("Unsaved comments: \(alert.messageText, privacy: .public) \(alert.informativeText, privacy: .public)")
+      if let path, let sheet = window.attachedSheet { snapshot(sheet, to: path) }
+      alert.buttons[proceeds ? 0 : 1].performClick(nil)
+      let answer = UnsavedCommentsPrompt.proceeds(await response)
+      // Later warnings show as the window shows them.
+      model.confirmUnsavedComments = { prompt in await prompt.ask(on: window) }
+      return answer
+    }
   }
 
   /// Blocks the main thread, as a hang would, so the watchdog reports it.

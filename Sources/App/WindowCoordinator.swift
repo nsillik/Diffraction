@@ -175,6 +175,10 @@ final class WindowCoordinator {
         keyWindowModel = nil
       }
     }
+    model.confirmUnsavedComments = { [weak window] prompt in await prompt.ask(on: window?.window) }
+    model.otherWindowsUnsavedComments = { [weak self, weak model] key in
+      self?.unsavedComments(on: key, outside: model) ?? []
+    }
     windows.append(window)
     window.show(cascadingFrom: windows.dropLast().last?.window)
     // A development run drives the first window (see DevelopmentDriver).
@@ -183,6 +187,21 @@ final class WindowCoordinator {
     }
     logger.info("Opened window \(window.window.windowNumber) for \(path, privacy: .public); \(self.windows.count) open")
     NSApp.activate()
+  }
+
+  /// The unsaved comments of the windows on a review other than one, each brought forward when revealed.
+  private func unsavedComments(on key: ReviewKey, outside model: ComparisonWindowModel?) -> [WindowReviewModel.UnsavedComment] {
+    windows.filter { $0.model !== model && $0.model.review?.key == key }.flatMap { other in
+      (other.model.review?.unsavedComments ?? []).map { comment in
+        var comment = comment
+        let reveal = comment.reveal
+        comment.reveal = { [weak other] in
+          other?.window.makeKeyAndOrderFront(nil)
+          reveal()
+        }
+        return comment
+      }
+    }
   }
 
   private func windowClosed(_ window: ComparisonWindow) {

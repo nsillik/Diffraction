@@ -126,7 +126,9 @@ public struct ThreadView: View {
 
   private var editor: some View {
     VStack(alignment: .trailing, spacing: 6) {
-      CommentTextEditor(prompt: "Edit the comment", text: $model.editDraft, focusOnAppear: true) {
+      CommentTextEditor(
+        prompt: "Edit the comment", text: $model.editDraft, focusOnAppear: true, focusRequest: model.focusRequest
+      ) {
         Task { await model.saveEditTapped() }
       } cancel: {
         model.cancelEditTapped()
@@ -142,7 +144,9 @@ public struct ThreadView: View {
 
   private var replyComposer: some View {
     VStack(alignment: .trailing, spacing: 6) {
-      CommentTextEditor(prompt: "Reply\u{2026}", text: $model.replyDraft, focusOnAppear: false) {
+      CommentTextEditor(
+        prompt: "Reply\u{2026}", text: $model.replyDraft, focusOnAppear: false, focusRequest: model.focusRequest
+      ) {
         Task { await model.replyTapped() }
       } cancel: {
         model.leaveReplyTapped()
@@ -180,7 +184,10 @@ public struct ComposerView: View {
           Badge(anchor: status)
         }
       }
-      CommentTextEditor(prompt: "Write a comment. Markdown works.", text: $model.text, focusOnAppear: true) {
+      CommentTextEditor(
+        prompt: "Write a comment. Markdown works.", text: $model.text, focusOnAppear: true,
+        focusRequest: model.focusRequest
+      ) {
         Task { await model.submitTapped() }
       } cancel: {
         model.escapePressed()
