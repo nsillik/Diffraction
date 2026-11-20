@@ -122,6 +122,7 @@ public struct SnapshotWriter: Sendable {
     var baseEntries: [String: [TreeEntry]] = [:]
     var level: [(folder: String, tree: ObjectID?)] = [("", base)]
     while !level.isEmpty {
+      try Task.checkCancellation()
       let ids = level.compactMap(\.tree)
       let read = ids.isEmpty ? [:] : try await readTrees(ids)
       var next: [(String, ObjectID?)] = []
@@ -148,6 +149,7 @@ public struct SnapshotWriter: Sendable {
     // Rebuild from the deepest folder up.
     var rebuilt: [String: ObjectID?] = [:]
     for folder in folders.sorted(by: { Self.depth($0) > Self.depth($1) }) {
+      try Task.checkCancellation()
       var entries: [[UInt8]: TreeEntry] = [:]
       for entry in baseEntries[folder] ?? [] { entries[entry.name] = entry }
       for (name, change) in leaves[folder] ?? [:] { entries[name] = change }

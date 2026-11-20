@@ -166,6 +166,7 @@ extension ChangesSince {
     var now = request.current
     now.objectDirectory = scratch.directory
     let current = try await RoundSnapshot.capture(now, git: git)
+    try Task.checkCancellation()
     var repository = request.current.repository
     repository.objectDirectories = [scratch.directory.path, reviewFolder.path]
     repository.pinnedBase = nil
@@ -198,6 +199,7 @@ extension ChangesSince {
       }
     }
 
+    try Task.checkCancellation()
     let resolved = ResolvedComparison(
       comparison: .revision("\(roundTree.rawValue)..\(current.tree.rawValue)"), base: .commit(from),
       head: .commit(current.tree))

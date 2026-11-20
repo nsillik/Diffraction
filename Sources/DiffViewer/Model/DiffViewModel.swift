@@ -617,6 +617,18 @@ public final class DiffViewModel {
     return try? await Self.loadContent(diffClient, repository, request)
   }
 
+  /// Reads the document's text without loading it into the model, for work that reads every file, such as
+  /// rule 5 of re-anchoring. Text already loaded for `files` is used as it is. See ``DiffTextReader``.
+  public func textReader(files: some Sequence<Int>) -> DiffTextReader {
+    var loaded: [ObjectID: FileContent] = [:]
+    for file in files where document.files.indices.contains(file) {
+      for side in DiffSide.allCases {
+        if let blob = document.files[file].side(side)?.blob, let content = contents[blob] { loaded[blob] = content }
+      }
+    }
+    return DiffTextReader(client: diffClient, repository: repository, comparison: document.comparison, loaded: loaded)
+  }
+
 
   /// Loads the text a copy needs, wherever it is in the document.
   func ensureText(files: Set<Int>, side: DiffSide) async {

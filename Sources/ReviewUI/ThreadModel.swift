@@ -58,6 +58,10 @@ public final class ThreadModel: Identifiable {
   /// Whether the comment has lost its lines. It then shows only in the inspector.
   public var isOutdated: Bool { anchor?.status == .outdated }
 
+  /// Whether re-anchoring ran out of time before placing the comment in the diff on screen. It then shows only
+  /// in the inspector, and the next refresh tries again (issue #62).
+  public var isPlacementPending = false
+
   /// Where the comment points now, such as "Sources/Cart.swift, lines 3–5, new". An outdated comment
   /// gives the lines it was written on.
   public var anchorDescription: String {

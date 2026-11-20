@@ -65,6 +65,12 @@ final class WindowReviewModelTests {
   let changesSinceRequests = LockIsolated<[ChangesSinceRequest]>([])
   let changesSinceFailure = LockIsolated<(any Error)?>(nil)
   let changesSinceNotCompared = LockIsolated<[String]>([])
+  /// Set to make comparisons wait until they are cancelled. Each one says when it starts and when it stops.
+  let changesSinceHangs = LockIsolated(false)
+  let changesSinceStarted = AsyncStream.makeStream(of: Void.self)
+  let changesSinceCancelled = AsyncStream.makeStream(of: Void.self)
+  /// Holds reads of one blob by the fake diff client, when set.
+  let readGate = LockIsolated<ReadGate?>(nil)
   nonisolated static let snapshotTree = ObjectID(String(repeating: "c", count: 40))
 
   /// A review model and its diff, with the store and a fixed clock.
@@ -89,16 +95,28 @@ final class WindowReviewModelTests {
       $0.date.now = Date(timeIntervalSince1970: seconds)
       $0.diff = DiffClient(
         document: { _, _, _ in document },
-        content: { [extraTexts] _, request in
+        content: { [extraTexts, readGate] _, request in
           guard let blob = request.file.side(request.side)?.blob, let text = texts[blob] ?? extraTexts.value[blob] else {
             throw CancellationError()
           }
+          if let gate = readGate.value { await gate.hold(blob) }
           return text
         })
       $0.highlighter = .preview
       $0.agentSessions = sessions.client
-      $0.changesSince = ChangesSinceClient { [changesSinceRequests, changesSinceFailure, changesSinceNotCompared] request in
+      $0.changesSince = ChangesSinceClient {
+        [changesSinceRequests, changesSinceFailure, changesSinceNotCompared, changesSinceHangs, changesSinceStarted,
+          changesSinceCancelled] request in
         changesSinceRequests.withValue { $0.append(request) }
+        if changesSinceHangs.value {
+          changesSinceStarted.continuation.yield()
+          // A stream that never yields ends when the task is cancelled.
+          let (never, continuation) = AsyncStream.makeStream(of: Void.self)
+          for await _ in never {}
+          withExtendedLifetime(continuation) {}
+          changesSinceCancelled.continuation.yield()
+          throw CancellationError()
+        }
         if let failure = changesSinceFailure.value { throw failure }
         var repository = request.current.repository
         repository.objectDirectories = [request.current.objectDirectory.path]
@@ -519,6 +537,40 @@ nonisolated final class FakeSessions: Sendable {
     ClaudeSession(
       id: id, pid: 4242, cwd: cwd, name: name, status: status, waitingFor: waitingFor,
       socketPath: "/fake/\(id).sock", version: version, updatedAt: Date(timeIntervalSince1970: active))
+  }
+}
+
+/// Holds the fake diff client's reads of one blob until the test opens it, and says when each starts.
+final class ReadGate: Sendable {
+  let blob: ObjectID
+  let started = AsyncStream.makeStream(of: Void.self)
+  private let state = LockIsolated<(isOpen: Bool, waiting: [CheckedContinuation<Void, Never>])>((false, []))
+
+  init(blob: ObjectID) {
+    self.blob = blob
+  }
+
+  func hold(_ blob: ObjectID) async {
+    guard blob == self.blob else { return }
+    started.continuation.yield()
+    await withCheckedContinuation { continuation in
+      let resumeNow = state.withValue { state in
+        if state.isOpen { return true }
+        state.waiting.append(continuation)
+        return false
+      }
+      if resumeNow { continuation.resume() }
+    }
+  }
+
+  /// Lets the reads waiting now go. With `staysOpen`, later reads pass too; otherwise they wait again.
+  func open(staysOpen: Bool = false) {
+    let waiting = state.withValue { state in
+      defer { state.waiting = [] }
+      state.isOpen = staysOpen
+      return state.waiting
+    }
+    for continuation in waiting { continuation.resume() }
   }
 }
 

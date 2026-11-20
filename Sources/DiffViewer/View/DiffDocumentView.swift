@@ -1,6 +1,9 @@
 import AppKit
 import Git
 import Highlighting
+import OSLog
+
+nonisolated private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: "diff-view")
 
 /// The scroll view's document view. It is as tall as every row, but holds views only for the rows near the
 /// viewport: recycled row views for lines, collapsed regions, and notices, and header views for files.
@@ -47,6 +50,14 @@ final class DiffDocumentView: NSView {
 
   /// Rows beyond the viewport kept tiled, so a small scroll shows rows that are already drawn.
   private let overscan: CGFloat = 240
+  /// The most rows one tile lays out. A tall screen at the smallest text size shows a few hundred, so more
+  /// means a bug, which then draws part of the viewport instead of hanging (issue #62).
+  var maximumTiledRows = 2_000
+  /// Whether a tile was cut to ``maximumTiledRows``, so the fault is logged once.
+  private var reportedTilingCap = false
+  /// True after the view leaves its window, until it is shown again. Meanwhile its model does not tell it
+  /// anything, so it catches up when it returns.
+  private(set) var isDetached = false
   /// Counters for measurements and tests: row view updates, tiling passes, and replacements shown.
   private(set) var rowUpdates = 0
   private(set) var tileCount = 0
@@ -120,8 +131,10 @@ final class DiffDocumentView: NSView {
     // Another model's attachments have their own views, even where their ids match.
     for view in attachmentViews.values { view.removeFromSuperview() }
     attachmentViews = [:]
+    // The previous model no longer tells this view about its text, which this view no longer shows.
+    if self.model.view === self { self.model.view = nil }
     self.model = model
-    model.view = self
+    if !isDetached { model.view = self }
     heldPlace = nil
     documentDidChange()
   }
@@ -279,8 +292,12 @@ final class DiffDocumentView: NSView {
   // MARK: Tiling
 
   /// The part of the document under the scroll view, including what shows through the toolbar.
+  ///
+  /// It is empty outside a window or a scroll view. It never falls back to `visibleRect`, which is
+  /// unbounded for a view outside any window, so tiling it would lay out every row of the document (issue #62).
   var tilingRect: CGRect {
-    scrollView?.contentView.bounds ?? visibleRect
+    guard let scrollView, window != nil, scrollView.documentView === self else { return .zero }
+    return scrollView.contentView.bounds
   }
 
   /// Places views for the rows near the viewport, reusing views of rows that left it.
@@ -290,6 +307,8 @@ final class DiffDocumentView: NSView {
   func tile(forceUpdate: Bool = false) {
     guard !isReplacing else { return }
     tileCount += 1
+    let activity = ActivityLog.shared.begin("laying out rows")
+    defer { ActivityLog.shared.end(activity) }
     guard !layout.isEmpty, bounds.width > 0 else {
       for view in rowViews.values { recycle(view) }
       rowViews = [:]
@@ -297,7 +316,15 @@ final class DiffDocumentView: NSView {
     }
     let rect = tilingRect
     guard rect.height > 0 else { return }
-    let range = layout.rows(overlapping: rect.minY - overscan, rect.maxY + overscan)
+    var range = layout.rows(overlapping: rect.minY - overscan, rect.maxY + overscan)
+    if range.count > maximumTiledRows {
+      if !reportedTilingCap {
+        reportedTilingCap = true
+        logger.fault(
+          "Tiling \(range.count) rows in \(rect.debugDescription, privacy: .public); laying out the first \(self.maximumTiledRows)")
+      }
+      range = range.lowerBound..<(range.lowerBound + maximumTiledRows)
+    }
     let rows = model.document.rows
     var keptRows: [RowID: RowView] = [:]
     var keptHeaders: [RowID: FileHeaderView] = [:]
@@ -647,7 +674,11 @@ final class DiffDocumentView: NSView {
     // Every observer is removed first, so moving between windows never adds one twice.
     NotificationCenter.default.removeObserver(self)
     NSWorkspace.shared.notificationCenter.removeObserver(self)
-    guard let window else { return }
+    guard let window else {
+      detachFromModel()
+      return
+    }
+    reattachToModel()
     for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
       NotificationCenter.default.addObserver(self, selector: #selector(focusChanged), name: name, object: window)
     }
@@ -694,6 +725,41 @@ final class DiffDocumentView: NSView {
   private func resetRows() {
     for view in rowViews.values { view.reset() }
     tile(forceUpdate: true)
+  }
+
+  // MARK: Leaving the window
+
+  /// A view outside a window shows nothing, so it stops hearing from its model and drops its row views.
+  ///
+  /// SwiftUI can keep a view alive after removing it, such as the review's diff while the changes since a
+  /// round show. Its model still loads text for re-anchoring and refreshes, and each change would lay out a
+  /// view nobody sees (issue #62).
+  private func detachFromModel() {
+    guard !isDetached else { return }
+    isDetached = true
+    if model.view === self { model.view = nil }
+    wrapGeneration += 1
+    wrapTask?.cancel()
+    wrapTask = nil
+    explanation?.close()
+    explanation = nil
+    for view in rowViews.values { recycle(view) }
+    for view in headerViews.values { recycle(view) }
+    rowViews = [:]
+    headerViews = [:]
+    // The pools hold drawn bitmaps, which a view nobody sees has no use for.
+    for view in rowPool { view.removeFromSuperview() }
+    for view in headerPool { view.removeFromSuperview() }
+    rowPool = []
+    headerPool = []
+  }
+
+  /// Hears from the model again, and catches up on what changed while the view was away.
+  private func reattachToModel() {
+    guard isDetached else { return }
+    isDetached = false
+    model.view = self
+    documentDidChange()
   }
 
   override func becomeFirstResponder() -> Bool {

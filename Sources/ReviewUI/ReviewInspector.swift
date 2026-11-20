@@ -91,6 +91,8 @@ public struct ReviewInspector: View {
     var parts = ["\(threads.count) \(threads.count == 1 ? "thread" : "threads")", "\(open) open"]
     if drafts > 0 { parts.append("\(drafts) \(drafts == 1 ? "draft" : "drafts")") }
     if outdated > 0 { parts.append("\(outdated) outdated") }
+    let pending = threads.count { $0.isPlacementPending }
+    if pending > 0 { parts.append("\(pending) not placed yet") }
     if let agentStatus { parts.append(agentStatus) }
     // Rounds are newest first. An approval stands until the next round, or until the user reopens a thread
     // from before it; the approval's own notes are open by design.
@@ -114,7 +116,8 @@ public struct ReviewInspector: View {
   }
 
   private func tapped(_ thread: ThreadModel) {
-    if thread.isOutdated {
+    // A thread that is not in the diff opens here instead.
+    if thread.isOutdated || thread.isPlacementPending {
       if opened.contains(thread.id) { opened.remove(thread.id) } else { opened.insert(thread.id) }
     } else {
       select(thread)
@@ -141,7 +144,11 @@ struct InspectorRow: View {
           .truncationMode(.head)
         Spacer(minLength: 0)
         if thread.comment.isDraft { Badge(text: "Draft", color: .secondary) }
-        if let status = thread.anchor?.status, status != .current { Badge(anchor: status) }
+        if thread.isPlacementPending {
+          Badge.notPlacedYet
+        } else if let status = thread.anchor?.status, status != .current {
+          Badge(anchor: status)
+        }
       }
       InlineCodeText(firstLine)
         .font(.callout)
