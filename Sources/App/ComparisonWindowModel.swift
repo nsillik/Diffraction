@@ -252,10 +252,12 @@ final class ComparisonWindowModel {
   /// The sidebar the window shows now.
   var activeSidebar: SidebarModel { commitDiff?.sidebar ?? changesSince?.sidebar ?? sidebar }
 
-  /// Shows the changes since the latest round in place of the review's diff, or goes back to the review.
+  /// Shows the changes since the latest round in place of the review's diff, or goes back to the review. The
+  /// review remembers which, so its next window opens the same way (issue #56).
   func changesSinceToggled() {
     if changesSince != nil {
       changesSince = nil
+      review?.rememberShowsChangesSince(false)
     } else {
       showChangesSince()
     }
@@ -263,7 +265,36 @@ final class ComparisonWindowModel {
   }
 
   func showChangesSince() {
-    guard changesSince == nil, let review, let round = review.rounds.last else { return }
+    guard presentChangesSince(restoring: false) else { return }
+    review?.rememberShowsChangesSince(true)
+  }
+
+  /// Why the window opened on the whole review although it last showed the changes since a round, for the
+  /// banner above the diff. Nil when there is nothing to say.
+  private(set) var changesSinceFallback: String?
+  /// Whether the remembered choice has been applied, which happens once per window.
+  @ObservationIgnored private var hasRestoredChangesSince = false
+
+  /// Opens on the changes since the latest round if the review last showed them, once the diff and the review
+  /// have both loaded (issue #56). A review with no rounds has nothing to compare with, so it stays on the whole
+  /// review; a round with no snapshot does too, and the banner says why.
+  func restoreChangesSinceIfRemembered() {
+    guard !hasRestoredChangesSince, content == .loaded, diff != nil, let review, review.hasLoaded else { return }
+    hasRestoredChangesSince = true
+    guard review.showsChangesSince, changesSince == nil, commitDiff == nil, let round = review.rounds.last else { return }
+    guard round.snapshotTree != nil else {
+      changesSinceFallback = "Opened on the whole review, because round \(round.number) did not record the diff, so there is nothing to compare with."
+      return
+    }
+    presentChangesSince(restoring: true)
+  }
+
+  /// Puts the changes since the latest round on screen. Restoring, a comparison that cannot be shown goes back
+  /// to the whole review and says why, but the review still remembers the choice.
+  @discardableResult
+  private func presentChangesSince(restoring: Bool) -> Bool {
+    guard changesSince == nil, let review, let round = review.rounds.last else { return false }
+    changesSinceFallback = nil
     let model = ChangesSinceModel(round: round, repositoryName: title)
     model.layout = layout
     model.searchText = searchText
@@ -272,8 +303,21 @@ final class ComparisonWindowModel {
       guard let self else { return }
       Task { await self.generatedFileShown(path) }
     }
+    if restoring {
+      model.firstLoadProblem = { [weak self, weak model] problem in
+        guard let self, let model, self.changesSince === model else { return }
+        self.changesSince = nil
+        self.changesSinceFallback = "Opened on the whole review, because the changes since round \(round.number) cannot be shown. \(problem)"
+      }
+    }
     changesSince = model
     model.reload(review: review)
+    return true
+  }
+
+  /// Hides the banner that says why the window opened on the whole review.
+  func changesSinceFallbackDismissed() {
+    changesSinceFallback = nil
   }
 
   /// Compares again after a comparison was given up on for taking too long.
@@ -282,9 +326,10 @@ final class ComparisonWindowModel {
     changesSince.tryAgain(review: review)
   }
 
-  /// Goes back to the review's diff, as when the reader picks a thread to read.
+  /// Goes back to the review's diff, as when the reader picks a thread to read. The review remembers it.
   func showWholeReview() {
     changesSince = nil
+    review?.rememberShowsChangesSince(false)
     activeDiff?.search(searchText)
   }
 
@@ -433,6 +478,7 @@ final class ComparisonWindowModel {
           guard let self else { return }
           Task { await self.lineCommentPathsChanged(paths) }
         }
+        review.snapshotApplied = { [weak self] in self?.restoreChangesSinceIfRemembered() }
         self.review = review
         reviewCreatedContinuation.yield()
         loadViewedMarks(key)
@@ -475,6 +521,7 @@ final class ComparisonWindowModel {
       sidebar.repositoryName = repository.name
       sidebar.update(from: document)
       content = .loaded
+      restoreChangesSinceIfRemembered()
       loadCommits(of: document)
       documentLoadedContinuation.yield()
     } catch let GitError.unsupportedComparison(comparison) {

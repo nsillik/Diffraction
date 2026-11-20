@@ -54,6 +54,9 @@ final class ChangesSinceModel {
   }
 
   @ObservationIgnored private var needsAnotherLoad = false
+  /// Called once, if the first comparison cannot be shown, with why. The window restoring a remembered choice
+  /// then goes back to the whole review (issue #56).
+  @ObservationIgnored var firstLoadProblem: ((String) -> Void)?
   /// The comparisons running now, one after another, and which run that is, so a run given up on never
   /// clears a newer one's state.
   @ObservationIgnored private var loadTask: Task<Void, Never>?
@@ -161,6 +164,7 @@ final class ChangesSinceModel {
         diff = model
       }
       sidebar.update(from: since.document)
+      firstLoadProblem = nil
       // The comparison before the previous one is no longer shown or read, so its scratch folder goes.
       previousScratch = scratch
       scratch = since.scratch
@@ -168,6 +172,10 @@ final class ChangesSinceModel {
       guard !Task.isCancelled, !(error is CancellationError) else { return }
       logger.error("Could not compare with round \(latest.number): \(WindowReviewModel.message(error), privacy: .public)")
       problem = WindowReviewModel.message(error)
+      if let failed = firstLoadProblem {
+        firstLoadProblem = nil
+        failed(WindowReviewModel.message(error))
+      }
     }
   }
 

@@ -234,7 +234,8 @@ enum DevelopmentDriver {
       lines.append("Prompt: \(prompt.replacingOccurrences(of: "\n", with: " / "))")
     case let .approvedQuietly(round)?: lines.append("Footer: Round \(round) approved. Your agent was not told.")
     case let .markedReviewed(round)?: lines.append("Footer: " + SidebarView.markedReviewedText(round: round))
-    case let .checkpointUndone(round)?: lines.append("Footer: " + SidebarView.checkpointUndoneText(round: round))
+    case let .checkpointUndone(round, removed)?:
+      lines.append("Footer: " + SidebarView.checkpointUndoneText(round: round, removedReview: removed))
     case let .failed(message)?: lines.append("Footer: \(message)")
     case nil: lines.append("Footer: nothing sent")
     }

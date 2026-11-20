@@ -187,7 +187,7 @@ GitHub's stricter rule, where any changed line outdates a comment, would have ou
 
 ### Schema
 
-The database has five tables. Milestone 2 created four, and milestone 3 added `agentSessions`. Migration 6 marks approved rounds, and migration 8 marks checkpoints (issue #63).
+The database has five tables. Milestone 2 created four, and milestone 3 added `agentSessions`. Migration 6 marks approved rounds, migration 8 marks checkpoints (issue #63), and migration 9 remembers whether a review's window shows the changes since (issue #56).
 
 | Table | Holds |
 |---|---|
@@ -230,6 +230,9 @@ The code is `ChangesSince` in `Sources/ReviewStore/Snapshots`, and `ChangesSince
 - Scratch folders are kept under a folder for the app's process. Quitting removes it, and a launch removes the folders of processes that are gone, as after a crash (issue #27).
 - A path either round could not keep, such as a binary that changed between display and Send, is not compared. The round's entry is set to the current one, so git never reads the missing object, and the banner lists the path. A collapsed untracked folder is in neither tree, and the banner lists it too.
 - The comparison follows the review's diff: it runs again after each refresh and after each send, always against the latest round. One runs at a time, and changes that arrive meanwhile run one more.
+- The review remembers whether its window shows the changes since or the whole review, in the store (`reviews.showsChangesSince`, migration 9), so the next window for it opens the same way, including one `diffraction .` opens (issue #56). Every switch is remembered: the toggle, ⌥⌘R, Show Whole Review, and picking a thread in the inspector.
+  - A review with no rounds has nothing to compare with, so it opens on the whole review, as before.
+  - A latest round with no snapshot, or a comparison that fails when the window opens, opens on the whole review with a note above the diff saying why, and Dismiss. The choice stays remembered for when there is something to compare.
 - After **Mark as Reviewed**, the latest round is the checkpoint, so the changes since start there (see [Mark as Reviewed](#mark-as-reviewed)).
 - A comparison that takes longer than 20 seconds is cancelled, and the banner says so and offers Try Again beside Show Whole Review (issue #62). It does not compare again by itself until Try Again, which has no limit, since the reader asked for it. Comparisons after a refresh have the limit again once that run finishes. Reading the new sides, writing the snapshot's trees, and git each stop when cancelled, and going back to the whole review cancels a comparison too.
 - The banner names the round and when it was sent, and adds the round's labels: the agent was working, files changed after the user last looked, and paths not compared.

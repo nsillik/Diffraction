@@ -349,8 +349,8 @@ struct SidebarView: View {
                   .help("Take back round \(round), so changes since start from the round before it")
               }
             }
-          case let .checkpointUndone(round)?:
-            Label(Self.checkpointUndoneText(round: round), systemImage: "arrow.uturn.backward")
+          case let .checkpointUndone(round, removedReview)?:
+            Label(Self.checkpointUndoneText(round: round, removedReview: removedReview), systemImage: "arrow.uturn.backward")
           case let .failed(message)?:
             Label(message, systemImage: "exclamationmark.triangle")
           case nil: EmptyView()
@@ -443,8 +443,10 @@ extension SidebarView {
     "Round \(round) marked as reviewed. Nothing was sent, and changes since start here."
   }
 
-  static func checkpointUndoneText(round: Int) -> String {
-    "Round \(round) was undone. Changes since start from the round before it."
+  static func checkpointUndoneText(round: Int, removedReview: Bool = false) -> String {
+    removedReview
+      ? "Round \(round) was undone, and the review it had started was removed."
+      : "Round \(round) was undone. Changes since start from the round before it."
   }
 
   static func pushedText(
@@ -638,6 +640,27 @@ struct DiffDetailView: View {
     } else if let since = model.changesSince {
       ChangesSinceView(
         model: since, showWholeReview: { model.showWholeReview() }, tryAgain: { model.changesSinceTryAgain() })
+    } else if let fallback = model.changesSinceFallback {
+      // The review last showed the changes since a round, which cannot be shown now (issue #56).
+      VStack(spacing: 0) {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+          Label(fallback, systemImage: "info.circle")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+          Spacer(minLength: 8)
+          Button("Dismiss") { model.changesSinceFallbackDismissed() }
+            .help("Hide this note")
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 8)
+        .padding(.vertical, 10)
+        .background(.background)
+        .accessibilityElement(children: .contain)
+        Divider()
+        reviewDiff
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
     } else {
       reviewDiff
     }

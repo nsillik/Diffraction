@@ -153,6 +153,14 @@ extension ReviewStore {
     }
   }
 
+  /// Remembers whether the review's window shows "Changes Since My Review", so the next window for it, such
+  /// as one `diffraction .` opens, does too (issue #56).
+  @concurrent public func setShowsChangesSince(_ shows: Bool, for id: ReviewID) async throws {
+    try await write { db in
+      try Review.find(id).update { $0.showsChangesSince = shows }.execute(db)
+    }
+  }
+
   /// Deletes a review, its comments, and its objects.
   ///
   /// Once the rows are gone the review is deleted. A folder of objects that cannot be removed is logged and
