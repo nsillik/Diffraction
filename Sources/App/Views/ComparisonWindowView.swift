@@ -24,6 +24,7 @@ struct ComparisonWindowView: View {
         deliveryState: model.review?.deliveryState,
         agentWasBusy: model.review?.lastRoundAgentWasBusy == true,
         retryLiveUpdates: { Task { await model.liveUpdatesRetryTapped() } },
+        undoCheckpoint: model.review?.undoableCheckpoint == nil ? nil : { Task { await model.undoMarkAsReviewedTapped() } },
         toggleViewed: { model.viewedToggled($0) },
         matchCounts: model.searchMatchCounts,
         commits: model.commits,
@@ -146,8 +147,12 @@ struct ComparisonWindowView: View {
       // Its own bordered button beside Send, not part of the diff tools' capsule.
       .sharedBackgroundVisibility(.hidden)
       ToolbarItem(placement: .primaryAction) {
-        PrimaryReviewButton(review: model.review, canApprove: model.canApprove) {
-          Task { await model.primaryReviewActionTapped() }
+        // One item, so the ▾ always sits beside the button and both keep their widths (issues #48 and #63).
+        HStack(spacing: 4) {
+          PrimaryReviewButton(review: model.review, canApprove: model.canApprove) {
+            Task { await model.primaryReviewActionTapped() }
+          }
+          ReviewActionsMenu(model: model)
         }
       }
       // Its own bezel in either style. A disabled, plain bordered button would otherwise join the inspector
@@ -192,6 +197,8 @@ struct SidebarView: View {
   /// Whether the agent was working when the last round was sent.
   var agentWasBusy = false
   let retryLiveUpdates: () -> Void
+  /// Takes back the checkpoint the footer reports, while it can be.
+  var undoCheckpoint: (() -> Void)?
   var toggleViewed: (String) -> Void = { _ in }
   /// Each file's search matches, by path, while a search is on.
   var matchCounts: [String: FileMatchCount] = [:]
@@ -332,6 +339,18 @@ struct SidebarView: View {
               systemImage: "doc.on.clipboard")
           case let .approvedQuietly(round)?:
             Label("Round \(round) approved. Your agent was not told.", systemImage: "checkmark.seal")
+          case let .markedReviewed(round)?:
+            HStack(alignment: .firstTextBaseline) {
+              Label(Self.markedReviewedText(round: round), systemImage: "flag")
+              Spacer(minLength: 4)
+              if let undoCheckpoint {
+                Button("Undo", action: undoCheckpoint)
+                  .buttonStyle(.link)
+                  .help("Take back round \(round), so changes since start from the round before it")
+              }
+            }
+          case let .checkpointUndone(round)?:
+            Label(Self.checkpointUndoneText(round: round), systemImage: "arrow.uturn.backward")
           case let .failed(message)?:
             Label(message, systemImage: "exclamationmark.triangle")
           case nil: EmptyView()
@@ -419,6 +438,15 @@ struct TreeRow<Row: View>: View {
 }
 
 extension SidebarView {
+  /// The footer after Mark as Reviewed (issue #63).
+  static func markedReviewedText(round: Int) -> String {
+    "Round \(round) marked as reviewed. Nothing was sent, and changes since start here."
+  }
+
+  static func checkpointUndoneText(round: Int) -> String {
+    "Round \(round) was undone. Changes since start from the round before it."
+  }
+
   static func pushedText(
     round: Int, session: String, state: WindowReviewModel.DeliveryState?, agentWasBusy: Bool = false,
     approval: Bool = false, again: Bool = false
@@ -761,7 +789,10 @@ struct ChangesSinceView: View {
 
   private var title: String {
     let time = model.round.sentAt.formatted(.dateTime.hour().minute())
-    return "Changes since round \(model.round.number), sent at \(time)"
+    // A checkpoint was not sent: the user marked the code reviewed (issue #63).
+    return model.round.checkpoint
+      ? "Changes since round \(model.round.number), marked reviewed at \(time)"
+      : "Changes since round \(model.round.number), sent at \(time)"
   }
 
   @ViewBuilder private var content: some View {
@@ -775,7 +806,9 @@ struct ChangesSinceView: View {
       if diff.document.files.isEmpty {
         ContentUnavailableView(
           "No Changes Since Round \(model.round.number)", systemImage: "checkmark.circle",
-          description: Text("The code is as it was when you sent the review."))
+          description: Text(
+            model.round.checkpoint
+              ? "The code is as it was when you marked it reviewed." : "The code is as it was when you sent the review."))
       } else {
         DiffView(model: diff)
       }
@@ -875,6 +908,48 @@ struct PrimaryReviewButton: View {
 
   var body: some View {
     PrimaryReviewButtonFace(isApprove: isApprove, isEnabled: isEnabled, help: help, action: action)
+  }
+}
+
+/// The ▾ beside Send to Agent and Approve: the review actions that are otherwise only in the Review menu
+/// (issue #63). It works whatever the button says, and while Send waits for the agent.
+struct ReviewActionsMenu: View {
+  let model: ComparisonWindowModel
+
+  var body: some View {
+    let review = model.review
+    let approves = review?.hasFeedback != true
+    let isProminent = approves ? model.canApprove : review?.canSend == true
+    let menu = Menu {
+      Button("Send Again") { Task { await model.sendAgainTapped() } }
+        .disabled(review?.canSendAgain != true)
+      if !approves, model.canApprove {
+        Button("Approve With Note") { Task { await model.approveTapped() } }
+      }
+      Button("Approve Without Notifying") { Task { await model.approveTapped(notifies: false) } }
+        .disabled(!model.canApprove)
+      Divider()
+      Button("Mark as Reviewed") { Task { await model.markAsReviewedTapped() } }
+        .disabled(review?.canMarkReviewed != true)
+      if review?.undoableCheckpoint != nil {
+        Button("Undo Mark as Reviewed") { Task { await model.undoMarkAsReviewedTapped() } }
+      }
+    } label: {
+      Image(systemName: "chevron.down")
+        .imageScale(.small)
+    }
+    .menuIndicator(.hidden)
+    .menuStyle(.button)
+    .fixedSize()
+    .disabled(review == nil)
+    .help("More review actions: Send Again, Approve With Note, Approve Without Notifying, and Mark as Reviewed")
+    .accessibilityLabel("More review actions")
+    // It matches the button beside it: prominent when that is, plain bordered otherwise.
+    if isProminent {
+      menu.buttonStyle(.borderedProminent)
+    } else {
+      menu.buttonStyle(.bordered)
+    }
   }
 }
 

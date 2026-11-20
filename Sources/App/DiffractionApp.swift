@@ -299,6 +299,13 @@ struct DiffractionCommands: Commands {
       }
       Button("Approve Without Notifying") { Task { await model?.approveTapped(notifies: false) } }
         .disabled(model?.canApprove != true)
+      // A checkpoint: changes since start here, and the agent is told nothing (issue #63).
+      Button("Mark as Reviewed") { Task { await model?.markAsReviewedTapped() } }
+        .keyboardShortcut("k", modifiers: [.command, .option])
+        .disabled(model?.review?.canMarkReviewed != true)
+      if model?.review?.undoableCheckpoint != nil {
+        Button("Undo Mark as Reviewed") { Task { await model?.undoMarkAsReviewedTapped() } }
+      }
       Button("Choose Agent Session…") { Task { await model?.review?.chooseSessionTapped() } }
         .disabled(model?.review?.review == nil)
     }

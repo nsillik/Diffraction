@@ -187,12 +187,12 @@ GitHub's stricter rule, where any changed line outdates a comment, would have ou
 
 ### Schema
 
-The database has five tables. Milestone 2 created four, and milestone 3 added `agentSessions`. Migration 6 marks approved rounds.
+The database has five tables. Milestone 2 created four, and milestone 3 added `agentSessions`. Migration 6 marks approved rounds, and migration 8 marks checkpoints (issue #63).
 
 | Table | Holds |
 |---|---|
 | `reviews` | The common directory, the worktree, the comparison's symbolic spec, the pinned base, the object format, and when the review was closed, if it was. |
-| `rounds` | Each send: its number, time, and HEAD, its snapshot tree, how it was delivered and to which session, which agent session picked it up and when, the labels in [Consistency](#consistency), and whether it approved the changes. |
+| `rounds` | Each send: its number, time, and HEAD, its snapshot tree, how it was delivered and to which session, which agent session picked it up and when, the labels in [Consistency](#consistency), and whether it approved the changes or is a checkpoint. |
 | `comments` | A thread's first comment: scope, path, side, line range, quoted lines, file version, body, status, author, and the round it was sent in. |
 | `replies` | Later messages in a thread, by the user or an agent. |
 | `agentSessions` | Each Claude Code session Diffraction has heard from, with the socket and configuration folder it reported. |
@@ -230,7 +230,8 @@ The code is `ChangesSince` in `Sources/ReviewStore/Snapshots`, and `ChangesSince
 - Scratch folders are kept under a folder for the app's process. Quitting removes it, and a launch removes the folders of processes that are gone, as after a crash (issue #27).
 - A path either round could not keep, such as a binary that changed between display and Send, is not compared. The round's entry is set to the current one, so git never reads the missing object, and the banner lists the path. A collapsed untracked folder is in neither tree, and the banner lists it too.
 - The comparison follows the review's diff: it runs again after each refresh and after each send, always against the latest round. One runs at a time, and changes that arrive meanwhile run one more.
-- A comparison that takes longer than 20 seconds is cancelled, and the banner says so and offers Try Again beside Show Whole Review (issue #62). It does not compare again by itself until Try Again, which has no limit, since the reader asked for it. Later comparisons, after a refresh, have the limit again. Reading the new sides, writing the snapshot's trees, and git each stop when cancelled, and going back to the whole review cancels a comparison too.
+- After **Mark as Reviewed**, the latest round is the checkpoint, so the changes since start there (see [Mark as Reviewed](#mark-as-reviewed)).
+- A comparison that takes longer than 20 seconds is cancelled, and the banner says so and offers Try Again beside Show Whole Review (issue #62). It does not compare again by itself until Try Again, which has no limit, since the reader asked for it. Comparisons after a refresh have the limit again once that run finishes. Reading the new sides, writing the snapshot's trees, and git each stop when cancelled, and going back to the whole review cancels a comparison too.
 - The banner names the round and when it was sent, and adds the round's labels: the agent was working, files changed after the user last looked, and paths not compared.
 - The sidebar lists the changed files. Picking a thread in the inspector goes back to the review.
 - Comments go on the new side, which is the review's new side, so a comment written here is a comment on the review's diff and shows in both. A line removed since the round cannot take one, and says why (see [user experience](ux.md#comments-in-other-diffs)).
@@ -317,6 +318,7 @@ The MCP server and the CLI offer the same operations.
 These tools are a starting point, tested by a spike on 2026-11-15 (see `nsillik-tmp/spikes/mcp-library/FINDINGS.md`).
 
 - `show_review` with no id returns the newest review with open comments on the current worktree.
+- After **Mark as Reviewed**, `show_review` and `diffraction review show` add "Round 3 · Checkpoint: the user reviewed up to here and asked for nothing", and the JSON has `checkpoint_round`, until the next round is sent. Its `round` is the latest round that was sent, which is the one the agent picks up. The tool's description says what a checkpoint means (issue #63).
 - Reading a review, or one of its threads, marks it "picked up" and records the agent's session id. An approval's note points the agent at one thread, so reading that thread counts.
 - Each thread says who wrote its latest message, as `latest_from`. When the user replied last, `show_review` and `show_thread` say so above the comment and label that reply "latest", so the agent answers it rather than the first comment.
 - An approved review says so, as `approved_round`, and tells the agent there is nothing to do when no comment is open.
@@ -380,6 +382,7 @@ Review r1 has 6 open comments on your changes in this worktree. Read it with the
 If the diffraction tools are not available, use the CLI: `diffraction review show r1`, then `diffraction reply <comment-id> --addressed "<summary>"`.
 ```
 
+- The first send after **Mark as Reviewed** adds a paragraph after the first sentence: "The user had already reviewed the code as it was at round 3, and marked it reviewed without sending anything, so these comments are about what changed after it." It names the latest checkpoint since the last send, and Send Again repeats it with its round (issue #63).
 - The first sentence counters Claude Code's framing of a pushed message as coming from another session.
 - In three live runs on Haiku, the agent handled all six test comments with no further prompting.
 - On a comment that asked a question, every run left the code alone and replied without marking it addressed.
@@ -405,6 +408,7 @@ The comment store and CLI are the same for all three targets.
 - Sending closes a round in one transaction: it records the time and HEAD, and the draft comments join it. HEAD is read at send, since the agent may have committed since the window loaded. Milestone 3 adds the round's snapshot (see [Snapshots](#snapshots)).
 - While a send is in flight the button is disabled, so a double press cannot make an empty second round.
 - Typed comments that are not saved are not drafts, so a send would leave them out. Every send and approval asks first: the toolbar's button, ⌥⌘S, Send Again, Approve With Note, and Approve Without Notifying (issue #61).
+  - Mark as Reviewed asks too, with **Mark Anyway** (issue #63).
   - Unsaved means a new comment's composer with text, a reply with text, an edit whose text differs from the comment, or text kept from a composer closed with Escape. Those of other windows on the same review count too.
   - A sheet on the window says how many and where, one a line, such as "A reply in c4" and "A new comment on Foo.swift, line 12". It offers **Send Anyway** (or **Approve Anyway**) and **Cancel**, the default, so Return and Escape never send.
   - Going ahead keeps their text where it is. Cancel scrolls to the first and puts the keys in it, and a closed comment's composer opens again with its text.
@@ -438,6 +442,19 @@ The user reviewed your changes up to commit 809d37f4ad58 and the uncommitted cha
 - With several notes: "They left notes, c2 and c3. Read them with the diffraction MCP tool show_review (review_id "r1"), do what they say, then reply to each with addressed: true. If the tools are not available, use `diffraction review show r1`."
 
 A real Claude Code 2.1.326 session on Haiku ran the whole loop on 2026-11-17, in a throwaway repository, with every push to its own socket.
+
+### Mark as Reviewed
+
+The user decided on 2026-11-19 how to follow changes from a point without telling the agent, such as after reviewing code someone else already reviewed (issue #63).
+
+- **Mark as Reviewed** closes a round of its own kind, a checkpoint, with the snapshot of the diff on screen, as Send and Approve do. Nothing is pushed or copied, and it is not an approval.
+- It is in the ▾ beside the toolbar's Send to Agent or Approve, and in the Review menu (⌥⌘K). The ▾ also holds the actions that were only in the menu: Send Again, Approve With Note, and Approve Without Notifying. It works whatever the button says, and while Send waits for the agent.
+- Changes since start from the checkpoint. In Changes Since, which shows at once, the diff is empty until the agent edits again; the banner says "marked reviewed at" in place of "sent at".
+- Open threads stay open and drafts stay drafts, with no comment joining the round, so the next send takes them. A reply waiting to be sent still waits. It starts a review if the comparison has none, as Approve does.
+- It is not sent, so the agent's turn is unchanged: "waiting for the agent", Send Again, the delivery state, and pickup all follow the latest round that was sent.
+- The inspector's round history shows "Round 3, Checkpoint" with "Checkpoint: you reviewed up to here and asked for nothing". The footer says "Round 3 marked as reviewed. Nothing was sent, and changes since start here", with Undo.
+- **Undo**, in the footer, the ▾, and the Review menu, takes the checkpoint back while it is the latest round and no comment, reply, edit, or status change has happened since. The store checks the same, so a relaunch in between changes nothing. The snapshot's objects stay in the review's folder, unreferenced.
+- Unsaved comments warn first, with **Mark Anyway** (issue #61). Comments on code before a checkpoint are not supported.
 
 | Step | Result |
 |---|---|

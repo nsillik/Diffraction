@@ -10,6 +10,9 @@ public enum Render {
     if let approved = report.approvedRound {
       out += "- Approved: the user approved your changes in round \(approved), with no further changes requested.\n"
     }
+    if let checkpoint = report.checkpointRound {
+      out += "- Round \(checkpoint) · Checkpoint: the user reviewed up to here and asked for nothing.\n"
+    }
     out += "- Open: \(list(report.open))"
     if !report.addressed.isEmpty { out += " · Addressed, waiting for the user: \(list(report.addressed))" }
     if !report.resolved.isEmpty { out += " · Resolved: \(list(report.resolved))" }

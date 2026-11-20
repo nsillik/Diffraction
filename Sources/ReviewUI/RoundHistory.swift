@@ -16,14 +16,17 @@ public struct RoundSummary: Identifiable, Hashable, Sendable {
   public var notes: [String]
   /// Whether the user approved the changes with this round. Its comments, if any, are the approval's notes.
   public var approved: Bool
+  /// Whether the user marked the code reviewed with this round: a checkpoint that sent nothing (issue #63).
+  public var checkpoint: Bool
   /// The round in the store, to tell its comments from others.
   public var roundID: RoundID?
 
   public init(
     number: Int, sentAt: Date, delivery: String, pickedUp: String? = nil, commentCount: Int = 0, notes: [String] = [],
-    approved: Bool = false, roundID: RoundID? = nil
+    approved: Bool = false, checkpoint: Bool = false, roundID: RoundID? = nil
   ) {
     self.approved = approved
+    self.checkpoint = checkpoint
     self.roundID = roundID
     self.number = number
     self.sentAt = sentAt
@@ -43,7 +46,10 @@ struct RoundRow: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 3) {
       HStack(alignment: .firstTextBaseline) {
-        if round.approved {
+        if round.checkpoint {
+          Label("Round \(round.number), Checkpoint", systemImage: "flag")
+            .font(.callout.weight(.semibold))
+        } else if round.approved {
           Label("Round \(round.number), Approved", systemImage: "checkmark.seal")
             .font(.callout.weight(.semibold))
         } else {
@@ -70,6 +76,7 @@ struct RoundRow: View {
   }
 
   private var details: String {
+    guard !round.checkpoint else { return "Checkpoint: you reviewed up to here and asked for nothing" }
     let comments =
       switch (round.commentCount, round.approved) {
       case (0, true): "No changes requested"

@@ -90,13 +90,16 @@ import SQLiteData
   /// Whether the user approved the changes with this round, rather than asking for more (see
   /// docs/agentic-features.md, "Approving").
   public var approved: Bool = false
+  /// Whether the user marked the code reviewed with this round, a checkpoint: nothing was sent, no comment
+  /// joined it, and the changes since are compared with it (issue #63).
+  public var checkpoint: Bool = false
 
   public init(
     id: RoundID, reviewID: ReviewID, number: Int, sentAt: Date, headCommit: String? = nil,
     snapshotTree: String? = nil, pickedUpAt: Date? = nil, pickedUpBy: String? = nil, delivery: Delivery? = nil,
     deliveredTo: String? = nil, agentBusy: Bool? = nil, contentNotKept: [String] = [],
     changedAfterViewing: [String] = [], changedAfterViewingUnknown: Bool = false, snapshotProblem: String? = nil,
-    approved: Bool = false
+    approved: Bool = false, checkpoint: Bool = false
   ) {
     self.id = id
     self.reviewID = reviewID
@@ -114,7 +117,13 @@ import SQLiteData
     self.changedAfterViewingUnknown = changedAfterViewingUnknown
     self.snapshotProblem = snapshotProblem
     self.approved = approved
+    self.checkpoint = checkpoint
   }
+}
+
+extension [Round] {
+  /// The latest round the agent was sent, leaving out checkpoints, which tell it nothing.
+  public var latestSent: Round? { last { !$0.checkpoint } }
 }
 
 /// A Claude Code session that Diffraction has heard from: through the CLI handoff, or when it read a review.

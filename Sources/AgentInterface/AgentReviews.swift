@@ -41,9 +41,11 @@ public struct AgentReviews: Sendable {
     let round = try await call { try await store.markPickedUp(review.id, by: session) }
     let context = await CodeContext.load(for: review, threads: threads, git: git, store: store)
     let others = try await openReviews(in: store).filter { $0.review.id != review.id }.map(\.review.id.description)
+    let rounds = try await call { try await store.rounds(of: review.id) }
     return ReviewReport(
       review: review, round: round?.number ?? 0, approvedRound: Self.standingApproval(round, threads: threads),
-      threads: threads.map { context.report($0) }, otherOpenReviews: others)
+      checkpointRound: AgentPrompt.checkpoint(before: nil, in: rounds), threads: threads.map { context.report($0) },
+      otherOpenReviews: others)
   }
 
   /// The latest round's number if it approved the changes and the approval still stands: every open thread
@@ -79,7 +81,7 @@ public struct AgentReviews: Sendable {
       let rounds = try await call { try await store.rounds(of: review.id) }
       let sent = threads.filter { !$0.comment.isDraft }
       let summary = ReviewSummary(
-        review: review, threads: threads, approved: Self.standingApproval(rounds.last, threads: sent) != nil)
+        review: review, threads: threads, approved: Self.standingApproval(rounds.latestSent, threads: sent) != nil)
       if all || (summary.open > 0 && review.closedAt == nil) { summaries.append(summary) }
     }
     return summaries

@@ -12,19 +12,26 @@ public struct ReviewReport: Encodable, Sendable, Equatable {
   /// The round in which the user approved the changes, if the latest round is an approval. Nothing more was
   /// asked for then, beyond a note sent with it.
   public var approvedRound: Int?
+  /// The latest checkpoint, if the user marked the code reviewed after the latest round they sent: they had
+  /// reviewed the code as it was then and asked for nothing (issue #63).
+  public var checkpointRound: Int?
   public var open: [String]
   public var addressed: [String]
   public var resolved: [String]
   public var threads: [ThreadReport]
   public var otherOpenReviews: [String]
 
-  init(review: Review, round: Int, approvedRound: Int? = nil, threads: [ThreadReport], otherOpenReviews: [String]) {
+  init(
+    review: Review, round: Int, approvedRound: Int? = nil, checkpointRound: Int? = nil, threads: [ThreadReport],
+    otherOpenReviews: [String]
+  ) {
     id = review.id.description
     worktree = review.worktree
     comparison = review.parsedComparison?.title ?? review.comparison
     base = review.base
     self.round = round
     self.approvedRound = approvedRound
+    self.checkpointRound = checkpointRound
     open = threads.filter { $0.status == "open" }.map(\.id)
     addressed = threads.filter { $0.status == "addressed" }.map(\.id)
     resolved = threads.filter { $0.status == "resolved" }.map(\.id)
@@ -35,6 +42,7 @@ public struct ReviewReport: Encodable, Sendable, Equatable {
   enum CodingKeys: String, CodingKey {
     case id, worktree, comparison, base, round, open, addressed, resolved, threads
     case approvedRound = "approved_round"
+    case checkpointRound = "checkpoint_round"
     case otherOpenReviews = "other_open_reviews"
   }
 }
