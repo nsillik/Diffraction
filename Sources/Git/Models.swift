@@ -52,6 +52,9 @@ public struct Repository: Hashable, Sendable {
   /// Generated files and lockfiles the reader chose to see, by path. Every other one is collapsed to its
   /// counts (see ``GeneratedFiles``).
   public var shownGeneratedPaths: Set<String> = []
+  /// Folders of Git LFS content read before the local LFS store: a review's copies of the images its rounds
+  /// recorded, by oid (see ``LFSStore``). Nothing is ever written to the local store.
+  public var lfsObjectDirectories: [String] = []
 
   public init(
     topLevel: String,

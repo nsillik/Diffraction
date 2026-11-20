@@ -14,6 +14,9 @@ public struct SnapshotRequest: Sendable {
   /// The review's object folder.
   public var objectDirectory: URL
   public var format: ObjectFormat
+  /// Whether each Git LFS image's content is copied beside the object folder, so the round keeps it (issue
+  /// #71). The snapshot of the code now, which the changes since a round make in a scratch folder, needs none.
+  public var keepsLFSContent = true
 
   public init(
     document: DiffDocument, repository: Repository, texts: [String: FileContent], objectDirectory: URL,
@@ -96,6 +99,7 @@ public enum RoundSnapshot {
       }
       // A comparison that is given up on stops here, before writing anything more.
       try Task.checkCancellation()
+      if request.keepsLFSContent { try await keepLFSImages(request, git: git) }
       let writer = SnapshotWriter(objects: objects, directory: request.objectDirectory, format: request.format) { ids in
         try await reader.contents(of: ids)
       }
@@ -139,12 +143,49 @@ public enum RoundSnapshot {
         content = .existing
       } else if case .text = file.content {
         content = request.texts[new.path].map { .bytes($0.storedBytes) } ?? .notKept
+      } else if case let .lfs(_, pointer?) = file.content, GitHash.blobID(pointer.bytes, like: blob) == blob {
+        // The blob is the pointer, which is all git keeps. The content is copied separately.
+        content = .bytes(pointer.bytes)
       } else {
         content = await store(file, blob) ? .existing : .notKept
       }
       changes.append(.file(path: new.path, mode: new.mode, id: blob, content: content))
     }
     return changes
+  }
+
+  /// Copies the content of each Git LFS image's new side beside the review's object folder, by oid, one at a
+  /// time and at most ``ImageLimits/fileBytes`` each, so the changes since this round can show it after the
+  /// working file changes or the local LFS store is pruned (issue #71). Content already there is not copied
+  /// again. One that cannot be read, such as one not downloaded, is skipped; the image then says so.
+  static func keepLFSImages(_ request: SnapshotRequest, git: Git) async throws {
+    let directory = LFSStore.reviewDirectory(forObjectDirectory: request.objectDirectory.path)
+    for file in request.document.files where file.imageFormat != nil {
+      try Task.checkCancellation()
+      guard case let .lfs(_, pointer?) = file.content, let new = file.new else { continue }
+      let destination = LFSStore.path(of: pointer, in: directory)
+      if FileManager.default.fileExists(atPath: destination) { continue }
+      guard
+        let data = try? await git.lfsContent(
+          pointer, path: new.path, isWorkingTreeSide: request.document.comparison.head == .workingTree,
+          in: request.repository)
+      else { continue }
+      try? writeAtomically(data, to: destination)
+    }
+  }
+
+  /// Writes a file beside its place and renames it there, read-only, so a reader never sees half of it.
+  static func writeAtomically(_ data: Data, to path: String) throws {
+    let folder = (path as NSString).deletingLastPathComponent
+    try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    let temporary = folder + "/tmp_lfs_\(UUID().uuidString)"
+    guard FileManager.default.createFile(atPath: temporary, contents: data, attributes: [.posixPermissions: 0o444]) else {
+      throw CocoaError(.fileWriteUnknown)
+    }
+    if rename(temporary, path) != 0 {
+      unlink(temporary)
+      throw CocoaError(.fileWriteUnknown)
+    }
   }
 
   /// A binary or oversized new side: from disk for the working tree, if it still hashes to what was shown, or

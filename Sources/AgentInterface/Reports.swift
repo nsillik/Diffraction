@@ -60,13 +60,16 @@ public struct ThreadReport: Encodable, Sendable, Equatable {
   public var quotedLines: [String]?
   public var codeNow: CodeNow?
   public var diffContext: [DiffLine]?
+  /// For a file comment on a file the diff does not show as text, what the file is, such as "A PNG image
+  /// stored in Git LFS, 12 KB (sha256 a003639), was 10 KB (sha256 5f2c1e0)." (issue #71).
+  public var file: String?
   public var replies: [ReplyReport]
   /// Who wrote the thread's latest message, `user` or `agent`. When it is the user, that message is the one
   /// to answer.
   public var latestFrom: String
 
   enum CodingKeys: String, CodingKey {
-    case id, scope, path, side, lines, status, comment, replies
+    case id, scope, path, side, lines, status, comment, replies, file
     case latestFrom = "latest_from"
     case quotedLines = "quoted_lines"
     case codeNow = "code_now"
@@ -216,11 +219,27 @@ struct CodeContext: Sendable {
       codeNow: nil, diffContext: nil,
       replies: thread.replies.map { ReplyReport(author: $0.author.rawValue, body: $0.body) },
       latestFrom: (thread.replies.last?.author ?? comment.author).rawValue)
+    if comment.scope == .file, let path = comment.path, let file = document?.files.first(where: { $0.path == path }) {
+      report.file = Self.describe(file)
+    }
     guard comment.scope == .line else { return report }
     let (now, context) = place(comment)
     report.codeNow = now
     report.diffContext = context
     return report
+  }
+
+  /// What a file is, when the diff does not show it as text: for now, a file stored in Git LFS, whose pointer
+  /// text would tell the agent nothing.
+  static func describe(_ file: DiffFile) -> String? {
+    guard case let .lfs(old, new) = file.content else { return nil }
+    let bytes = { (count: Int) in ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file) }
+    let kind = file.imageFormat.map { "A \($0.rawValue.uppercased()) image" } ?? "A file"
+    var text = "\(kind) stored in Git LFS"
+    if let new { text += ", \(bytes(new.size)) (sha256 \(new.shortOID))" } else { text += ", deleted" }
+    if let old, old != new { text += ", was \(bytes(old.size)) (sha256 \(old.shortOID))" }
+    if old == nil { text += ", added" }
+    return text + "."
   }
 
   /// Where a line comment's code is now, and the diff around it.

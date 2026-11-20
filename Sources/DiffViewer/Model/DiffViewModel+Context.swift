@@ -36,6 +36,8 @@ nonisolated public enum ContextExpansion: Hashable, Sendable {
 nonisolated public enum RowButton: Hashable, Sendable {
   case expand(ContextExpansion)
   case showDiff
+  /// Shows a Git LFS file's pointers as a text diff, as Show Diff does for a generated file.
+  case showPointerDiff
   /// Opens an image file in the image diff.
   case showImage
 
@@ -43,20 +45,31 @@ nonisolated public enum RowButton: Hashable, Sendable {
     switch self {
     case let .expand(expansion): expansion.shortTitle
     case .showDiff: "Show Diff"
+    case .showPointerDiff: "Show Pointer Diff"
     case .showImage: "Show Image"
     }
   }
 }
 
 extension DiffViewModel {
-  /// Whether a row is a generated file's notice, which Show Diff opens.
+  /// Whether a row is the notice of a file shown collapsed, whose text diff Show Diff opens: a generated file,
+  /// or a Git LFS file that is not an image, whose pointers' diff Show Pointer Diff opens.
   public func isGeneratedNotice(_ index: Int) -> Bool {
     guard document.rows.indices.contains(index), document.rows[index].kind == .notice else { return false }
-    if case .generated = document.files[document.rows[index].fileIndex].content { return true }
+    let file = document.files[document.rows[index].fileIndex]
+    if case .generated = file.content { return true }
+    if case .lfs = file.content, file.imageFormat == nil { return true }
     return false
   }
 
-  /// Asks the window to show a generated file's diff, as its Show Diff button does. The window reloads with
+  /// Whether a row is the notice of a Git LFS file that is not an image.
+  public func isLFSNotice(_ index: Int) -> Bool {
+    guard isGeneratedNotice(index) else { return false }
+    if case .lfs = document.files[document.rows[index].fileIndex].content { return true }
+    return false
+  }
+
+  /// Asks the window to show a collapsed file's diff, as its Show Diff button does. The window reloads with
   /// the file shown, and it stays shown across refreshes.
   public func showGeneratedFile(row index: Int) {
     guard isGeneratedNotice(index) else { return }

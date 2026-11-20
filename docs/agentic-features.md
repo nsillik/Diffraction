@@ -286,6 +286,7 @@ A spike on 2026-11-15 proved the storage design and settled these rules (see `ns
 - The file content recorded for each comment is written into the same directory, for both sides.
 - Deleting a review deletes its directory. Git's garbage collection never runs on it.
 - Binary files are read from disk at send and kept only if they still match what was displayed. Otherwise the round records "content not kept".
+- A file in Git LFS keeps its pointer as its blob, and an LFS image's content is copied beside the review's object folder by oid, so the changes since the round can show it after the store is pruned (see [tech stack](tech-stack.md#git-lfs), issue #71).
 
 Sending costs 40 to 72 ms for 20 changed files in the spike's prototype, whatever the size of the repo.
 

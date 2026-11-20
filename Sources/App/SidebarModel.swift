@@ -40,12 +40,13 @@ struct SidebarFile: Identifiable, Hashable {
     switch file.content {
     case .text:
       self.counts = counts
-    case .binary: kind = "Binary"
+    case .binary: kind = file.imageFormat == nil ? "Binary" : "Image"
     case .tooLarge: kind = "Too large"
     case .untrackedDirectory: kind = "Folder"
     case .unmerged: kind = "Conflict"
     case .submodule: kind = "Submodule"
     case .unavailable: kind = "Not local"
+    case .lfs: kind = file.imageFormat == nil ? "LFS" : "Image"
     case let .generated(added, removed):
       self.counts = LineCounts(added: added, removed: removed)
       kind = "Generated"

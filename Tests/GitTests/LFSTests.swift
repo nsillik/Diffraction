@@ -30,12 +30,22 @@ import Testing
     let marker = NSTemporaryDirectory() + "lfs-ran-\(UUID().uuidString)"
     let repo = try await repositoryWithModifiedLFSFile(filter: "touch '\(marker)'; exit 1")
 
-    let (document, contents) = try await repo.loadChecked()
+    // The file is in LFS, so it shows by its content (issue #71); asked for, its pointers' diff shows.
+    let (document, _) = try await repo.loadChecked()
+    guard case let .lfs(oldPointer?, newPointer?) = document.file("big.bin")?.content else {
+      Issue.record("big.bin is not an LFS file: \(String(describing: document.file("big.bin")?.content))")
+      return
+    }
+    #expect(oldPointer.size == 50_000 && newPointer.size == 60_000)
 
+    var shown = try await repo.locate()
+    shown.shownGeneratedPaths = ["big.bin"]
+    let asText = try await repo.expectRepositoryUnchanged { try await repo.git.loadDocument(.workingTree, in: shown) }
+    let contents = try await repo.loadContents(of: asText)
     #expect(!FileManager.default.fileExists(atPath: marker))
-    let file = try #require(document.file("big.bin"))
-    let old = try #require(document.lines("big.bin", .old, in: contents))
-    let new = try #require(document.lines("big.bin", .new, in: contents))
+    let file = try #require(asText.file("big.bin"))
+    let old = try #require(asText.lines("big.bin", .old, in: contents))
+    let new = try #require(asText.lines("big.bin", .new, in: contents))
     #expect(old.first == "version https://git-lfs.github.com/spec/v1")
     #expect(old.last == "size 50000")
     #expect(new.last == "size 60000")
@@ -60,12 +70,16 @@ import Testing
     }
     #expect(storedObjects() == 0)
 
-    let (document, contents) = try await repo.loadChecked()
+    let (document, _) = try await repo.loadChecked()
 
     #expect(storedObjects() == 0)
     // Our pointer matches the one git-lfs makes.
     let pointer = try await repo.run("cat-file", "blob", "HEAD:big.bin")
-    #expect(document.lines("big.bin", .old, in: contents)?.joined(separator: "\n") == pointer)
+    guard case let .lfs(old?, _) = document.file("big.bin")?.content else {
+      Issue.record("big.bin is not an LFS file")
+      return
+    }
+    #expect(String(decoding: old.bytes, as: UTF8.self) == pointer + "\n")
 
     // Proof that the check works: plain `diff-index -p` through the real filter does write.
     _ = try await repo.run("diff-index", "-p", "HEAD")

@@ -481,7 +481,7 @@ final class DiffDocumentView: NSView {
       content.buttons = model.expansions(forCollapsedRow: index).map(RowButton.expand)
     case .notice:
       content.label = noticeLabel(document.files[row.fileIndex])
-      if model.isGeneratedNotice(index) { content.buttons = [.showDiff] }
+      if model.isGeneratedNotice(index) { content.buttons = [model.isLFSNotice(index) ? .showPointerDiff : .showDiff] }
       if model.isImageNotice(index) { content.buttons = [.showImage] }
     case .fileHeader:
       break
@@ -624,6 +624,11 @@ final class DiffDocumentView: NSView {
       let counts = [added > 0 ? "+\(added.formatted())" : nil, removed > 0 ? "\u{2212}\(removed.formatted())" : nil]
       return "Generated file, collapsed: " + (counts.compactMap { $0 }.joined(separator: " ").nonEmpty ?? "no changed lines")
     case .unmerged: return "Unresolved merge conflict. Resolve it to see the staged change."
+    case let .lfs(old, new):
+      if let format = file.imageFormat { return "\(format.rawValue.uppercased()) image in Git LFS." }
+      func describe(_ pointer: LFSPointer) -> String { "\(bytes(pointer.size)) (\(pointer.shortOID))" }
+      let sides = [old, new].compactMap { $0 }.map(describe).joined(separator: " \u{2192} ")
+      return "Stored in Git LFS: \(sides)."
     case .text: return ""
     }
   }

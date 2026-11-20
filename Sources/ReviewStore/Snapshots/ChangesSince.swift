@@ -210,6 +210,7 @@ extension ChangesSince {
     let scratch = try ScratchObjects()
     var now = request.current
     now.objectDirectory = scratch.directory
+    now.keepsLFSContent = false
     let current = try await RoundSnapshot.capture(now, git: git)
     try Task.checkCancellation()
     var repository = request.current.repository

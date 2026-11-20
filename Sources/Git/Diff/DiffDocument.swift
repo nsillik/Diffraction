@@ -259,6 +259,10 @@ public struct DiffFile: Hashable, Sendable, Identifiable {
     /// A generated file or a lockfile, such as `package-lock.json` or a file marked `linguist-generated`,
     /// collapsed to its counts until the reader asks to see its diff (see ``GeneratedFiles``).
     case generated(added: Int, removed: Int)
+    /// A file stored in Git LFS, whose blobs are pointers to its content (issue #71). A side is nil where the
+    /// file has none. An image opens in the image diff with its real content; another file can show its
+    /// pointers' text diff, as a generated file shows its diff.
+    case lfs(old: LFSPointer?, new: LFSPointer?)
   }
 }
 

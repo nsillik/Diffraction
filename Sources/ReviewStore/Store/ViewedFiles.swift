@@ -34,6 +34,8 @@ extension ViewedFile {
       case .unmerged: "unmerged"
       case .submodule: "submodule"
       case .unavailable: "unavailable"
+      // The blobs are the pointers, which name the content, so they already mark a new version.
+      case .lfs: "lfs"
       }
     return "\(side(file.old))|\(side(file.new))|\(content)"
   }

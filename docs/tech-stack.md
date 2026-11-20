@@ -612,7 +612,7 @@ The parser and model must handle these cases:
 - Mode changes.
 - Symlinks.
 - Submodules.
-- Git LFS pointer files.
+- Git LFS pointer files, shown by their content (see [Git LFS](#git-lfs)).
 - Text that is not UTF-8.
 - CRLF line endings.
 
@@ -636,6 +636,25 @@ The parser and model must handle these cases:
 - The pointer-only filter is `diffraction lfs-pointer-filter`, a hidden mode of the CLI.
 - The app points git at the CLI inside its own bundle, and the CLI points git at itself. No helper or interpreter is needed, and the code is signed with the app.
 - Without the CLI, the LFS filter is replaced with one that fails, so git reports an error instead of writing.
+
+### Git LFS
+
+A file in Git LFS is a small pointer blob, so git diffs pointers. Diffraction shows the content they name instead (issue #71). The code is in `Sources/Git/Diff/LFSFiles.swift`.
+
+- **Recognising one:** the loader rebuilds each side of a text file's patch from its context, removed, and added lines.
+  - Each side counts as an LFS pointer only when its bytes hash to the blob git listed, so a partial hunk is never mistaken for one, and they parse: the version line, `oid sha256:` with 64 hex digits, `size`, any `ext-` lines, under 1,024 bytes.
+  - The file must also be marked `filter=lfs`, by `check-attr`. Its content is then `.lfs(old:new:)`, classified by its extension: an image gets the image diff and is listed as an image.
+  - A file the reader asked to see as text, through **Show Pointer Diff**, stays text, as a generated file does after Show Diff.
+- **Reading content,** without running git-lfs, which downloads and writes into the repository. Every candidate is checked by size and SHA-256 before use, and nothing over 256 MB is read.
+  - **The working tree's new side** is the file on disk. If the file is the pointer itself, because smudging was skipped, the content is looked up as below; any other file there changed since the diff was made, and says so.
+  - **Other sides,** in order:
+    - a review's copy, beside its object folder;
+    - the local store, `<common git directory>/lfs/objects/<oid[0:2]>/<oid[2:4]>/<oid>`, or under `lfs.storage`, which is relative to the common git directory;
+    - the working-tree file at the same path, if it happens to be that content, as for the code now in the changes since a round.
+  - A linked worktree reads its repository's store, in the common git directory.
+- **Not downloaded:** a side the stores do not have says it is in Git LFS but not downloaded, with its size, a short oid, and `git lfs pull --include=<path>` or `git lfs fetch` to run. The other side still shows; Difference and Split say there is nothing to compare.
+- **Rounds:** a round's snapshot keeps the pointer as the blob, as git does. Each LFS image's content is copied into `lfs/objects` beside the review's object folder, by oid, one at a time and up to 256 MB each, from the same places. The changes since the round then show the reviewed image after the working file changes or the store is pruned. The snapshot of the code now, which the changes since a round make in a scratch folder, copies nothing.
+- **Agents:** a file comment on an LFS file tells the agent what the file is, such as "A PNG image stored in Git LFS, 12 KB (sha256 a003639), was 10 KB (sha256 5f2c1e0).", in `show_review` and the CLI.
 - A review's snapshot objects are written in process into the review's own folder, never by git, so no process that writes them can see the repository's objects. Reading a snapshot passes the review's folder as `GIT_OBJECT_DIRECTORY` and the repository's objects as `GIT_ALTERNATE_OBJECT_DIRECTORIES`, per command (see [agentic features](agentic-features.md#snapshots)).
 - A `Repository` with `objectDirectories` applies those two variables to every command and `cat-file` the Git module runs for it: the first folder as `GIT_OBJECT_DIRECTORY`, the rest and then the repository's objects as alternates. That is how the changes since a round load.
 - Alternates are separated by colons, so an entry whose path has a colon, or starts with a double quote, is written in double quotes with C escapes, as git reads it (issue #27).
