@@ -152,8 +152,10 @@ extension Git {
     if isWorkingTreeSide {
       if let data = try LFSStore.verifiedContent(at: workingFile, of: pointer, limit: limit) { return data }
       // A file on disk that is not this content, and not a pointer to it, changed since the diff was made.
-      if let onDisk = FileManager.default.contents(atPath: workingFile), onDisk.count < LFSPointer.maximumBytes,
-        LFSPointer.parse(onDisk) == pointer
+      // Only a file small enough to be a pointer is read to check.
+      var info = stat()
+      if stat(workingFile, &info) == 0, info.st_size < LFSPointer.maximumBytes,
+        let onDisk = FileManager.default.contents(atPath: workingFile), LFSPointer.parse(onDisk) == pointer
       {
         // Smudging was skipped, so the content can only be in a store.
       } else {
