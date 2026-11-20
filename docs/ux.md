@@ -133,7 +133,7 @@ Milestone 5 shows image files, mainly snapshot-test images (see [base features](
 - An image file's row in the diff says its format and has **Show Image**. Clicking the row, or the file in the sidebar, opens the image diff in place of the diff.
 - PNG, JPEG, HEIC, GIF (its first frame), and TIFF are shown, by the file's extension.
 - A banner names the file, whether it was added, deleted, or modified, both sizes in pixels, the `@2x` or `@3x` scale from the name, and how many frames a GIF has.
-- **Two-Up** shows the old image on the left and the new on the right. Zooming or scrolling one moves the other the same way. **One-Up** shows one at a time in place, and **Space** switches between them.
+- **Two-Up** shows the old image on the left and the new on the right. Zooming or scrolling one moves the other the same way. **One-Up** shows one at a time in place, and its button, or **Space** in the image, switches between them.
 - Images sit at the top left of their side at their size in points, so images of different sizes line up from that corner. An `@2x` image draws at half its pixels, one pixel to a pixel on a Retina display.
 - A large image fits the view when it opens, and a small one shows at its size. **Fit** (⌘9) and **Actual Size** (⌥⌘0) change it, and a pinch zooms. Zoomed in, pixels are sharp squares.
 - A checkerboard shows through an image with transparency. The canvas around the images is the neutral grey of Preview.

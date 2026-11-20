@@ -46,9 +46,8 @@ struct ImageDiffView: View {
       .help("Two-Up shows both images side by side; One-Up shows one at a time, in place")
       if model.mode == .oneUp {
         Button(model.oneUpSide == .old ? "Showing Old" : "Showing New") { model.toggleSide() }
-          .keyboardShortcut(.space, modifiers: [])
           .disabled(model.file.old == nil || model.file.new == nil)
-          .help("Switch between the old and new image (Space)")
+          .help("Switch between the old and new image, or press Space in the image")
       }
       Button("Fit") { model.fitTapped() }
         .keyboardShortcut("9", modifiers: .command)

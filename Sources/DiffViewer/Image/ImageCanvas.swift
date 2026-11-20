@@ -45,6 +45,19 @@ public final class ImageCanvas: NSView {
 
   public override var isFlipped: Bool { true }
 
+  /// Called when the reader presses Space in the canvas, which switches One-Up's side. The canvas takes the
+  /// keys only once clicked, so Space typed in a field elsewhere never reaches it.
+  var spacePressed: (() -> Void)?
+
+  /// Whether a key press in an image is Space with no modifier, in One-Up, and switched the side.
+  func handleSpace(_ event: NSEvent) -> Bool {
+    guard event.charactersIgnoringModifiers == " ", event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty,
+      mode == .oneUp
+    else { return false }
+    spacePressed?()
+    return true
+  }
+
   /// Shows the model's sides in its mode. The requests fit the images to the view, or show them at their size.
   func update(
     path: String, old: ImageDiffModel.Side, new: ImageDiffModel.Side, mode: ImageDiffModel.Mode, oneUpSide: DiffSide,
@@ -209,6 +222,7 @@ final class ImagePane: NSScrollView {
 
   override func tile() {
     super.tile()
+    document.fill(contentView.bounds.size)
     let size = note.fittingSize
     note.frame = CGRect(
       x: max(8, (bounds.width - size.width) / 2), y: max(8, (bounds.height - size.height) / 2),
@@ -236,10 +250,42 @@ final class ImageDocument: NSView {
 
   override var isFlipped: Bool { true }
 
+  // A click in an image gives it the keys, so Space switches One-Up's side there and nowhere else.
+  override var acceptsFirstResponder: Bool { true }
+
+  override func mouseDown(with event: NSEvent) {
+    window?.makeFirstResponder(self)
+    super.mouseDown(with: event)
+  }
+
+  override func keyDown(with event: NSEvent) {
+    var view = superview
+    while let current = view, !(current is ImageCanvas) { view = current.superview }
+    if let canvas = view as? ImageCanvas, canvas.handleSpace(event) { return }
+    super.keyDown(with: event)
+  }
+
+  /// The images' size, which the document is at least as large as.
+  private var canvas: CGSize = .zero
+  /// The pane's visible size, in the document's coordinates, which the document also fills, so a click anywhere in
+  /// the pane lands on it.
+  private var visible: CGSize = .zero
+
+  func fill(_ visible: CGSize) {
+    self.visible = visible
+    resize()
+  }
+
+  private func resize() {
+    let size = CGSize(width: max(canvas.width, visible.width), height: max(canvas.height, visible.height))
+    if frame.size != size { setFrameSize(size) }
+  }
+
   func show(_ image: DecodedImage?, canvas: CGSize) {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    setFrameSize(canvas)
+    self.canvas = canvas
+    resize()
     if let image {
       let rect = CGRect(origin: .zero, size: image.pointSize)
       imageLayer.contents = image.image
@@ -282,6 +328,7 @@ public struct ImageCanvasView: NSViewRepresentable {
   }
 
   public func updateNSView(_ canvas: ImageCanvas, context: Context) {
+    canvas.spacePressed = { [weak model] in model?.toggleSide() }
     canvas.update(
       path: model.path, old: model.old, new: model.new, mode: model.mode, oneUpSide: model.oneUpSide, fitRequest: model.fitRequest,
       actualSizeRequest: model.actualSizeRequest)
