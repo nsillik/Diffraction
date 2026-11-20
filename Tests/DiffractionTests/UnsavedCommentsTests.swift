@@ -93,7 +93,7 @@ struct UnsavedCommentsPromptTests {
     #expect(prompt.title == "2 Comments Aren't Saved")
     #expect(
       prompt.message
-        == "Not saved: a reply in c4 and a new comment on Foo.swift, line 12. Sending leaves them out, and keeps their text where it is.")
+        == "\u{2022} A reply in c4\n\u{2022} A new comment on Foo.swift, line 12\n\nSending leaves them out, and keeps their text where it is.")
     #expect(prompt.proceedTitle == "Send Anyway")
 
     let approval = UnsavedCommentsPrompt(
@@ -103,7 +103,7 @@ struct UnsavedCommentsPromptTests {
     #expect(approval.proceedTitle == "Approve Anyway")
     #expect(
       approval.message
-        == "Not saved: a new review comment, an edit of c2, and a closed comment on a.swift. Approving leaves them out, and keeps their text where it is. A closed comment's text was kept when it was closed with Escape, and comes back when you start that comment again.")
+        == "\u{2022} A new review comment\n\u{2022} An edit of c2\n\u{2022} A closed comment on a.swift\n\nApproving leaves them out, and keeps their text where it is. A closed comment's text was kept when it was closed with Escape, and comes back when you start that comment again.")
     #expect(UnsavedCommentsPrompt(action: .sendAgain, comments: [Self.comment("a reply in c1")]).title == "1 Comment Isn't Saved")
   }
 

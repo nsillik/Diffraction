@@ -26,19 +26,19 @@ struct UnsavedCommentsPrompt {
     action == .approve ? "Approve Anyway" : "Send Anyway"
   }
 
+  /// One comment a line, since a place such as "Foo.swift, line 12" has commas of its own, then what going
+  /// ahead does.
   var message: String {
-    let list = ListFormatter.localizedString(byJoining: comments.map(\.description))
-    var lines = ["Not saved: \(list)."]
-    switch action {
-    case .send, .sendAgain:
-      lines.append("Sending leaves them out, and keeps their text where it is.")
-    case .approve:
-      lines.append("Approving leaves them out, and keeps their text where it is.")
-    }
+    let list = comments.map { "\u{2022} \($0.description.prefix(1).uppercased())\($0.description.dropFirst())" }
+    var after = [
+      action == .approve
+        ? "Approving leaves them out, and keeps their text where it is."
+        : "Sending leaves them out, and keeps their text where it is."
+    ]
     if comments.contains(where: { $0.kind == .keptFromEscape }) {
-      lines.append("A closed comment's text was kept when it was closed with Escape, and comes back when you start that comment again.")
+      after.append("A closed comment's text was kept when it was closed with Escape, and comes back when you start that comment again.")
     }
-    return lines.joined(separator: " ")
+    return list.joined(separator: "\n") + "\n\n" + after.joined(separator: " ")
   }
 
   /// The alert, with Cancel as the default button, for Return. ``ask(on:)`` gives it Escape too.
