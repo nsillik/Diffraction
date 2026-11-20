@@ -1,5 +1,6 @@
 import DiffViewer
 import Git
+import ReviewStore
 import ReviewUI
 import SwiftUI
 
@@ -24,6 +25,7 @@ struct ComparisonWindowView: View {
         deliveryState: model.review?.deliveryState,
         agentWasBusy: model.review?.lastRoundAgentWasBusy == true,
         retryLiveUpdates: { Task { await model.liveUpdatesRetryTapped() } },
+        baseMove: model.review?.lastBaseMove.map(SidebarView.baseMoveText),
         undoCheckpoint: model.review?.undoableCheckpoint == nil ? nil : { Task { await model.undoMarkAsReviewedTapped() } },
         toggleViewed: { model.viewedToggled($0) },
         matchCounts: model.searchMatchCounts,
@@ -197,6 +199,8 @@ struct SidebarView: View {
   /// Whether the agent was working when the last round was sent.
   var agentWasBusy = false
   let retryLiveUpdates: () -> Void
+  /// What the footer says after the review's base moved with a rebase (issue #60).
+  var baseMove: String?
   /// Takes back the checkpoint the footer reports, while it can be.
   var undoCheckpoint: (() -> Void)?
   var toggleViewed: (String) -> Void = { _ in }
@@ -355,6 +359,9 @@ struct SidebarView: View {
             Label(message, systemImage: "exclamationmark.triangle")
           case nil: EmptyView()
           }
+          if let baseMove {
+            Label(baseMove, systemImage: "arrow.triangle.branch")
+          }
           if let liveUpdatesProblem {
             HStack(alignment: .firstTextBaseline) {
               Label(liveUpdatesProblem.message, systemImage: "exclamationmark.triangle")
@@ -438,6 +445,11 @@ struct TreeRow<Row: View>: View {
 }
 
 extension SidebarView {
+  /// The footer after the review's base moved, because the branch moved onto newer upstream commits (issue #60).
+  static func baseMoveText(_ moved: MovedBase) -> String {
+    "The branch moved onto \(moved.move.upstream) at \(moved.move.newFork.short), so the review's base moved to \(moved.commit.short) and the upstream's changes are left out."
+  }
+
   /// The footer after Mark as Reviewed (issue #63).
   static func markedReviewedText(round: Int) -> String {
     "Round \(round) marked as reviewed. Nothing was sent, and changes since start here."
@@ -639,7 +651,8 @@ struct DiffDetailView: View {
       CommitView(model: commit, showAllChanges: { model.commitSelected(nil) })
     } else if let since = model.changesSince {
       ChangesSinceView(
-        model: since, showWholeReview: { model.showWholeReview() }, tryAgain: { model.changesSinceTryAgain() })
+        model: since, showWholeReview: { model.showWholeReview() }, tryAgain: { model.changesSinceTryAgain() },
+        toggleUpstream: { model.changesSinceUpstreamToggled() })
     } else if let fallback = model.changesSinceFallback {
       // The review last showed the changes since a round, which cannot be shown now (issue #56).
       VStack(spacing: 0) {
@@ -766,6 +779,7 @@ struct ChangesSinceView: View {
   let model: ChangesSinceModel
   let showWholeReview: () -> Void
   let tryAgain: () -> Void
+  var toggleUpstream: () -> Void = {}
 
   var body: some View {
     VStack(spacing: 0) {
@@ -793,6 +807,13 @@ struct ChangesSinceView: View {
         ProgressView()
           .controlSize(.small)
           .accessibilityLabel("Comparing again")
+      }
+      if let upstream = model.upstream, upstream.problem == nil {
+        Button(model.showsUpstream ? "Hide Upstream Changes" : "Show Upstream Changes", action: toggleUpstream)
+          .help(
+            upstream.leftOut
+              ? "Show the \(upstream.paths.count) files the upstream changed since round \(model.round.number)"
+              : "Leave out what the upstream changed, and show only the agent's changes")
       }
       if model.timedOut {
         Button("Try Again", action: tryAgain)

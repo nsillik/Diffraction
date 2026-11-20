@@ -589,6 +589,7 @@ The parser and model must handle these cases:
 - Plumbing also ignores `diff.algorithm`, so the module reads it and passes `--diff-algorithm`.
 - Plumbing ignores `diff.renames`, so the module reads it and passes `-M`, `-C`, or `--no-renames`.
 - Every command that writes an index passes `-c core.hooksPath=/dev/null`, so a `post-index-change` hook never runs.
+- With the repository as an alternate, a git command that writes an object the repository already has touches the repository's copy, to keep it from being pruned, so no command that writes objects runs with the repository as an alternate. Objects for reviews are written by the review store's own writer (issue #60).
 - Working-tree comparisons replace the Git LFS process filter with a pointer-only filter. With the real filter, `diff-index -p` and `hash-object --path` write files into the repo's `.git/lfs`.
 - The pointer-only filter is `diffraction lfs-pointer-filter`, a hidden mode of the CLI.
 - The app points git at the CLI inside its own bundle, and the CLI points git at itself. No helper or interpreter is needed, and the code is signed with the app.

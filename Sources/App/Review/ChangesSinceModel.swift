@@ -38,6 +38,11 @@ final class ChangesSinceModel {
   private(set) var isLoading = false
   /// Whether the last comparison ran past ``timeLimit`` and was given up on.
   private(set) var timedOut = false
+  /// The upstream changes since the round, after the agent rebased onto or merged newer upstream commits, and
+  /// whether they are left out (issue #60).
+  private(set) var upstream: UpstreamChanges?
+  /// Whether the reader asked to see the upstream changes, which are otherwise left out.
+  private(set) var showsUpstream = false
 
   /// How long a comparison may take before it is given up on: 20 seconds. In development,
   /// `-DiffractionChangesSinceTimeLimit <seconds>` on the command line shortens it, to see the banner.
@@ -98,6 +103,12 @@ final class ChangesSinceModel {
     }
   }
 
+  /// Shows or leaves out the upstream changes since the round, and compares again.
+  func upstreamToggled(review: WindowReviewModel) {
+    showsUpstream.toggle()
+    reload(review: review)
+  }
+
   /// Compares again after a comparison was given up on, this time with no time limit, since the reader asked
   /// for it. A comparison that always takes longer than the limit could otherwise never be seen. Comparisons
   /// that follow it, after a refresh during it, have no limit either, until it finishes.
@@ -144,10 +155,11 @@ final class ChangesSinceModel {
     }
     round = latest
     do {
-      let since = try await review.changesSince(round: latest, previous: diff?.document)
+      let since = try await review.changesSince(round: latest, previous: diff?.document, showsUpstream: showsUpstream)
       // A comparison given up on shows nothing it found.
       guard !Task.isCancelled else { return }
       notCompared = since.notCompared
+      upstream = since.upstream
       problem = nil
       if let diff, diff.repository.topLevel == since.repository.topLevel {
         diff.commentPolicy = Self.commentPolicy(round: latest, document: since.document, reviewedPaths: review.reviewedPaths)
@@ -174,9 +186,19 @@ final class ChangesSinceModel {
       problem = WindowReviewModel.message(error)
       if let failed = firstLoadProblem {
         firstLoadProblem = nil
-        failed(WindowReviewModel.message(error))
+        failed(Self.shortReason(error))
       }
     }
+  }
+
+  /// Why a comparison failed, in a sentence for the window's note: git's own complaint rather than the command
+  /// it ran, which the log keeps.
+  static func shortReason(_ error: any Error) -> String {
+    if case let GitError.commandFailed(_, _, message) = error {
+      let line = message.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+      return line.isEmpty ? "git could not compare them." : "git said: \(line)"
+    }
+    return WindowReviewModel.message(error)
   }
 
   /// Comments here go on the new side, the code now, which the review's diff shows too (issue #38). A line
@@ -212,6 +234,21 @@ final class ChangesSinceModel {
     }
     if !notCompared.isEmpty {
       notes.append("Not compared, because their content was not kept: \(notCompared.joined(separator: ", ")).")
+    }
+    if let upstream {
+      let files = upstream.paths.count == 1 ? "1 file" : "\(upstream.paths.count) files"
+      let moved = "The branch moved onto newer upstream commits since round \(round.number), and the review's base moved from \(upstream.from.short) to \(upstream.to.short)."
+      if let problem = upstream.problem {
+        notes.append("\(moved) The upstream's changes are shown, because they could not be left out: \(problem)")
+      } else if upstream.leftOut {
+        notes.append("\(moved) The upstream's changes to \(files) are left out.")
+        if !upstream.conflicts.isEmpty {
+          let list = ListFormatter.localizedString(byJoining: upstream.conflicts)
+          notes.append("\(list) changed both upstream and here, so \(upstream.conflicts.count == 1 ? "it shows" : "they show") the upstream's changes too.")
+        }
+      } else {
+        notes.append("\(moved) The upstream's changes to \(files) are shown.")
+      }
     }
     if timedOut {
       notes.append(

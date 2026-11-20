@@ -141,6 +141,7 @@ final class WindowReviewModel {
   @ObservationIgnored @Dependency(\.agentSessions) private var agentSessions
   @ObservationIgnored @Dependency(\.snapshots) private var snapshots
   @ObservationIgnored @Dependency(\.changesSince) private var changesSinceClient
+  @ObservationIgnored @Dependency(\.baseMove) private var baseMove
   @ObservationIgnored @Dependency(\.continuousClock) private var clock
   /// Set in development to a throwaway folder: a push to a session working anywhere else is refused, and the
   /// prompt is copied instead.
@@ -298,6 +299,41 @@ final class WindowReviewModel {
     }
     updateAttachments()
     source?.revealAttachment(Self.attachmentID(composer))
+  }
+
+  /// The folders a repository must read for a pinned base: the review's object folder, when the base was
+  /// replayed there after a rebase (issue #60), and otherwise none.
+  func objectFolders(holding base: ObjectID?) async -> [String] {
+    guard let base, let review, let store = await connection.openStore else { return [] }
+    let folder = store.objects.directory(for: review)
+    return store.objects.contains(base, in: folder) ? [folder.path] : []
+  }
+
+  /// Moves the review's base after the branch moved onto newer upstream commits, so the review shows only the
+  /// agent's changes (issue #60). The observation then reports the new base, which the window pins.
+  func checkBaseMoved(in repository: Repository) async {
+    guard let review, let base = ObjectID(validating: review.base), repository.pinnedBase == base else { return }
+    do {
+      let store = try await connection.store()
+      let folder = store.objects.directory(for: review)
+      guard let moved = try await Self.movedBase(baseMove, base, repository, folder, review.objectFormat) else { return }
+      try await store.moveBase(of: review.id, to: moved.commit)
+      logger.info(
+        "Moved the base of \(review.id, privacy: .public) from \(base.short, privacy: .public) to \(moved.commit.short, privacy: .public), after the branch moved onto \(moved.move.upstream, privacy: .public) at \(moved.move.newFork.short, privacy: .public)")
+      lastBaseMove = moved
+    } catch {
+      logger.error("Could not check whether the base moved: \(Self.message(error), privacy: .public)")
+    }
+  }
+
+  /// The latest move of the review's base in this window, for the footer.
+  private(set) var lastBaseMove: MovedBase?
+
+  @concurrent
+  private static func movedBase(
+    _ client: BaseMoveClient, _ base: ObjectID, _ repository: Repository, _ folder: URL, _ format: ObjectFormat
+  ) async throws -> MovedBase? {
+    try await client.movedBase(base, repository, folder, format)
   }
 
   /// The base the comparison's open review pinned, if the store is open and has one. It does not wait for
@@ -464,9 +500,14 @@ final class WindowReviewModel {
   /// Remembers whether the window shows the changes since the latest round. A review not started yet has no
   /// rounds to compare with, so there is nothing to remember.
   func rememberShowsChangesSince(_ shows: Bool) {
-    guard let review, review.showsChangesSince != shows else { return }
+    // Compared with the last value asked for, not the stored one, which a quick on and off can outrun.
+    guard let review, (rememberedShowsChangesSince ?? review.showsChangesSince) != shows else { return }
+    rememberedShowsChangesSince = shows
     let id = review.id
-    Task {
+    let previous = rememberWrite
+    // One write after another, so the last choice is the one stored.
+    rememberWrite = Task {
+      await previous?.value
       do {
         try await connection.store().setShowsChangesSince(shows, for: id)
       } catch {
@@ -474,6 +515,10 @@ final class WindowReviewModel {
       }
     }
   }
+
+  /// The choice last asked to be remembered, and the write storing it.
+  @ObservationIgnored private var rememberedShowsChangesSince: Bool?
+  @ObservationIgnored private var rememberWrite: Task<Void, Never>?
 
   // MARK: Marking the code reviewed
 
@@ -675,7 +720,7 @@ final class WindowReviewModel {
   // MARK: Changes since
 
   /// The diff from a round's snapshot to the diff on screen now, snapshotted the way a send does.
-  func changesSince(round: Round, previous: DiffDocument?) async throws -> ChangesSince {
+  func changesSince(round: Round, previous: DiffDocument?, showsUpstream: Bool = false) async throws -> ChangesSince {
     guard let diff, let review else { throw ChangesSinceError.noSnapshot(round: round.number) }
     let store = try await connection.store()
     let document = diff.document
@@ -687,7 +732,11 @@ final class WindowReviewModel {
       current: SnapshotRequest(
         document: document, repository: diff.repository, texts: texts,
         objectDirectory: store.objects.directory(for: review), format: review.objectFormat),
-      previous: previous)
+      previous: previous,
+      // A round before the base moved was built on the base it had then, and the diff on screen is on the
+      // base it is pinned to now (issue #60).
+      roundBase: ObjectID(validating: round.base ?? review.base), currentBase: document.comparison.base.id,
+      showsUpstream: showsUpstream)
     return try await Self.loadChangesSince(changesSinceClient, request)
   }
 

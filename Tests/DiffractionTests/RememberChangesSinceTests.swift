@@ -135,4 +135,26 @@ import Testing
       #expect(model.review?.showsChangesSince == true)
     }
   }
+
+  /// A git failure is told by git's own complaint, not the command it ran.
+  @Test func aGitFailureSaysWhatGitSaid() {
+    let error = GitError.commandFailed(
+      arguments: ["diff-tree", "-r", "-z", "abc", "def"], status: 128, message: "fatal: bad object abc\nmore")
+    #expect(ChangesSinceModel.shortReason(error) == "git said: fatal: bad object abc")
+  }
+
+  /// A quick off and on stores the last choice, whatever order the writes would otherwise land in.
+  @Test func aQuickOffAndOnStoresTheLastChoice() async throws {
+    _ = try await review()
+    try await withWindow { model in
+      await waitUntil { model.changesSince?.diff != nil }
+      model.changesSinceToggled()
+      model.changesSinceToggled()
+      model.changesSinceToggled()
+      await waitUntil { model.review?.showsChangesSince == false }
+      #expect(model.changesSince == nil)
+      let stored = try await store.draftReview(for: key)
+      #expect(stored?.showsChangesSince == false)
+    }
+  }
 }
