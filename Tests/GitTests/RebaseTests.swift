@@ -85,4 +85,58 @@ import Testing
       "agent.txt", "new.txt", "shared.txt",
     ])
   }
+
+  /// A bare `origin` beside the repository, with `main` pushed to it and `origin/HEAD` set.
+  func addOrigin(_ repository: TestRepository) async throws -> String {
+    let origin = repository.root.appendingPathComponent("origin.git").path
+    try await repository.run(["init", "-q", "--bare", "-b", "main", origin], in: repository.root.path)
+    try await repository.run("remote", "add", "origin", origin)
+    try await repository.run("push", "-q", "origin", "main")
+    try await repository.run("fetch", "-q", "origin")
+    try await repository.run("remote", "set-head", "origin", "main")
+    return origin
+  }
+
+  /// The agent's commit pushed to the upstream branch is still the agent's: a working-tree review on `main` keeps
+  /// its base when the agent pushes and commits again.
+  @Test func theAgentsCommitPushedUpstreamIsNotUpstreamWork() async throws {
+    let repository = try await TestRepository()
+    try repository.write("a.txt", "a\n")
+    try repository.write("b.txt", "b\n")
+    try await repository.commitAll("base")
+    let base = try await head(repository)
+    _ = try await addOrigin(repository)
+    try repository.write("a.txt", "a, agent\n")
+    try await repository.commitAll("agent one")
+    try await repository.run("push", "-q", "origin", "main")
+    try repository.write("b.txt", "b, agent\n")
+    try await repository.commitAll("agent two")
+
+    #expect(try await repository.git.upstreamMove(of: base, in: try await repository.locate()) == nil)
+  }
+
+  /// The feature branch merged into `origin/main` elsewhere, then fetched, brings the agent's own commits to the
+  /// upstream, so the base stays. Other people's commits fetched beside them still count as upstream work only
+  /// once the agent's are not among them.
+  @Test func theAgentsBranchMergedUpstreamIsNotUpstreamWork() async throws {
+    let (repository, fork) = try await repository()
+    let origin = try await addOrigin(repository)
+    try repository.write("agent.txt", "a, agent\n")
+    try await repository.commitAll("agent")
+    let agentHead = try await head(repository)
+    try await repository.run("push", "-q", "origin", "feature")
+    // Someone merges the branch on the server.
+    let other = repository.root.appendingPathComponent("other").path
+    try await repository.run(["clone", "-q", origin, other], in: repository.root.path)
+    try await repository.run(["merge", "-q", "--no-ff", "-m", "Merge feature", "origin/feature"], in: other)
+    try await repository.run(["push", "-q", "origin", "main"], in: other)
+    try await repository.run("fetch", "-q", "origin")
+
+    let located = try await repository.locate()
+    #expect(try await repository.git.upstreamMove(of: fork, in: located) == nil)
+
+    // Without the branch's reflog, the HEAD a round was sent at says the same.
+    try await repository.run("reflog", "expire", "--expire=now", "--all")
+    #expect(try await repository.git.upstreamMove(of: fork, in: located, reviewedHeads: [agentHead]) == nil)
+  }
 }

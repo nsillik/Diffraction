@@ -25,14 +25,18 @@ public struct MovedBase: Sendable, Hashable {
 /// Finds where a review's base should move after the agent rebased onto, or merged, newer upstream commits.
 public struct BaseMoveClient: Sendable {
   /// The new base for `base`, or nil when the branch has not moved upstream. A replayed base is written into
-  /// `reviewFolder`, never into the repository.
+  /// `reviewFolder`, never into the repository. `reviewedHeads` are HEADs the review saw, such as each round's,
+  /// whose commits are the agent's and never upstream.
   public var movedBase:
-    @Sendable (_ base: ObjectID, _ repository: Repository, _ reviewFolder: URL, _ format: ObjectFormat) async throws
-      -> MovedBase?
+    @Sendable (
+      _ base: ObjectID, _ repository: Repository, _ reviewFolder: URL, _ format: ObjectFormat,
+      _ reviewedHeads: [ObjectID]
+    ) async throws -> MovedBase?
 
   public init(
     movedBase: @escaping @Sendable (
-      _ base: ObjectID, _ repository: Repository, _ reviewFolder: URL, _ format: ObjectFormat
+      _ base: ObjectID, _ repository: Repository, _ reviewFolder: URL, _ format: ObjectFormat,
+      _ reviewedHeads: [ObjectID]
     ) async throws -> MovedBase?
   ) {
     self.movedBase = movedBase
@@ -41,23 +45,27 @@ public struct BaseMoveClient: Sendable {
 
 extension BaseMoveClient: DependencyKey {
   public static var liveValue: BaseMoveClient {
-    BaseMoveClient { base, repository, folder, format in
+    BaseMoveClient { base, repository, folder, format, reviewedHeads in
       @Dependency(\.tools) var tools
       let git = try await Git(tools: tools.environment())
-      return try await movedBase(base, in: repository, git: git, folder: folder, format: format)
+      return try await movedBase(
+        base, in: repository, git: git, folder: folder, format: format, reviewedHeads: reviewedHeads)
     }
   }
 
   public static var testValue: BaseMoveClient {
-    BaseMoveClient { _, _, _, _ in nil }
+    BaseMoveClient { _, _, _, _, _ in nil }
   }
 
   /// The new base: the new fork point when the review started on the upstream, and otherwise the old base's
   /// tree replayed onto the new fork point, as a commit in the review's folder.
   public static func movedBase(
-    _ base: ObjectID, in repository: Repository, git: Git, folder: URL, format: ObjectFormat = .sha1
+    _ base: ObjectID, in repository: Repository, git: Git, folder: URL, format: ObjectFormat = .sha1,
+    reviewedHeads: [ObjectID] = []
   ) async throws -> MovedBase? {
-    guard let move = try await git.upstreamMove(of: base, in: repository) else { return nil }
+    guard let move = try await git.upstreamMove(of: base, in: repository, reviewedHeads: reviewedHeads) else {
+      return nil
+    }
     guard move.oldFork != base else { return MovedBase(commit: move.newFork, move: move, inReviewFolder: false) }
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     var reading = repository

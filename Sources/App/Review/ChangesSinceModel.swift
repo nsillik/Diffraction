@@ -242,9 +242,12 @@ final class ChangesSinceModel {
         notes.append("\(moved) The upstream's changes are shown, because they could not be left out: \(problem)")
       } else if upstream.leftOut {
         notes.append("\(moved) The upstream's changes to \(files) are left out.")
-        if !upstream.conflicts.isEmpty {
-          let list = ListFormatter.localizedString(byJoining: upstream.conflicts)
-          notes.append("\(list) changed both upstream and here, so \(upstream.conflicts.count == 1 ? "it shows" : "they show") the upstream's changes too.")
+        // Only a file on screen can show anything; one with no changes since the round is not.
+        let shown = Set(diff?.document.files.map(\.path) ?? [])
+        let conflicts = upstream.conflicts.filter(shown.contains)
+        if !conflicts.isEmpty {
+          let list = ListFormatter.localizedString(byJoining: conflicts)
+          notes.append("\(list) changed both upstream and here, so \(conflicts.count == 1 ? "it may show" : "they may show") the upstream's changes too.")
         }
       } else {
         notes.append("\(moved) The upstream's changes to \(files) are shown.")

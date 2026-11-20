@@ -316,7 +316,11 @@ final class WindowReviewModel {
     do {
       let store = try await connection.store()
       let folder = store.objects.directory(for: review)
-      guard let moved = try await Self.movedBase(baseMove, base, repository, folder, review.objectFormat) else { return }
+      // HEAD at each round is the agent's work as the user saw it, never upstream.
+      let heads = rounds.compactMap { $0.headCommit.flatMap(ObjectID.init(validating:)) }
+      guard let moved = try await Self.movedBase(baseMove, base, repository, folder, review.objectFormat, heads) else {
+        return
+      }
       try await store.moveBase(of: review.id, to: moved.commit)
       logger.info(
         "Moved the base of \(review.id, privacy: .public) from \(base.short, privacy: .public) to \(moved.commit.short, privacy: .public), after the branch moved onto \(moved.move.upstream, privacy: .public) at \(moved.move.newFork.short, privacy: .public)")
@@ -331,9 +335,10 @@ final class WindowReviewModel {
 
   @concurrent
   private static func movedBase(
-    _ client: BaseMoveClient, _ base: ObjectID, _ repository: Repository, _ folder: URL, _ format: ObjectFormat
+    _ client: BaseMoveClient, _ base: ObjectID, _ repository: Repository, _ folder: URL, _ format: ObjectFormat,
+    _ reviewedHeads: [ObjectID]
   ) async throws -> MovedBase? {
-    try await client.movedBase(base, repository, folder, format)
+    try await client.movedBase(base, repository, folder, format, reviewedHeads)
   }
 
   /// The base the comparison's open review pinned, if the store is open and has one. It does not wait for

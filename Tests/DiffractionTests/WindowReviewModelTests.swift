@@ -127,7 +127,7 @@ final class WindowReviewModelTests {
           currentTree: Self.snapshotTree)
       }
       $0.continuousClock = clock
-      $0.baseMove = BaseMoveClient { [movedBase] _, _, _, _ in movedBase.value }
+      $0.baseMove = BaseMoveClient { [movedBase] _, _, _, _, _ in movedBase.value }
       $0.snapshots = SnapshotClient { [snapshotRequests, snapshotFailure] request in
         if let failure = snapshotFailure.value { throw failure }
         snapshotRequests.withValue { $0.append(request) }

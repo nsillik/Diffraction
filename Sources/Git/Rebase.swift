@@ -45,7 +45,14 @@ extension Git {
   /// For each candidate upstream, the fork point of `base` and the fork point of HEAD are found. When HEAD's
   /// strictly descends from the base's, the upstream moved under the branch. A squash or reword of the agent's
   /// own commits leaves the fork point where it was, so it is no move.
-  public func upstreamMove(of base: ObjectID, in repository: Repository) async throws(GitError) -> UpstreamMove? {
+  ///
+  /// The commits between the two fork points must all be other people's. The agent's own commits can reach the
+  /// upstream too, when it pushes to it or its branch is merged there, and they are what the review is for. So
+  /// when any of them was made on the branch, by its reflog, or is in the history of `reviewedHeads`, such as the
+  /// HEAD each round was sent at, the base stays.
+  public func upstreamMove(
+    of base: ObjectID, in repository: Repository, reviewedHeads: [ObjectID] = []
+  ) async throws(GitError) -> UpstreamMove? {
     guard let head = try await verifiedCommit("HEAD", in: repository) else { return nil }
     let ownBranch: String? =
       if case let .branch(name, _) = repository.head { "refs/heads/\(name)" } else { nil }
@@ -56,6 +63,10 @@ extension Git {
         let newFork = try await mergeBase(head, tip, in: repository), oldFork != newFork,
         try await isAncestor(oldFork, of: newFork, in: repository)
       else { continue }
+      let brought = Set(try await revisions(from: [newFork], excluding: oldFork, in: repository))
+      let own = try await ownCommits(in: repository, reviewedHeads: reviewedHeads, excluding: oldFork)
+      // The upstream holds the agent's own work, so moving would hide it.
+      guard brought.isDisjoint(with: own) else { return nil }
       return UpstreamMove(upstream: try await displayName(candidate, in: repository), oldFork: oldFork, newFork: newFork)
     }
     return nil
@@ -95,6 +106,48 @@ extension Git {
   }
 
   // MARK: Helpers
+
+  /// Commits the agent made on the branch HEAD is on, by the branch's reflog, or HEAD's when it is detached, and
+  /// the commits in the history of `reviewedHeads`, leaving out what `fork` already has.
+  ///
+  /// A reflog entry that made a commit here says so: `commit`, `commit (amend)`, `commit (merge)`,
+  /// `cherry-pick`, or `revert`. Commits received by a fetch, pull, merge, or the end of a rebase are someone
+  /// else's, and a branch's reflog never has the upstream commits made on another branch here.
+  private func ownCommits(
+    in repository: Repository, reviewedHeads: [ObjectID], excluding fork: ObjectID
+  ) async throws(GitError) -> Set<ObjectID> {
+    let ref: String =
+      if case let .branch(name, _) = repository.head { "refs/heads/\(name)" } else { "HEAD" }
+    var own: Set<ObjectID> = []
+    let log = try await reading(repository).run(
+      ["log", "-g", "--no-abbrev", "--format=%H%x1f%gs", ref, "--"], in: repository.topLevel)
+    if log.status == 0 {
+      for line in Git.lines(log.standardOutput) {
+        let parts = line.split(separator: "\u{1f}", maxSplits: 1).map(String.init)
+        guard parts.count == 2, let id = ObjectID(validating: parts[0]) else { continue }
+        let subject = parts[1]
+        if subject.hasPrefix("commit") || subject.hasPrefix("cherry-pick") || subject.hasPrefix("revert") {
+          own.insert(id)
+        }
+      }
+    }
+    let heads = reviewedHeads.filter { $0 != fork }
+    if !heads.isEmpty {
+      own.formUnion(try await revisions(from: heads, excluding: fork, in: repository))
+    }
+    return own
+  }
+
+  /// The commits reachable from `tips` but not from `excluded`. A tip that is not a commit here is skipped.
+  private func revisions(from tips: [ObjectID], excluding excluded: ObjectID, in repository: Repository)
+    async throws(GitError) -> [ObjectID]
+  {
+    var known: [ObjectID] = []
+    for tip in tips where try await verifiedCommit(tip.rawValue, in: repository) != nil { known.append(tip) }
+    guard !known.isEmpty else { return [] }
+    let output = try await output(["rev-list"] + known.map(\.rawValue) + ["^\(excluded.rawValue)", "--"], in: repository)
+    return Git.lines(output).compactMap { ObjectID(validating: $0) }
+  }
 
   private func verifiedCommit(_ revision: String, in repository: Repository) async throws(GitError) -> ObjectID? {
     let result = try await reading(repository).run(
