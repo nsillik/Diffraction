@@ -54,7 +54,7 @@ extension WindowReviewModelTests {
     ])
   }
 
-  @Test func aCommentReAnchoringRunsOutOfTimeForWaitsForTheNextPass() async throws {
+  @Test func aCommentReAnchoringRunsOutOfTimeForIsTriedAgainAtOnce() async throws {
     let (review, diff) = make()
     let observer = observing(review)
     defer { observer.cancel() }
@@ -69,9 +69,9 @@ extension WindowReviewModelTests {
     await waitUntil { thread.isPlacementPending }
     #expect(diff.attachments.isEmpty)
 
-    // The next pass has time of its own, and places the comment.
+    // The pass hashed b.swift before it stopped, so another follows at once, with time of its own, and places
+    // the comment without waiting for a change.
     gate.open(staysOpen: true)
-    review.documentDidChange()
     await waitUntil { thread.anchor?.status == .moved && !thread.isPlacementPending }
     #expect(diff.attachments.map(\.placement) == [.line(path: "b.swift", side: .new, line: 4)])
   }
@@ -102,12 +102,21 @@ extension WindowReviewModelTests {
     #expect(!since.isLoading)
     #expect(changesSinceRequests.value.count == 1)
 
-    // Try Again compares again.
+    // Try Again compares again, with no time limit, since the reader asked for it.
+    withTestDependencies { since.tryAgain(review: review) }
+    await started.next()
+    await clock.advance(by: ChangesSinceModel.timeLimit + .seconds(60))
+    #expect(since.isLoading)
+    #expect(!since.timedOut)
+    since.stop()
+    await cancelled.next()
+
+    // A comparison that finishes shows its diff.
     changesSinceHangs.setValue(false)
     withTestDependencies { since.tryAgain(review: review) }
     await waitUntil { since.diff != nil && !since.isLoading }
     #expect(!since.timedOut)
-    #expect(changesSinceRequests.value.count == 2)
+    #expect(changesSinceRequests.value.count == 3)
     #expect(!since.notes.contains { $0.hasPrefix("Comparing took longer") })
   }
 

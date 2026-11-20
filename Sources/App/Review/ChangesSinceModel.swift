@@ -69,8 +69,9 @@ final class ChangesSinceModel {
   }
 
   /// Compares again, against the latest round, unless a comparison is running, in which case one more follows it.
-  /// After a comparison was given up on, only ``tryAgain(review:)`` compares again.
-  func reload(review: WindowReviewModel) {
+  /// After a comparison was given up on, only ``tryAgain(review:)`` compares again. With `timeLimited` false,
+  /// as after Try Again, the comparison runs for as long as it takes.
+  func reload(review: WindowReviewModel, timeLimited: Bool = true) {
     guard !timedOut else { return }
     guard loadTask == nil else {
       needsAnotherLoad = true
@@ -86,7 +87,7 @@ final class ChangesSinceModel {
       defer { ActivityLog.shared.end(activity) }
       repeat {
         needsAnotherLoad = false
-        await loadWithinTimeLimit(review: review, generation: generation, clock: clock)
+        await loadWithinTimeLimit(review: review, generation: generation, clock: timeLimited ? clock : nil)
       } while needsAnotherLoad && !timedOut && !Task.isCancelled
       guard generation == loadGeneration else { return }
       isLoading = false
@@ -94,11 +95,12 @@ final class ChangesSinceModel {
     }
   }
 
-  /// Compares again after a comparison was given up on.
+  /// Compares again after a comparison was given up on, this time with no time limit, since the reader asked
+  /// for it. A comparison that always takes longer than the limit could otherwise never be seen.
   func tryAgain(review: WindowReviewModel) {
     stop()
     timedOut = false
-    reload(review: review)
+    reload(review: review, timeLimited: false)
   }
 
   /// Cancels the comparison running now, such as when the window goes back to the whole review.
@@ -110,12 +112,12 @@ final class ChangesSinceModel {
     isLoading = false
   }
 
-  /// One comparison, cancelled if it runs past ``timeLimit``. The banner says so at once, even if the
-  /// comparison takes a while to notice.
-  private func loadWithinTimeLimit(review: WindowReviewModel, generation: Int, clock: any Clock<Duration>) async {
+  /// One comparison, cancelled if it runs past ``timeLimit`` on `clock`. The banner says so at once, even if
+  /// the comparison takes a while to notice. Without a clock, it has no limit.
+  private func loadWithinTimeLimit(review: WindowReviewModel, generation: Int, clock: (any Clock<Duration>)?) async {
     let attempt = Task { await load(review: review) }
     let timer = Task {
-      guard (try? await clock.sleep(for: Self.timeLimit)) != nil else { return }
+      guard let clock, (try? await clock.sleep(for: Self.timeLimit)) != nil else { return }
       attempt.cancel()
       guard generation == loadGeneration else { return }
       logger.error("Comparing with round \(self.round.number) took longer than \(Self.timeLimit), so it stopped")

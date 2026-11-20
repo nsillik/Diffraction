@@ -1092,6 +1092,8 @@ final class WindowReviewModel {
       var anchors: [CommentID: LineAnchor] = [:]
       /// Comments the budget ran out before.
       var unplaced: Set<CommentID> = []
+      /// Whether this pass worked out something a later pass can reuse: an anchor or a file's hashes.
+      var madeProgress = false
       var elsewhereCandidates: [(CommentID, ClosedRange<Int>, FileContent, String)] = []
       var cache: [AnchorKey: LineAnchor] = [:]
       var versions: [ObjectID: FileContent] = [:]
@@ -1144,6 +1146,7 @@ final class WindowReviewModel {
         let blocks = elsewhereCandidates.map { Reanchoring.squeezedHashes(of: $0.2, lines: $0.1) }
         let started = ContinuousClock.now
         let found = await Self.otherFiles(sources, reader: reader, blocks: blocks, known: lineHashes, budget: budget)
+        if !found.made.isEmpty { madeProgress = true }
         lineHashes = Self.keptLineHashes(found.made, known: lineHashes, sources: sources)
         logger.info(
           "Rule 5 searched \(sources.count) files for \(blocks.count) blocks: \(found.made.count) hashed, \(found.files.count) read in full, \(found.complete ? "complete" : "stopped", privacy: .public), \((ContinuousClock.now - started).description, privacy: .public)")
@@ -1168,6 +1171,7 @@ final class WindowReviewModel {
         composerResults[id] = result
       }
       storedVersions = versions
+      if cache.keys.contains(where: { anchorCache[$0] == nil }) { madeProgress = true }
       anchorCache = cache
       for thread in threads where thread.comment.scope == .line {
         if unplaced.contains(thread.id) {
@@ -1181,7 +1185,9 @@ final class WindowReviewModel {
       for composer in composers { composer.anchorStatus = composerResults[composer.id]?.status }
       updateAttachments()
       anchoring = nil
-      if needsAnotherPass { reanchor() }
+      // A pass that ran out of time tries again at once if it got somewhere, since the next starts where this
+      // one stopped. One that got nowhere waits for a change, so a diff too large for the budget cannot loop.
+      if needsAnotherPass || (!unplaced.isEmpty && madeProgress) { reanchor() }
     }
   }
 
