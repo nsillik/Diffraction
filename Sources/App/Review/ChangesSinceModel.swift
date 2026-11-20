@@ -30,6 +30,8 @@ final class ChangesSinceModel {
   @ObservationIgnored var searchRequested: (() -> Void)?
   @ObservationIgnored var generatedFileShowRequested: ((String) -> Void)?
   @ObservationIgnored var imageShowRequested: ((String) -> Void)?
+  /// Called each time a comparison lands with a new document, so an image shown from it follows.
+  @ObservationIgnored var documentReplaced: (() -> Void)?
   /// The changed files, for the sidebar.
   let sidebar = SidebarModel()
   /// Paths that could not be compared, because one side's content was not kept.
@@ -179,6 +181,7 @@ final class ChangesSinceModel {
       }
       sidebar.update(from: since.document)
       firstLoadProblem = nil
+      documentReplaced?()
       // The comparison before the previous one is no longer shown or read, so its scratch folder goes.
       previousScratch = scratch
       scratch = since.scratch

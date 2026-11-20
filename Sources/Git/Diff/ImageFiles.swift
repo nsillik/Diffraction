@@ -51,13 +51,19 @@ extension Git {
       throw DiffClientError.noContent(path: file.path, side: request.side)
     }
     if request.side == .new, request.comparison.head == .workingTree {
+      // Read straight into `Data`, which is hashed as it is, so a large image is held once.
       let path = repository.topLevel + "/" + side.path
-      guard let read = Git.readWorkingTreeFile(path, isLink: false, limit: ImageLimits.fileBytes) else {
+      guard let handle = FileHandle(forReadingAtPath: path) else { throw GitError.contentUnavailable(path: file.path) }
+      defer { try? handle.close() }
+      guard let data = try handle.read(upToCount: ImageLimits.fileBytes + 1) else {
         throw GitError.contentUnavailable(path: file.path)
       }
-      guard let bytes = read.bytes else { throw ImageLoadError.tooLarge(byteCount: read.size) }
-      guard GitHash.blobID(bytes, like: blob) == blob else { throw GitError.contentChanged(path: file.path) }
-      return Data(bytes)
+      guard data.count <= ImageLimits.fileBytes else {
+        let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? data.count
+        throw ImageLoadError.tooLarge(byteCount: size)
+      }
+      guard GitHash.blobID(data, like: blob) == blob else { throw GitError.contentChanged(path: file.path) }
+      return data
     }
     let size = try await run(["cat-file", "-s", blob.rawValue], in: repository)
     guard size.status == 0 else { throw GitError.contentUnavailable(path: file.path) }

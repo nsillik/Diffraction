@@ -113,31 +113,59 @@ public final class ImageDiffModel {
     let client = diffClient
     let (file, comparison, repository) = (file, comparison, repository)
     loading = Task { [weak self] in
-      async let oldSide = Self.side(.old, of: file, comparison: comparison, repository: repository, client: client)
-      async let newSide = Self.side(.new, of: file, comparison: comparison, repository: repository, client: client)
-      let (old, new) = await (oldSide, newSide)
+      let (old, new) = await Self.sides(of: file, comparison: comparison, repository: repository, client: client)
       guard !Task.isCancelled, let self else { return }
       self.old = old
       self.new = new
     }
   }
 
-  /// Loads and decodes one side, off the main actor.
+  /// Reads both sides, then draws them into one working space chosen for the pair, off the main actor.
   @concurrent
-  nonisolated private static func side(
+  nonisolated private static func sides(
+    of file: DiffFile, comparison: ResolvedComparison, repository: Repository, client: DiffClient
+  ) async -> (Side, Side) {
+    async let oldSource = source(.old, of: file, comparison: comparison, repository: repository, client: client)
+    async let newSource = source(.new, of: file, comparison: comparison, repository: repository, client: client)
+    let (old, new) = await (oldSource, newSource)
+    let working = ImageDecoder.workingSpace(for: [old, new].compactMap { if case let .success(source) = $0 { source } else { nil } })
+    func side(_ result: SourceResult) -> Side {
+      switch result {
+      case .none: return .none
+      case .cancelled: return .loading
+      case let .failure(message): return .failed(message)
+      case let .success(source):
+        guard let image = try? ImageDecoder.render(source, in: working) else {
+          return .failed(ImageDecodeError.unreadable.errorDescription ?? "")
+        }
+        return .loaded(image)
+      }
+    }
+    return (side(old), side(new))
+  }
+
+  nonisolated enum SourceResult: Sendable {
+    case none
+    case cancelled
+    case failure(String)
+    case success(SourceImage)
+  }
+
+  /// Loads and reads one side, off the main actor.
+  @concurrent
+  nonisolated private static func source(
     _ side: DiffSide, of file: DiffFile, comparison: ResolvedComparison, repository: Repository, client: DiffClient
-  ) async -> Side {
+  ) async -> SourceResult {
     guard let sideFile = file.side(side), sideFile.blob != nil else { return .none }
     let format = ImageFormat(path: sideFile.path) ?? file.imageFormat ?? .png
     do {
       let data = try await client.imageBytes(repository, ContentRequest(comparison: comparison, file: file, side: side))
-      let image = try await ImageDecoder.decode(data, format: format, scale: ImageFormat.scale(of: sideFile.path))
-      return .loaded(image)
+      return .success(try await ImageDecoder.source(data, format: format, scale: ImageFormat.scale(of: sideFile.path)))
     } catch is CancellationError {
-      return .loading
+      return .cancelled
     } catch {
       logger.error("Could not show \(sideFile.path, privacy: .public) (\(side == .old ? "old" : "new")): \(error.localizedDescription, privacy: .public)")
-      return .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+      return .failure((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
     }
   }
 }

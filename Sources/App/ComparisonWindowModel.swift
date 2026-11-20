@@ -315,6 +315,9 @@ final class ComparisonWindowModel {
       Task { await self.generatedFileShown(path) }
     }
     model.imageShowRequested = { [weak self] path in self?.showImage(path) }
+    // An image opened from the changes since follows each comparison, as one from the review's diff follows
+    // each refresh.
+    model.documentReplaced = { [weak self] in self?.imageDiffMayHaveChanged() }
     if restoring {
       model.firstLoadProblem = { [weak self, weak model] problem in
         guard let self, let model, self.changesSince === model else { return }

@@ -31,10 +31,33 @@ import UniformTypeIdentifiers
     return data as Data
   }
 
-  /// The first pixel's bytes in the working space.
-  static func firstPixel(_ image: CGImage) -> [UInt8] {
-    let data = image.dataProvider!.data! as Data
-    return Array(data.prefix(4))
+  /// Each pixel's red channel in the first row, from 0 to 1: 8-bit levels, or half floats.
+  static func reds(_ image: CGImage) -> [Double] {
+    let bytes = [UInt8](image.dataProvider!.data! as Data)
+    let pixelBytes = image.bitsPerPixel / 8
+    return (0..<image.width).map { x in
+      let offset = x * pixelBytes
+      guard image.bitsPerComponent == 16 else { return Double(bytes[offset]) / 255 }
+      return Double(Float16(bitPattern: UInt16(bytes[offset]) | UInt16(bytes[offset + 1]) << 8))
+    }
+  }
+
+  /// A row of 256 pixels whose red runs through every 8-bit level, in `space`.
+  static func redRamp(space: CGColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!) -> Data {
+    let context = CGContext(
+      data: nil, width: 256, height: 1, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
+    for x in 0..<256 {
+      pixels[x * 4] = UInt8(x)
+      pixels[x * 4 + 1] = 0
+      pixels[x * 4 + 2] = 0
+    }
+    let data = NSMutableData()
+    let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+    CGImageDestinationFinalize(destination)
+    return data as Data
   }
 
   @Test func formatsAndScalesComeFromTheName() {
@@ -53,19 +76,46 @@ import UniformTypeIdentifiers
     #expect(decoded.pointSize == CGSize(width: 32, height: 16))
     #expect(decoded.hasAlpha)
     #expect(!decoded.isDownsampled)
-    #expect(decoded.image.colorSpace?.name == CGColorSpace.displayP3)
+    // An sRGB image stays in sRGB, which keeps every level.
+    #expect(decoded.image.colorSpace?.name == CGColorSpace.sRGB)
     let opaque = try await ImageDecoder.decode(Self.image(8, 8), format: .png, scale: 1)
     #expect(!opaque.hasAlpha)
   }
 
-  /// The same colour stored in sRGB and in Display P3 decodes to the same pixels in the working space.
+  /// The same colour stored in sRGB and in Display P3 is drawn into one 16-bit working space, where it is the
+  /// same pixels.
   @Test func colourSpacesAreComparedInOneWorkingSpace() async throws {
-    let sRGB = try await ImageDecoder.decode(Self.image(4, 4), format: .png, scale: 1)
-    let p3 = try await ImageDecoder.decode(
+    let sRGB = try await ImageDecoder.source(Self.image(4, 4), format: .png, scale: 1)
+    let p3 = try await ImageDecoder.source(
       Self.image(4, 4, space: CGColorSpace(name: CGColorSpace.displayP3)!), format: .png, scale: 1)
-    let a = Self.firstPixel(sRGB.image)
-    let b = Self.firstPixel(p3.image)
-    #expect(zip(a, b).allSatisfy { abs(Int($0) - Int($1)) <= 2 })
+    let working = ImageDecoder.workingSpace(for: [sRGB, p3])
+    #expect(working.bitsPerComponent == 16)
+    #expect(working.space.name == CGColorSpace.extendedSRGB)
+    let a = Self.reds(try ImageDecoder.render(sRGB, in: working).image)
+    let b = Self.reds(try ImageDecoder.render(p3, in: working).image)
+    #expect(abs(a[0] - b[0]) < 0.01)
+  }
+
+  /// Every level of a saturated colour stays its own, so two snapshots one level apart never decode the same:
+  /// in their shared space, and converted into extended sRGB beside another space. 8-bit Display P3 merged
+  /// about 20 of sRGB's 256 reds, and even 16-bit Display P3 merged some.
+  @Test func aOneLevelDifferenceSurvivesDecoding() async throws {
+    let ramp = try await ImageDecoder.source(Self.redRamp(), format: .png, scale: 1)
+    let same = ImageDecoder.workingSpace(for: [ramp, ramp])
+    #expect(same.space.name == CGColorSpace.sRGB && same.bitsPerComponent == 8)
+    #expect(Set(Self.reds(try ImageDecoder.render(ramp, in: same).image)).count == 256)
+
+    let p3 = try await ImageDecoder.source(
+      Self.redRamp(space: CGColorSpace(name: CGColorSpace.displayP3)!), format: .png, scale: 1)
+    let mixed = ImageDecoder.workingSpace(for: [ramp, p3])
+    #expect(mixed.bitsPerComponent == 16)
+    #expect(Set(Self.reds(try ImageDecoder.render(ramp, in: mixed).image)).count == 256)
+    #expect(Set(Self.reds(try ImageDecoder.render(p3, in: mixed).image)).count == 256)
+
+    // Greyscale goes into sRGB, where each grey is exact.
+    let grey = try await ImageDecoder.source(
+      Self.image(2, 2, space: CGColorSpace(name: CGColorSpace.linearGray)!, color: [0.5, 1]), format: .png, scale: 1)
+    #expect(ImageDecoder.workingSpace(for: [grey, grey]).space.name == CGColorSpace.sRGB)
   }
 
   @Test func aLargeImageIsDownsampledAndKeepsItsSize() async throws {

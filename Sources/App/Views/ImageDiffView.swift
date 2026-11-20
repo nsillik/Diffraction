@@ -32,7 +32,9 @@ struct ImageDiffView: View {
         Text(sizes)
           .font(.callout)
           .foregroundStyle(.secondary)
-          .lineLimit(2)
+          .lineLimit(1)
+          .truncationMode(.middle)
+          .help(sizes)
       }
       Spacer(minLength: 8)
       Picker("Mode", selection: $model.mode) {

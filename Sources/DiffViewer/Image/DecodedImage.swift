@@ -3,14 +3,13 @@ import Foundation
 import Git
 import ImageIO
 
-/// One side of an image, decoded for drawing (see docs/tech-stack.md, "Image diff").
+/// One side of an image, decoded for drawing and comparing (see docs/tech-stack.md, "Image diff").
 ///
-/// The pixels are drawn into one working colour space, Display P3, so an sRGB image and a P3 image of the same
-/// colours look and compare the same. A large image is downsampled for display to at most
-/// ``ImageDecoder/maximumDisplayPixels`` on its long side, so memory stays bounded; its size is still the
-/// file's.
+/// Both sides are drawn into one working space, chosen for the pair by ``ImageDecoder/workingSpace(for:)``, so
+/// they compare pixel for pixel. A large image is downsampled for display to at most
+/// ``ImageDecoder/maximumDisplayPixels`` on its long side, so memory stays bounded; its size is still the file's.
 nonisolated public struct DecodedImage: @unchecked Sendable {
-  /// The image to draw, in the working colour space. CGImage is immutable, so it is safe to share.
+  /// The image to draw, in the working space. CGImage is immutable, so it is safe to share.
   public let image: CGImage
   /// The file's size, in pixels, before any downsampling.
   public let pixelSize: CGSize
@@ -18,7 +17,7 @@ nonisolated public struct DecodedImage: @unchecked Sendable {
   public let scale: Int
   /// Whether the image has an alpha channel, so a checkerboard shows through.
   public let hasAlpha: Bool
-  /// The file's colour space, by name, such as "sRGB IEC61966-2.1".
+  /// The file's colour space, by name, such as "kCGColorSpaceSRGB".
   public let colorSpaceName: String?
   /// How many frames the file has. Only the first is drawn.
   public let frameCount: Int
@@ -32,6 +31,32 @@ nonisolated public struct DecodedImage: @unchecked Sendable {
 
   /// Whether the drawn image was downsampled from the file's pixels.
   public var isDownsampled: Bool { CGFloat(image.width) < pixelSize.width }
+}
+
+/// One side read from its file, in its own colour space, before both sides are drawn into one working space.
+nonisolated public struct SourceImage: @unchecked Sendable {
+  public let image: CGImage
+  public let pixelSize: CGSize
+  public let scale: Int
+  public let hasAlpha: Bool
+  public let frameCount: Int
+  public let format: ImageFormat
+
+  /// The colour space its pixels are in: an indexed image's base space, or sRGB if it names none.
+  public var colorSpace: CGColorSpace {
+    guard let space = image.colorSpace else { return ImageDecoder.sRGB }
+    return space.model == .indexed ? (space.baseColorSpace ?? ImageDecoder.sRGB) : space
+  }
+}
+
+/// The colour space and depth two sides are drawn into, so they compare pixel for pixel.
+nonisolated public struct WorkingSpace: @unchecked Sendable, Equatable {
+  public let space: CGColorSpace
+  public let bitsPerComponent: Int
+
+  public static func == (lhs: WorkingSpace, rhs: WorkingSpace) -> Bool {
+    lhs.bitsPerComponent == rhs.bitsPerComponent && CFEqual(lhs.space, rhs.space)
+  }
 }
 
 public enum ImageDecodeError: Error, Equatable, Sendable, LocalizedError {
@@ -49,11 +74,12 @@ nonisolated public enum ImageDecoder {
   /// The longest side, in pixels, an image is drawn at. A larger image is downsampled for display.
   public static let maximumDisplayPixels = 4_096
 
-  /// The working colour space images are drawn into.
-  public static let workingSpace = CGColorSpace(name: CGColorSpace.displayP3)!
+  static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+  static let extendedSRGB = CGColorSpace(name: CGColorSpace.extendedSRGB)!
 
+  /// Reads one side, downsampled if large, in its own colour space.
   @concurrent
-  public static func decode(_ data: Data, format: ImageFormat, scale: Int) async throws -> DecodedImage {
+  public static func source(_ data: Data, format: ImageFormat, scale: Int) async throws -> SourceImage {
     try Task.checkCancellation()
     let options = [kCGImageSourceShouldCache: false] as CFDictionary
     guard let source = CGImageSourceCreateWithData(data as CFData, options), CGImageSourceGetCount(source) > 0,
@@ -78,24 +104,62 @@ nonisolated public enum ImageDecoder {
     guard let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions) else {
       throw ImageDecodeError.unreadable
     }
-    try Task.checkCancellation()
     let hasAlpha =
       switch decoded.alphaInfo {
       case .none, .noneSkipFirst, .noneSkipLast: false
       default: true
       }
-    guard let image = redraw(decoded) else { throw ImageDecodeError.unreadable }
-    return DecodedImage(
-      image: image, pixelSize: CGSize(width: width, height: height), scale: scale, hasAlpha: hasAlpha,
-      colorSpaceName: decoded.colorSpace?.name as String?, frameCount: CGImageSourceGetCount(source), format: format)
+    return SourceImage(
+      image: decoded, pixelSize: CGSize(width: width, height: height), scale: scale, hasAlpha: hasAlpha,
+      frameCount: CGImageSourceGetCount(source), format: format)
   }
 
-  /// The image drawn into the working space, 8 bits a channel with premultiplied alpha.
-  static func redraw(_ image: CGImage) -> CGImage? {
+  /// The space two sides are drawn into. Snapshots are nearly always in one RGB space, which keeps every level
+  /// as it is. Greyscale goes into sRGB, where each grey is exact. Anything else, such as an sRGB image against
+  /// a Display P3 one, or a side with more than 8 bits a channel, goes into extended sRGB in half floats: sRGB's
+  /// primaries, with values past 0 and 1 for wider colours, which keeps every 8-bit level of sRGB and of Display
+  /// P3 apart. Display P3, even at 16 bits or in floats, merges some of sRGB's levels, so two snapshots one level
+  /// apart could decode the same.
+  public static func workingSpace(for sources: [SourceImage]) -> WorkingSpace {
+    let deep = sources.contains { $0.image.bitsPerComponent > 8 }
+    let spaces = sources.map(\.colorSpace)
+    if !deep, let first = spaces.first {
+      if first.model == .rgb, spaces.allSatisfy({ CFEqual($0, first) }) {
+        return WorkingSpace(space: first, bitsPerComponent: 8)
+      }
+      if spaces.allSatisfy({ $0.model == .monochrome || CFEqual($0, sRGB) }) {
+        return WorkingSpace(space: sRGB, bitsPerComponent: 8)
+      }
+    }
+    return WorkingSpace(space: extendedSRGB, bitsPerComponent: 16)
+  }
+
+  /// One side drawn into the working space, with premultiplied alpha.
+  public static func render(_ source: SourceImage, in working: WorkingSpace) throws -> DecodedImage {
+    guard let image = redraw(source.image, in: working) else { throw ImageDecodeError.unreadable }
+    return DecodedImage(
+      image: image, pixelSize: source.pixelSize, scale: source.scale, hasAlpha: source.hasAlpha,
+      colorSpaceName: source.colorSpace.name as String?, frameCount: source.frameCount, format: source.format)
+  }
+
+  /// Reads and draws one image on its own, as if it were both sides.
+  @concurrent
+  public static func decode(_ data: Data, format: ImageFormat, scale: Int) async throws -> DecodedImage {
+    let source = try await source(data, format: format, scale: scale)
+    return try render(source, in: workingSpace(for: [source]))
+  }
+
+  static func redraw(_ image: CGImage, in working: WorkingSpace) -> CGImage? {
+    // 16 bits a channel are half floats, for extended sRGB's values past 0 and 1.
+    let info: UInt32 =
+      working.bitsPerComponent == 16
+      ? CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.floatComponents.rawValue
+        | CGBitmapInfo.byteOrder16Little.rawValue
+      : CGImageAlphaInfo.premultipliedLast.rawValue
     guard
       let context = CGContext(
-        data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0, space: workingSpace,
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        data: nil, width: image.width, height: image.height, bitsPerComponent: working.bitsPerComponent,
+        bytesPerRow: 0, space: working.space, bitmapInfo: info)
     else { return nil }
     context.interpolationQuality = .none
     context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
