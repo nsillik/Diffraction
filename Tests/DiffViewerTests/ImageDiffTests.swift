@@ -112,10 +112,27 @@ import UniformTypeIdentifiers
     #expect(Set(Self.reds(try ImageDecoder.render(ramp, in: mixed).image)).count == 256)
     #expect(Set(Self.reds(try ImageDecoder.render(p3, in: mixed).image)).count == 256)
 
-    // Greyscale goes into sRGB, where each grey is exact.
+    // Gamma 2.2 grey, the usual one, goes into sRGB, where each grey is exact. Linear grey would keep 183 of
+    // 256 there, so it goes into half floats.
     let grey = try await ImageDecoder.source(
-      Self.image(2, 2, space: CGColorSpace(name: CGColorSpace.linearGray)!, color: [0.5, 1]), format: .png, scale: 1)
-    #expect(ImageDecoder.workingSpace(for: [grey, grey]).space.name == CGColorSpace.sRGB)
+      Self.image(2, 2, space: CGColorSpace(name: CGColorSpace.genericGrayGamma2_2)!, color: [0.5, 1]), format: .png,
+      scale: 1)
+    #expect(ImageDecoder.workingSpace(for: [grey, grey]) == WorkingSpace(space: ImageDecoder.sRGB, bitsPerComponent: 8))
+    #expect(!ImageDecoder.keepsEveryLevelInSRGB(CGColorSpace(name: CGColorSpace.linearGray)!))
+    let linear = SourceImage(
+      image: try #require(Self.greyRamp(CGColorSpace(name: CGColorSpace.linearGray)!)), pixelSize: CGSize(width: 256, height: 1),
+      scale: 1, hasAlpha: false, frameCount: 1, format: .png)
+    #expect(ImageDecoder.workingSpace(for: [linear, linear]).bitsPerComponent == 16)
+  }
+
+  /// 256 greys in a row, in `space`, as a CGImage.
+  static func greyRamp(_ space: CGColorSpace) -> CGImage? {
+    let context = CGContext(
+      data: nil, width: 256, height: 1, bitsPerComponent: 8, bytesPerRow: 256, space: space,
+      bitmapInfo: CGImageAlphaInfo.none.rawValue)
+    let pixels = context?.data?.assumingMemoryBound(to: UInt8.self)
+    for level in 0..<256 { pixels?[level] = UInt8(level) }
+    return context?.makeImage()
   }
 
   @Test func aLargeImageIsDownsampledAndKeepsItsSize() async throws {
@@ -217,5 +234,35 @@ import UniformTypeIdentifiers
     await model.settle()
     #expect(loads.value == 4)
     #expect(model.new.image?.pixelSize == CGSize(width: 6, height: 6))
+  }
+
+  /// Once both sides load they are compared; an added image has nothing to compare.
+  @Test func bothSidesAreComparedOnceLoaded() async throws {
+    let (file, comparison) = Self.file(old: Self.oldID, new: Self.newID)
+    let model = model(file, comparison, images: [Self.oldID: Self.image(8, 8), Self.newID: Self.image(8, 8, color: [0.1, 0.2, 0.3, 1])])
+    await model.settle()
+    let change = try #require(model.change.change)
+    #expect(change.changedPixels == 64)
+
+    let (added, _) = Self.file(old: nil, new: Self.newID)
+    let other = self.model(added, comparison, images: [Self.newID: Self.image(8, 8)])
+    await other.settle()
+    guard case .notCompared = other.change else {
+      Issue.record("An added image was compared: \(other.change)")
+      return
+    }
+    #expect(ImageDiffModel.Mode.difference.comparesSides && ImageDiffModel.Mode.split.comparesSides)
+    #expect(!ImageDiffModel.Mode.oneUp.comparesSides)
+  }
+
+  @Test func theSplitStaysWithinTheImages() {
+    let (file, comparison) = Self.file(old: Self.oldID, new: Self.newID)
+    let model = model(file, comparison, images: [:])
+    model.splitFraction = 1.4
+    #expect(model.splitFraction == 1)
+    model.splitFraction = -0.2
+    #expect(model.splitFraction == 0)
+    model.splitFraction = 0.3
+    #expect(model.splitFraction == 0.3)
   }
 }

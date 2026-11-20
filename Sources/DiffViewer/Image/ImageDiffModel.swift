@@ -19,6 +19,10 @@ public final class ImageDiffModel {
     case twoUp
     /// One at a time, in place, switched with the toggle.
     case oneUp
+    /// Both greyed and dimmed, with each changed pixel red.
+    case difference
+    /// Old left of a divider and new right of it, in place, with the divider dragged across.
+    case split
 
     public var id: Self { self }
 
@@ -26,8 +30,13 @@ public final class ImageDiffModel {
       switch self {
       case .twoUp: "Two-Up"
       case .oneUp: "One-Up"
+      case .difference: "Difference"
+      case .split: "Split"
       }
     }
+
+    /// Whether the mode needs both sides, so an added or deleted image cannot show it.
+    public var comparesSides: Bool { self == .difference || self == .split }
   }
 
   /// One side as it stands.
@@ -52,10 +61,31 @@ public final class ImageDiffModel {
     }
   }
 
+  /// What changed between the sides, once both have loaded.
+  nonisolated public enum Change: Sendable {
+    /// A side is missing, failed, or still loading, so there is nothing to compare yet.
+    case notCompared
+    case comparing
+    case compared(ImageChange)
+    case failed(String)
+
+    public var change: ImageChange? {
+      if case let .compared(change) = self { change } else { nil }
+    }
+  }
+
   public private(set) var file: DiffFile
   public private(set) var old: Side = .loading
   public private(set) var new: Side = .loading
+  public private(set) var change: Change = .notCompared
   public var mode: Mode = .twoUp
+  /// Where Split's divider is, from 0 at the images' left edge to 1 at their right.
+  public var splitFraction: Double = 0.5 {
+    didSet {
+      let clamped = min(1, max(0, splitFraction))
+      if clamped != splitFraction { splitFraction = clamped }
+    }
+  }
   /// The side One-Up shows.
   public var oneUpSide: DiffSide = .new
   /// Increases to ask the canvas to fit the images to the view, or to show them at their actual size.
@@ -101,7 +131,7 @@ public final class ImageDiffModel {
   public func fitTapped() { fitRequest += 1 }
   public func actualSizeTapped() { actualSizeRequest += 1 }
 
-  /// Waits for both sides to load. For tests.
+  /// Waits for both sides to load, and to be compared. For tests.
   public func settle() async {
     await loading?.value
   }
@@ -110,6 +140,7 @@ public final class ImageDiffModel {
     loading?.cancel()
     old = file.old?.blob == nil ? .none : .loading
     new = file.new?.blob == nil ? .none : .loading
+    change = .notCompared
     let client = diffClient
     let (file, comparison, repository) = (file, comparison, repository)
     loading = Task { [weak self] in
@@ -117,6 +148,20 @@ public final class ImageDiffModel {
       guard !Task.isCancelled, let self else { return }
       self.old = old
       self.new = new
+      // The sides show first; the comparison follows, off the main actor.
+      guard let oldImage = old.image, let newImage = new.image else { return }
+      self.change = .comparing
+      let change: Change
+      do {
+        change = .compared(try await ImageComparer.compare(oldImage, newImage))
+      } catch is CancellationError {
+        return
+      } catch {
+        logger.error("Could not compare \(file.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+        change = .failed("The images could not be compared.")
+      }
+      guard !Task.isCancelled else { return }
+      self.change = change
     }
   }
 
