@@ -18,15 +18,16 @@ public struct UpstreamMove: Sendable, Hashable {
   }
 }
 
-/// A tree with one side's changes replayed onto another base.
-public struct Replay: Sendable, Hashable {
-  public var tree: ObjectID
-  /// Paths both sides changed, which keep the replayed tree's version.
-  public var conflicts: [String]
+/// One path's entry after a change between two trees, or nil when the change removed it.
+public struct TreeChange: Sendable, Hashable {
+  public var path: String
+  public var mode: FileMode?
+  public var id: ObjectID?
 
-  public init(tree: ObjectID, conflicts: [String]) {
-    self.tree = tree
-    self.conflicts = conflicts
+  public init(path: String, mode: FileMode?, id: ObjectID?) {
+    self.path = path
+    self.mode = mode
+    self.id = id
   }
 }
 
@@ -60,55 +61,6 @@ extension Git {
     return nil
   }
 
-  /// Replays the changes from `base` to `tree` onto `onto`, as a three-way merge of trees, so the result is
-  /// `onto` with those changes. Paths both sides changed keep `tree`'s version and are listed.
-  ///
-  /// git writes the merged trees into `folder`, reading the repository's objects as alternates, and
-  /// `alsoReading` before them, so nothing is written into the repository (issue #60).
-  public func replay(
-    _ tree: ObjectID, from base: ObjectID, onto: ObjectID, in repository: Repository, writingInto folder: URL,
-    alsoReading: [URL] = []
-  ) async throws(GitError) -> Replay {
-    let writer = writing(into: folder, alsoReading: alsoReading, in: repository)
-    let arguments = [
-      "merge-tree", "--write-tree", "--name-only", "--no-messages", "--merge-base=\(base.rawValue)^{tree}",
-      "\(tree.rawValue)^{tree}", "\(onto.rawValue)^{tree}",
-    ]
-    let result = try await writer.run(arguments, in: repository.topLevel)
-    // 1 means the merge has conflicts, and still prints its tree.
-    guard result.status == 0 || result.status == 1 else {
-      throw .commandFailed(arguments: arguments, status: result.status, message: result.standardErrorText)
-    }
-    let lines = Git.lines(result.standardOutput)
-    guard let first = lines.first, let merged = ObjectID(validating: first) else {
-      throw .unexpectedOutput(arguments: arguments)
-    }
-    var conflicts: [String] = []
-    for path in lines.dropFirst() where !path.isEmpty && !conflicts.contains(path) { conflicts.append(path) }
-    guard !conflicts.isEmpty else { return Replay(tree: merged, conflicts: []) }
-    return Replay(
-      tree: try await taking(conflicts, from: tree, into: merged, writer: writer, in: repository), conflicts: conflicts)
-  }
-
-  /// A commit of `tree` on `parent`, written into `folder`, so a replayed base can be pinned like any commit.
-  /// Its author and date are fixed, so the same tree on the same parent is always the same commit.
-  public func commit(
-    tree: ObjectID, parent: ObjectID, message: String, in repository: Repository, writingInto folder: URL
-  ) async throws(GitError) -> ObjectID {
-    var writer = writing(into: folder, alsoReading: [], in: repository)
-    for (key, value) in [
-      "GIT_AUTHOR_NAME": "Diffraction", "GIT_AUTHOR_EMAIL": "diffraction@localhost",
-      "GIT_COMMITTER_NAME": "Diffraction", "GIT_COMMITTER_EMAIL": "diffraction@localhost",
-      "GIT_AUTHOR_DATE": "1700000000 +0000", "GIT_COMMITTER_DATE": "1700000000 +0000",
-    ] {
-      writer.additionalEnvironment[key] = value
-    }
-    let arguments = ["commit-tree", tree.rawValue, "-p", parent.rawValue, "-m", message]
-    let output = try await writer.output(arguments, in: repository.topLevel)
-    guard let id = Git.objectID(output) else { throw .unexpectedOutput(arguments: arguments) }
-    return id
-  }
-
   /// The paths that differ between two tree-ishes.
   public func changedPaths(from base: ObjectID, to head: ObjectID, in repository: Repository) async throws(GitError)
     -> [String]
@@ -118,41 +70,31 @@ extension Git {
     return Git.nullSeparated(output).filter { !$0.isEmpty }
   }
 
-  // MARK: Helpers
-
-  /// A git that writes objects into `folder` and reads `alsoReading`, then the repository's own objects.
-  private func writing(into folder: URL, alsoReading: [URL], in repository: Repository) -> Git {
-    var folders = [folder.path] + alsoReading.map(\.path)
-    for path in repository.objectDirectories where !folders.contains(path) { folders.append(path) }
-    return reading(repository, from: folders)
-  }
-
-  /// `merged` with each of `paths` as it is in `source`, or removed where `source` lacks it, through an index of
-  /// its own in the temporary folder.
-  private func taking(
-    _ paths: [String], from source: ObjectID, into merged: ObjectID, writer: Git, in repository: Repository
-  ) async throws(GitError) -> ObjectID {
-    let index = FileManager.default.temporaryDirectory.appendingPathComponent("diffraction-replay-\(UUID().uuidString).index")
-    defer { try? FileManager.default.removeItem(at: index) }
-    var git = writer
-    git.additionalEnvironment["GIT_INDEX_FILE"] = index.path
-    _ = try await git.output(["read-tree", merged.rawValue], in: repository.topLevel)
-    for path in paths {
-      let entry = try await git.output(["ls-tree", "-z", "\(source.rawValue)^{tree}", "--", path], in: repository.topLevel)
-      // "<mode> <type> <id>\t<path>"
-      let fields = String(decoding: entry, as: UTF8.self).split(separator: "\t", maxSplits: 1).first?
-        .split(separator: " ") ?? []
-      if fields.count == 3 {
-        _ = try await git.output(
-          ["update-index", "--add", "--cacheinfo", "\(fields[0]),\(fields[2]),\(path)"], in: repository.topLevel)
-      } else {
-        _ = try await git.output(["update-index", "--force-remove", "--", path], in: repository.topLevel)
+  /// Each path that differs between two tree-ishes, with its entry on the second, read-only. Renames are a
+  /// removal and an addition.
+  public func treeChanges(from base: ObjectID, to head: ObjectID, in repository: Repository) async throws(GitError)
+    -> [TreeChange]
+  {
+    let arguments = ["diff-tree", "-r", "-z", "--no-renames", base.rawValue, head.rawValue]
+    let fields = Git.nullSeparated(try await output(arguments, in: repository))
+    var changes: [TreeChange] = []
+    var index = 0
+    // ":<old mode> <new mode> <old id> <new id> <status>", then the path.
+    while index + 1 < fields.count {
+      let header = fields[index].split(separator: " ")
+      let path = fields[index + 1]
+      index += 2
+      guard header.count == 5, header[0].hasPrefix(":"), let mode = FileMode(octal: header[1]) else {
+        throw .unexpectedOutput(arguments: arguments)
       }
+      let deleted = header[4] == "D"
+      changes.append(
+        TreeChange(path: path, mode: deleted ? nil : mode, id: deleted ? nil : ObjectID(validating: String(header[3]))))
     }
-    let output = try await git.output(["write-tree"], in: repository.topLevel)
-    guard let tree = Git.objectID(output) else { throw .unexpectedOutput(arguments: ["write-tree"]) }
-    return tree
+    return changes
   }
+
+  // MARK: Helpers
 
   private func verifiedCommit(_ revision: String, in repository: Repository) async throws(GitError) -> ObjectID? {
     let result = try await reading(repository).run(

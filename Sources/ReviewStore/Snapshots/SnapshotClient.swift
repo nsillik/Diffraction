@@ -71,7 +71,11 @@ public enum RoundSnapshot {
   public static let maximumFileBytes = 100 * 1024 * 1024
 
   public static func capture(_ request: SnapshotRequest, git: Git) async throws -> SnapshotResult {
-    let reader = try ObjectReader(git: git, repository: request.repository)
+    // The base may be a replayed one in the review's folder (issue #60), so the folders the repository reads
+    // are read here too.
+    let reader = try ObjectReader(
+      git: git, repository: request.repository,
+      objectDirectories: request.repository.objectDirectories.map { URL(fileURLWithPath: $0) })
     do {
       let base: ObjectID? =
         switch request.document.comparison.base {

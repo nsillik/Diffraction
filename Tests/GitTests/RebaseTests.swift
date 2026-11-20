@@ -70,61 +70,19 @@ import Testing
     #expect(move == UpstreamMove(upstream: "main", oldFork: fork, newFork: tip))
   }
 
-  /// A base that was one of the agent's own commits is replayed onto the new fork, as git's rebase made it, and
-  /// every object goes into the given folder.
-  @Test func aBaseOnTheAgentsCommitsIsReplayedIntoAFolder() async throws {
+  @Test func treeChangesListEachPathWithItsNewEntry() async throws {
     let (repository, fork) = try await repository()
     try repository.write("agent.txt", "a, edited\n")
-    try await repository.commitAll("agent one")
-    let base = try await head(repository)
-    try repository.write("agent.txt", "a, edited twice\n")
-    try await repository.commitAll("agent two")
-    let tip = try await upstream(repository, "shared.txt", "one\ntwo\nthree, upstream\n")
-    try await repository.run("rebase", "-q", "main")
-    let rebasedBase = try await head(repository, "HEAD~1")
-    let located = try await repository.locate()
-
-    let move = try #require(try await repository.git.upstreamMove(of: base, in: located))
-    #expect(move.oldFork == fork && move.newFork == tip)
-    let before = try await objectCount(repository)
-    let folder = repository.root.appendingPathComponent("review-objects", isDirectory: true)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-
-    let replay = try await repository.git.replay(base, from: move.oldFork, onto: move.newFork, in: located, writingInto: folder)
-    #expect(replay.conflicts.isEmpty)
-    #expect(replay.tree == ObjectID(try await repository.run("rev-parse", "\(rebasedBase.rawValue)^{tree}")))
-    let commit = try await repository.git.commit(
-      tree: replay.tree, parent: move.newFork, message: "replayed", in: located, writingInto: folder)
-
-    // The repository has no new objects; the folder has them, and a reader of it sees the commit.
-    #expect(try await objectCount(repository) == before)
-    #expect(!(try FileManager.default.subpathsOfDirectory(atPath: folder.path)).isEmpty)
-    var reading = located
-    reading.objectDirectories = [folder.path]
-    #expect(try await repository.git.treeID(of: commit, in: reading) == replay.tree)
-    #expect(try await repository.git.changedPaths(from: move.oldFork, to: move.newFork, in: reading) == ["shared.txt"])
-    // Its fork point is the new one, so it does not move again.
-    #expect(try await repository.git.upstreamMove(of: commit, in: reading) == nil)
-  }
-
-  @Test func aConflictKeepsTheReplayedSide() async throws {
-    let (repository, fork) = try await repository()
-    try repository.write("shared.txt", "one\ntwo, agent\nthree\n")
-    try repository.write("agent.txt", "a, edited\n")
+    try repository.remove("shared.txt")
+    try repository.write("new.txt", "new\n")
     try await repository.commitAll("agent")
-    let base = try await head(repository)
-    let tip = try await upstream(repository, "shared.txt", "one\ntwo, upstream\nthree\n")
     let located = try await repository.locate()
-    let folder = repository.root.appendingPathComponent("scratch", isDirectory: true)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-
-    let replay = try await repository.git.replay(base, from: fork, onto: tip, in: located, writingInto: folder)
-    #expect(replay.conflicts == ["shared.txt"])
-    var reading = located
-    reading.objectDirectories = [folder.path]
-    let shared = try await repository.git.output(["show", "\(replay.tree.rawValue):shared.txt"], in: reading)
-    #expect(String(decoding: shared, as: UTF8.self) == "one\ntwo, agent\nthree\n")
-    let agent = try await repository.git.output(["show", "\(replay.tree.rawValue):agent.txt"], in: reading)
-    #expect(String(decoding: agent, as: UTF8.self) == "a, edited\n")
+    let changes = try await repository.git.treeChanges(from: fork, to: try await head(repository), in: located)
+    #expect(changes.map(\.path) == ["agent.txt", "new.txt", "shared.txt"])
+    #expect(changes.map { $0.mode } == [.regular, .regular, nil])
+    #expect(changes[2].id == nil && changes[0].id != nil)
+    #expect(try await repository.git.changedPaths(from: fork, to: try await head(repository), in: located) == [
+      "agent.txt", "new.txt", "shared.txt",
+    ])
   }
 }

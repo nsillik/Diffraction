@@ -100,13 +100,16 @@ import SQLiteData
   /// For a checkpoint, a fingerprint of the review's comments and replies when it was made, as
   /// ``ReviewThread/state(of:)`` gives it. Undo is allowed only while they are unchanged.
   public var checkpointState: String?
+  /// The review's base when the round closed, which its snapshot was built on. Nil for rounds before
+  /// migration 10 whose review's base has not moved since, so it is the review's base (issue #60).
+  public var base: String?
 
   public init(
     id: RoundID, reviewID: ReviewID, number: Int, sentAt: Date, headCommit: String? = nil,
     snapshotTree: String? = nil, pickedUpAt: Date? = nil, pickedUpBy: String? = nil, delivery: Delivery? = nil,
     deliveredTo: String? = nil, agentBusy: Bool? = nil, contentNotKept: [String] = [],
     changedAfterViewing: [String] = [], changedAfterViewingUnknown: Bool = false, snapshotProblem: String? = nil,
-    approved: Bool = false, checkpoint: Bool = false, checkpointState: String? = nil
+    approved: Bool = false, checkpoint: Bool = false, checkpointState: String? = nil, base: String? = nil
   ) {
     self.id = id
     self.reviewID = reviewID
@@ -126,6 +129,7 @@ import SQLiteData
     self.approved = approved
     self.checkpoint = checkpoint
     self.checkpointState = checkpointState
+    self.base = base
   }
 }
 

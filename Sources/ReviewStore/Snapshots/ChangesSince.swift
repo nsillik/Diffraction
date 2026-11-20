@@ -11,11 +11,53 @@ public struct ChangesSinceRequest: Sendable {
   public var current: SnapshotRequest
   /// The changes-since document shown before, so the new one continues its row ids.
   public var previous: DiffDocument?
+  /// The base the round's snapshot was built on, and the review's base now. When they differ, the upstream
+  /// changes between them are left out, unless `showsUpstream` (issue #60).
+  public var roundBase: ObjectID?
+  public var currentBase: ObjectID?
+  public var showsUpstream: Bool
 
-  public init(round: Round, current: SnapshotRequest, previous: DiffDocument? = nil) {
+  public init(
+    round: Round, current: SnapshotRequest, previous: DiffDocument? = nil, roundBase: ObjectID? = nil,
+    currentBase: ObjectID? = nil, showsUpstream: Bool = false
+  ) {
     self.round = round
     self.current = current
     self.previous = previous
+    self.roundBase = roundBase
+    self.currentBase = currentBase
+    self.showsUpstream = showsUpstream
+  }
+
+  /// Whether the review's base moved since the round, so there are upstream changes to leave out or show.
+  public var baseMoved: Bool {
+    guard let roundBase, let currentBase else { return false }
+    return roundBase != currentBase
+  }
+}
+
+/// The upstream changes between a round's base and the review's base now (issue #60).
+public struct UpstreamChanges: Sendable, Hashable {
+  public var from: ObjectID
+  public var to: ObjectID
+  /// The paths the upstream changed.
+  public var paths: [String]
+  /// Whether they are left out of the diff, rather than shown.
+  public var leftOut: Bool
+  /// Paths the agent and the upstream both changed, which show the upstream's changes too.
+  public var conflicts: [String]
+  /// Why they could not be left out, if they could not.
+  public var problem: String?
+
+  public init(
+    from: ObjectID, to: ObjectID, paths: [String], leftOut: Bool, conflicts: [String] = [], problem: String? = nil
+  ) {
+    self.from = from
+    self.to = to
+    self.paths = paths
+    self.leftOut = leftOut
+    self.conflicts = conflicts
+    self.problem = problem
   }
 }
 
@@ -32,11 +74,14 @@ public struct ChangesSince: Sendable {
   /// The scratch folder that holds the snapshot of the code now. Keep it for as long as the document is shown;
   /// it is deleted when released.
   public var scratch: ScratchObjects?
+  /// The upstream changes since the round's base, when the review's base moved (issue #60).
+  public var upstream: UpstreamChanges?
 
   public init(
     document: DiffDocument, repository: Repository, notCompared: [String], currentTree: ObjectID,
-    scratch: ScratchObjects? = nil
+    scratch: ScratchObjects? = nil, upstream: UpstreamChanges? = nil
   ) {
+    self.upstream = upstream
     self.document = document
     self.repository = repository
     self.notCompared = notCompared
@@ -177,6 +222,28 @@ extension ChangesSince {
     let notCompared = Set(request.round.contentNotKept + current.contentNotKept).sorted()
     let files = notCompared.filter { !$0.hasSuffix("/") }
     var from = roundTree
+    // After a rebase onto newer upstream commits, the round's snapshot is replayed onto the review's base now,
+    // so the diff holds the agent's changes and not the upstream's (issue #60).
+    var upstream: UpstreamChanges?
+    if request.baseMoved, let roundBase = request.roundBase, let currentBase = request.currentBase {
+      let paths = (try? await git.changedPaths(from: roundBase, to: currentBase, in: repository)) ?? []
+      if request.showsUpstream {
+        upstream = UpstreamChanges(from: roundBase, to: currentBase, paths: paths, leftOut: false)
+      } else {
+        do {
+          let replay = try await TreeReplay.replay(
+            roundTree, from: roundBase, onto: currentBase, git: git, repository: repository, folder: scratch.directory,
+            format: request.current.format)
+          from = replay.tree
+          upstream = UpstreamChanges(
+            from: roundBase, to: currentBase, paths: paths, leftOut: true, conflicts: replay.conflicts)
+        } catch {
+          upstream = UpstreamChanges(
+            from: roundBase, to: currentBase, paths: paths, leftOut: false, problem: error.localizedDescription)
+        }
+      }
+      try Task.checkCancellation()
+    }
     if !files.isEmpty {
       let reader = try ObjectReader(git: git, repository: repository, objectDirectories: [scratch.directory, reviewFolder])
       do {
@@ -206,7 +273,8 @@ extension ChangesSince {
     let document = try await git.loadDocument(
       resolved: resolved, in: repository, following: request.previous, cache: cache)
     return ChangesSince(
-      document: document, repository: repository, notCompared: notCompared, currentTree: current.tree, scratch: scratch)
+      document: document, repository: repository, notCompared: notCompared, currentTree: current.tree, scratch: scratch,
+      upstream: upstream)
   }
 
   /// The entry at a path in a tree, or nil if the path is not there.

@@ -8,7 +8,7 @@ import SQLiteData
 /// in one statement. Migrations that may have reached a user's database are never edited.
 enum Schema {
   /// The schema this build reads and writes.
-  static let version = 9
+  static let version = 10
 
   static func migrator() -> DatabaseMigrator {
     var migrator = DatabaseMigrator()
@@ -212,6 +212,12 @@ enum Schema {
       )
       .execute(db)
       try #sql("PRAGMA user_version = 9").execute(db)
+    }
+    // The review's base when each round closed, since a rebase can move it (issue #60). Older rounds were all on
+    // the review's base, which is filled in when it first moves.
+    migrator.registerMigration("10: round bases") { db in
+      try #sql(#"ALTER TABLE "rounds" ADD COLUMN "base" TEXT"#).execute(db)
+      try #sql("PRAGMA user_version = 10").execute(db)
     }
     return migrator
   }
