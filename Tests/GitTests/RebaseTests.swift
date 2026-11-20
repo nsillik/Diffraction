@@ -139,4 +139,14 @@ import Testing
     try await repository.run("reflog", "expire", "--expire=now", "--all")
     #expect(try await repository.git.upstreamMove(of: fork, in: located, reviewedHeads: [agentHead]) == nil)
   }
+
+  /// A commit a rebase rewrote is the agent's, though only HEAD's reflog names it.
+  @Test func aRebasedCommitIsTheAgentsByHEADsReflog() {
+    #expect(Git.rewrittenHere("rebase (pick): agent work"))
+    #expect(Git.rewrittenHere("rebase -i (squash): agent work"))
+    #expect(!Git.rewrittenHere("rebase (start): checkout main"))
+    #expect(!Git.rewrittenHere("rebase (finish): returning to refs/heads/feature"))
+    #expect(Git.madeHere("commit (amend): agent work"))
+    #expect(!Git.madeHere("pull: Fast-forward"))
+  }
 }

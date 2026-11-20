@@ -107,8 +107,9 @@ extension Git {
 
   // MARK: Helpers
 
-  /// Commits the agent made on the branch HEAD is on, by the branch's reflog, or HEAD's when it is detached, and
-  /// the commits in the history of `reviewedHeads`, leaving out what `fork` already has.
+  /// Commits the agent made on the branch HEAD is on, by the branch's reflog, or HEAD's when it is detached; the
+  /// commits a rebase rewrote, by HEAD's reflog; and the commits in the history of `reviewedHeads`, leaving out
+  /// what `fork` already has.
   ///
   /// A reflog entry that made a commit here says so: `commit`, `commit (amend)`, `commit (merge)`,
   /// `cherry-pick`, or `revert`. Commits received by a fetch, pull, merge, or the end of a rebase are someone
@@ -119,16 +120,14 @@ extension Git {
     let ref: String =
       if case let .branch(name, _) = repository.head { "refs/heads/\(name)" } else { "HEAD" }
     var own: Set<ObjectID> = []
-    let log = try await reading(repository).run(
-      ["log", "-g", "--no-abbrev", "--format=%H%x1f%gs", ref, "--"], in: repository.topLevel)
-    if log.status == 0 {
-      for line in Git.lines(log.standardOutput) {
+    for (log, made) in [(ref, Self.madeHere), ("HEAD", Self.rewrittenHere)] {
+      let result = try await reading(repository).run(
+        ["log", "-g", "--no-abbrev", "--format=%H%x1f%gs", log, "--"], in: repository.topLevel)
+      guard result.status == 0 else { continue }
+      for line in Git.lines(result.standardOutput) {
         let parts = line.split(separator: "\u{1f}", maxSplits: 1).map(String.init)
-        guard parts.count == 2, let id = ObjectID(validating: parts[0]) else { continue }
-        let subject = parts[1]
-        if subject.hasPrefix("commit") || subject.hasPrefix("cherry-pick") || subject.hasPrefix("revert") {
-          own.insert(id)
-        }
+        guard parts.count == 2, let id = ObjectID(validating: parts[0]), made(parts[1]) else { continue }
+        own.insert(id)
       }
     }
     let heads = reviewedHeads.filter { $0 != fork }
@@ -136,6 +135,19 @@ extension Git {
       own.formUnion(try await revisions(from: heads, excluding: fork, in: repository))
     }
     return own
+  }
+
+  /// A branch reflog entry that made a commit on the branch.
+  static func madeHere(_ subject: String) -> Bool {
+    subject.hasPrefix("commit") || subject.hasPrefix("cherry-pick") || subject.hasPrefix("revert")
+  }
+
+  /// A HEAD reflog entry that rewrote one of the branch's commits during a rebase, such as `rebase (pick)` or
+  /// `rebase -i (squash)`. The branch's own reflog has only the rebase's end, so the commits it rewrote are
+  /// found here. The commits a rebase moves onto are never picked.
+  static func rewrittenHere(_ subject: String) -> Bool {
+    guard subject.hasPrefix("rebase") else { return false }
+    return ["(pick)", "(reword)", "(edit)", "(squash)", "(fixup)"].contains { subject.contains($0) }
   }
 
   /// The commits reachable from `tips` but not from `excluded`. A tip that is not a commit here is skipped.
