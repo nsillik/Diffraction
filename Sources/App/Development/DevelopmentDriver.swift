@@ -315,6 +315,8 @@ enum DevelopmentDriver {
     "plus": (24, "+"),
     "minus": (27, "-"),
     "zero": (29, "0"),
+    // For the image diff's Fit, `cmd-nine`.
+    "nine": (25, "9"),
   ]
 
   /// Posts a key press to the event queue, as the window server delivers typing.

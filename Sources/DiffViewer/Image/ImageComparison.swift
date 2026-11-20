@@ -1,15 +1,17 @@
 import CoreGraphics
 import CoreImage
 import Foundation
+import Git
 
 /// What changed between an image's two sides (see docs/tech-stack.md, "Image diff").
 ///
 /// Both sides are drawn top left on one grid, in their working space, and compared pixel by pixel. A pixel only
-/// one side covers has changed. The grid is the file's pixels, or, when a side was downsampled for display, the
-/// smaller scale both share, so the numbers are then approximate.
+/// one side covers has changed. The grid is the files' pixels. Only a pair too large to decode at full size within
+/// ``ImageComparer/fullSizeBudget`` is compared at the size it was downsampled to for display, and is then
+/// approximate.
 nonisolated public struct ImageChange: @unchecked Sendable {
-  /// Pixels that differ by more than ``tolerance``. When ``isApproximate``, the grid's count scaled to the files'
-  /// pixels.
+  /// Pixels that differ by more than ``tolerance``. When ``isApproximate``, the reduced grid's count scaled to the
+  /// files' pixels.
   public let changedPixels: Int
   /// Pixels either side covers, in the files' pixels.
   public let comparedPixels: Int
@@ -19,19 +21,22 @@ nonisolated public struct ImageChange: @unchecked Sendable {
   public let tolerance: Int
   /// Why ``tolerance`` is not 0.
   public let toleranceReason: ToleranceReason?
-  /// Whether the grid was smaller than the files, because a side was downsampled for display.
+  /// Whether the pair was compared at reduced size, because it was too large to decode at full size within the
+  /// budget. A small change can then be missed.
   public let isApproximate: Bool
   /// Whether a side had more than 8 bits a channel, which the working space's half floats round.
   public let roundsDeepLevels: Bool
-  /// What Difference shows, on the grid: both images greyed and dimmed, new over old, with each changed pixel
-  /// red. Its background is clear, so the canvas shows through in light and dark.
+  /// What Difference shows, at the size the images are shown: both greyed and dimmed, new over old, with red
+  /// wherever a pixel changed. A changed pixel marks the shown pixel it falls in, so even one stays visible. Its
+  /// background is clear, so the canvas shows through in light and dark.
   public let highlight: CGImage
-  /// The grid's size in the files' pixels, which ``highlight`` covers.
+  /// The larger of the two sides' sizes, in the files' pixels, which ``highlight`` covers.
   public let pixelSize: CGSize
 
   nonisolated public enum ToleranceReason: Sendable, Equatable {
-    /// JPEG and HEIC re-encode with noise, so a side's levels move a little with no real change.
-    case lossy
+    /// JPEG and HEIC re-encode with noise, so a side's levels move a little with no real change. It names the
+    /// lossy formats, such as "JPEG", "HEIC", or "JPEG and HEIC".
+    case lossy(String)
     /// The sides were in different colour spaces, so converting them rounds.
     case converted
   }
@@ -52,31 +57,61 @@ nonisolated public enum ImageComparer {
   public static let convertedTolerance = 3
   /// Rows compared at a time, so only a band of each side is unpacked.
   static let bandRows = 256
+  /// How many bytes both sides may take decoded at full size, to compare a pair that was downsampled for
+  /// display at the files' own pixels. Two 8-bit 9,000 × 6,000 images take 432 MB. A larger pair is compared at
+  /// reduced size. The full-size images are released once the comparison is done.
+  public static let fullSizeBudget = 512 * 1_024 * 1_024
 
-  /// Compares both sides, off the main actor. It checks for cancellation between bands.
+  /// Compares both sides, off the main actor. It checks for cancellation between bands. When a side was
+  /// downsampled for display, it decodes both `files` at full size, within `budget`, and compares those.
   @concurrent
-  public static func compare(_ old: DecodedImage, _ new: DecodedImage) async throws -> ImageChange {
-    try compareNow(old, new)
+  public static func compare(
+    _ old: DecodedImage, _ new: DecodedImage, files: (old: Data, new: Data)? = nil, budget: Int = fullSizeBudget
+  ) async throws -> ImageChange {
+    var full: (old: CGImage, new: CGImage)?
+    if old.isDownsampled || new.isDownsampled, let files,
+      let oldBytes = ImageDecoder.fullSizeBytes(files.old), let newBytes = ImageDecoder.fullSizeBytes(files.new),
+      oldBytes + newBytes <= budget
+    {
+      try Task.checkCancellation()
+      if let a = ImageDecoder.fullSize(files.old), let b = ImageDecoder.fullSize(files.new) { full = (a, b) }
+    }
+    return try compareNow(old, new, full: full)
   }
 
-  static func compareNow(_ old: DecodedImage, _ new: DecodedImage) throws -> ImageChange {
+  static func compareNow(
+    _ old: DecodedImage, _ new: DecodedImage, full: (old: CGImage, new: CGImage)? = nil
+  ) throws -> ImageChange {
     guard let space = new.image.colorSpace, old.image.bitsPerComponent == new.image.bitsPerComponent else {
       throw ImageDecodeError.unreadable
     }
     let deep = new.image.bitsPerComponent == 16
-    // The grid's scale: 1, unless a side was downsampled, then the smaller of the two sides' scales.
-    let scale = min(
+    // The scale the images are shown at: 1, unless a side was downsampled, then the smaller of the two sides'.
+    let shownScale = min(
       CGFloat(old.image.width) / old.pixelSize.width, CGFloat(new.image.width) / new.pixelSize.width, 1)
+    // The pair is compared at the files' pixels, from the full-size images when a side was downsampled, or, over
+    // the budget, at the shown scale.
+    let exact = full != nil || shownScale == 1
+    let scale = exact ? 1 : shownScale
     let union = CGSize(width: max(old.pixelSize.width, new.pixelSize.width), height: max(old.pixelSize.height, new.pixelSize.height))
-    let width = max(1, Int((union.width * scale).rounded()))
-    let height = max(1, Int((union.height * scale).rounded()))
+    func grid(_ scale: CGFloat) -> (Int, Int) {
+      (max(1, Int((union.width * scale).rounded())), max(1, Int((union.height * scale).rounded())))
+    }
+    let (width, height) = grid(scale)
+    // The mask is at the shown size, for Difference's image.
+    let (maskWidth, maskHeight) = grid(shownScale)
+    let toMask = shownScale / scale
     let oldSize = (Int((old.pixelSize.width * scale).rounded()), Int((old.pixelSize.height * scale).rounded()))
     let newSize = (Int((new.pixelSize.width * scale).rounded()), Int((new.pixelSize.height * scale).rounded()))
+    let oldDrawn = full?.old ?? old.image
+    let newDrawn = full?.new ?? new.image
 
-    let lossy = [old.format, new.format].contains { $0 == .jpeg || $0 == .heic }
+    let lossyFormats = [ImageFormat.jpeg, .heic].filter { [old.format, new.format].contains($0) }
+    let lossy = !lossyFormats.isEmpty
     // Sides in different spaces were converted into half floats, which rounds; sides in one space were not.
     let converted = deep && old.colorSpaceName != new.colorSpaceName
-    let reason: ImageChange.ToleranceReason? = lossy ? .lossy : converted ? .converted : nil
+    let reason: ImageChange.ToleranceReason? =
+      lossy ? .lossy(lossyFormats.map { $0 == .jpeg ? "JPEG" : "HEIC" }.joined(separator: " and ")) : converted ? .converted : nil
     let tolerance = lossy ? lossyTolerance : converted ? convertedTolerance : 0
 
     let info: UInt32 =
@@ -96,11 +131,11 @@ nonisolated public enum ImageComparer {
     // CGContext cannot be given.
     guard let oldBand = band(), let newBand = band(),
       let maskContext = CGContext(
-        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+        data: nil, width: maskWidth, height: maskHeight, bitsPerComponent: 8, bytesPerRow: maskWidth,
         space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
       let maskBytes = maskContext.data?.assumingMemoryBound(to: UInt8.self)
     else { throw ImageDecodeError.unreadable }
-    memset(maskBytes, 0, width * height)
+    memset(maskBytes, 0, maskWidth * maskHeight)
 
     var changed = 0
     var compared = 0
@@ -115,7 +150,7 @@ nonisolated public enum ImageComparer {
     while top < height {
       try Task.checkCancellation()
       let rows = min(bandRows, height - top)
-      for (context, image, size) in [(oldBand, old.image, oldSize), (newBand, new.image, newSize)] {
+      for (context, image, size) in [(oldBand, oldDrawn, oldSize), (newBand, newDrawn, newSize)] {
         context.clear(CGRect(x: 0, y: 0, width: width, height: bandRows))
         // Bitmap rows run top down in memory, and the context's y up, so the band's first row is the grid's `top`.
         context.draw(
@@ -123,6 +158,7 @@ nonisolated public enum ImageComparer {
           in: CGRect(x: 0, y: CGFloat(top + bandRows - size.1), width: CGFloat(size.0), height: CGFloat(size.1)))
       }
       let rowBytes = oldBand.bytesPerRow
+      let bytesPerPixel = oldBand.bitsPerPixel / 8
       guard let a = oldBand.data, let b = newBand.data else { throw ImageDecodeError.unreadable }
       for row in 0..<rows {
         let y = top + row
@@ -131,8 +167,18 @@ nonisolated public enum ImageComparer {
         guard inOldRow || inNewRow else { break }
         let oldRow = a.advanced(by: row * rowBytes)
         let newRow = b.advanced(by: row * rowBytes)
-        let maskRow = maskBytes.advanced(by: y * width)
-        for x in 0..<width {
+        let maskRow = maskBytes.advanced(by: min(maskHeight - 1, Int(CGFloat(y) * toMask)) * maskWidth)
+        // Where both sides cover the row, identical bytes are identical pixels, so a row of a snapshot that did
+        // not change is passed over in one comparison of its memory.
+        var start = 0
+        if inOldRow && inNewRow {
+          let overlap = min(oldSize.0, newSize.0)
+          if memcmp(oldRow, newRow, overlap * bytesPerPixel) == 0 {
+            compared += overlap
+            start = overlap
+          }
+        }
+        for x in start..<width {
           let inOld = inOldRow && x < oldSize.0
           let inNew = inNewRow && x < newSize.0
           guard inOld || inNew else { continue }
@@ -157,7 +203,7 @@ nonisolated public enum ImageComparer {
           }
           guard differs else { continue }
           changed += 1
-          maskRow[x] = 255
+          maskRow[toMask == 1 ? x : min(maskWidth - 1, Int(CGFloat(x) * toMask))] = 255
           minX = min(minX, x)
           maxX = max(maxX, x)
           minY = min(minY, y)
@@ -169,7 +215,8 @@ nonisolated public enum ImageComparer {
     try Task.checkCancellation()
     guard let mask = maskContext.makeImage(),
       let highlight = highlight(
-        old: old, new: new, mask: mask, grid: CGSize(width: width, height: height), scale: scale, space: space)
+        old: old, new: new, mask: mask, grid: CGSize(width: maskWidth, height: maskHeight), scale: shownScale,
+        space: space)
     else { throw ImageDecodeError.unreadable }
     var bounds: CGRect?
     if maxX >= 0 {
@@ -185,7 +232,7 @@ nonisolated public enum ImageComparer {
     return ImageChange(
       changedPixels: Int((CGFloat(changed) * area).rounded()), comparedPixels: Int((CGFloat(compared) * area).rounded()),
       bounds: bounds, tolerance: tolerance, toleranceReason: reason,
-      isApproximate: scale < 1, roundsDeepLevels: [old, new].contains { $0.sourceBitsPerComponent > 8 },
+      isApproximate: !exact, roundsDeepLevels: [old, new].contains { $0.sourceBitsPerComponent > 8 },
       highlight: highlight, pixelSize: union)
   }
 
@@ -215,7 +262,10 @@ nonisolated public enum ImageComparer {
     let output = red.applyingFilter(
       "CIBlendWithMask",
       parameters: [kCIInputBackgroundImageKey: dimmed, kCIInputMaskImageKey: CIImage(cgImage: mask).samplingNearest()])
-    return context.createCGImage(
+    let image = context.createCGImage(
       output.cropped(to: extent), from: extent, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+    // The context would otherwise keep what it drew from, the size of both sides, until the next comparison.
+    context.clearCaches()
+    return image
   }
 }

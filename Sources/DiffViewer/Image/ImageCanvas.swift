@@ -100,6 +100,8 @@ public final class ImageCanvas: NSView {
     case .split:
       panes[0].showSplit(old: old, new: new, fraction: splitFraction, canvas: canvas)
     }
+    // The second pane is Two-Up's alone. Hidden, it lets go of its image, so a pair it showed is freed.
+    if mode != .twoUp { panes[1].clear(canvas: canvas) }
     panes[1].isHidden = mode != .twoUp
     divider.isHidden = mode != .twoUp
     if layoutChanged { needsLayout = true }
@@ -243,6 +245,9 @@ final class ImagePane: NSScrollView {
       show(.nothing, canvas: canvas, note: Self.note(for: side, label: label))
     }
   }
+
+  /// Shows nothing, and holds no image.
+  func clear(canvas: CGSize) { show(.nothing, canvas: canvas) }
 
   /// Difference: the highlight once the comparison is done, or why there is none.
   func showDifference(_ change: ImageDiffModel.Change, old: ImageDiffModel.Side, new: ImageDiffModel.Side, canvas: CGSize) {

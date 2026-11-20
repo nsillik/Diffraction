@@ -163,6 +163,35 @@ nonisolated public enum ImageDecoder {
       sourceBitsPerComponent: source.image.bitsPerComponent)
   }
 
+  /// How many bytes the file's pixels take decoded at full size: 4 a pixel, or 8 past 8 bits a channel.
+  static func fullSizeBytes(_ data: Data) -> Int? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+      let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue
+    else { return nil }
+    let depth = (properties[kCGImagePropertyDepth] as? NSNumber)?.intValue ?? 8
+    return width * height * (depth > 8 ? 8 : 4)
+  }
+
+  /// The file's pixels at full size, with its orientation applied, in its own colour space. For comparing a pair
+  /// that was downsampled for display.
+  static func fullSize(_ data: Data) -> CGImage? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+      let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue
+    else { return nil }
+    let options =
+      [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceShouldCacheImmediately: true,
+        kCGImageSourceThumbnailMaxPixelSize: max(width, height),
+      ] as CFDictionary
+    return CGImageSourceCreateThumbnailAtIndex(source, 0, options)
+  }
+
   /// Reads and draws one image on its own, as if it were both sides.
   @concurrent
   public static func decode(_ data: Data, format: ImageFormat, scale: Int) async throws -> DecodedImage {

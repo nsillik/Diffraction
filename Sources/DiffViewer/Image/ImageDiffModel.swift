@@ -75,7 +75,11 @@ public final class ImageDiffModel {
   public private(set) var old: Side = .loading
   public private(set) var new: Side = .loading
   public private(set) var change: Change = .notCompared
-  public var mode: Mode = .twoUp
+  public var mode: Mode = .twoUp {
+    didSet { if mode != oldValue { modeChosen?(mode) } }
+  }
+  /// Called when the reader picks a mode, so the window can open the next image in it.
+  @ObservationIgnored public var modeChosen: ((Mode) -> Void)?
   /// Where Split's divider is, from 0 at the images' left edge to 1 at their right.
   public var splitFraction: Double = 0.5 {
     didSet {
@@ -94,10 +98,14 @@ public final class ImageDiffModel {
   @ObservationIgnored private var loading: Task<Void, Never>?
   @ObservationIgnored @Dependency(\.diff) private var diffClient
 
-  public init(file: DiffFile, comparison: ResolvedComparison, repository: Repository) {
+  /// Opens in `mode`, the one the reader last picked. Difference and Split need both sides, so an added or
+  /// deleted image opens in Two-Up instead.
+  public init(file: DiffFile, comparison: ResolvedComparison, repository: Repository, mode: Mode = .twoUp) {
     self.file = file
     self.comparison = comparison
     self.repository = repository
+    let comparesSides = mode == .difference || mode == .split
+    self.mode = comparesSides && (file.old == nil || file.new == nil) ? .twoUp : mode
     // An added image has no old side and a deleted one no new side, so One-Up shows the side there is.
     if file.new == nil { oneUpSide = .old }
     load()
@@ -141,16 +149,18 @@ public final class ImageDiffModel {
     let client = diffClient
     let (file, comparison, repository) = (file, comparison, repository)
     loading = Task { [weak self] in
-      let (old, new) = await Self.sides(of: file, comparison: comparison, repository: repository, client: client)
+      let (old, new, files) = await Self.sides(
+        of: file, comparison: comparison, repository: repository, client: client)
       guard !Task.isCancelled, let self else { return }
       self.old = old
       self.new = new
-      // The sides show first; the comparison follows, off the main actor.
+      // The sides show first; the comparison follows, off the main actor. It holds the files' bytes until it is
+      // done, to compare a downsampled pair at full size.
       guard let oldImage = old.image, let newImage = new.image else { return }
       self.change = .comparing
       let change: Change
       do {
-        change = .compared(try await ImageComparer.compare(oldImage, newImage))
+        change = .compared(try await ImageComparer.compare(oldImage, newImage, files: files))
       } catch is CancellationError {
         return
       } catch {
@@ -166,31 +176,34 @@ public final class ImageDiffModel {
   @concurrent
   nonisolated private static func sides(
     of file: DiffFile, comparison: ResolvedComparison, repository: Repository, client: DiffClient
-  ) async -> (Side, Side) {
+  ) async -> (Side, Side, (old: Data, new: Data)?) {
     async let oldSource = source(.old, of: file, comparison: comparison, repository: repository, client: client)
     async let newSource = source(.new, of: file, comparison: comparison, repository: repository, client: client)
     let (old, new) = await (oldSource, newSource)
-    let working = ImageDecoder.workingSpace(for: [old, new].compactMap { if case let .success(source) = $0 { source } else { nil } })
+    let working = ImageDecoder.workingSpace(
+      for: [old, new].compactMap { if case let .success(source, _) = $0 { source } else { nil } })
     func side(_ result: SourceResult) -> Side {
       switch result {
       case .none: return .none
       case .cancelled: return .loading
       case let .failure(message): return .failed(message)
-      case let .success(source):
+      case let .success(source, _):
         guard let image = try? ImageDecoder.render(source, in: working) else {
           return .failed(ImageDecodeError.unreadable.errorDescription ?? "")
         }
         return .loaded(image)
       }
     }
-    return (side(old), side(new))
+    var files: (old: Data, new: Data)?
+    if case let .success(_, oldData) = old, case let .success(_, newData) = new { files = (oldData, newData) }
+    return (side(old), side(new), files)
   }
 
   nonisolated enum SourceResult: Sendable {
     case none
     case cancelled
     case failure(String)
-    case success(SourceImage)
+    case success(SourceImage, Data)
   }
 
   /// Loads and reads one side, off the main actor.
@@ -202,7 +215,8 @@ public final class ImageDiffModel {
     let format = ImageFormat(path: sideFile.path) ?? file.imageFormat ?? .png
     do {
       let data = try await client.imageBytes(repository, ContentRequest(comparison: comparison, file: file, side: side))
-      return .success(try await ImageDecoder.source(data, format: format, scale: ImageFormat.scale(of: sideFile.path)))
+      return .success(
+        try await ImageDecoder.source(data, format: format, scale: ImageFormat.scale(of: sideFile.path)), data)
     } catch is CancellationError {
       return .cancelled
     } catch {

@@ -656,7 +656,8 @@ struct DiffDetailView: View {
     if let image = model.imageDiff {
       ImageDiffView(
         model: image, allowsComments: model.activeDiff?.allowsComments == true,
-        comment: { model.imageCommentTapped() }, close: { model.imageDiffClosed() })
+        comment: { model.imageCommentTapped() }, close: { model.imageDiffClosed() },
+        fit: { model.imageDiff?.fitTapped() }, actualSize: { model.imageDiff?.actualSizeTapped() })
     } else if let commit = model.commitDiff {
       CommitView(model: commit, showAllChanges: { model.commitSelected(nil) })
     } else if let since = model.changesSince {

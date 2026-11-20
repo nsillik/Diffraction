@@ -361,19 +361,27 @@ The image diff is in `Sources/DiffViewer/Image`, and the window shows it in plac
 
 `ImageComparer` compares the two decoded sides off the main actor, once both have loaded. Two-Up and One-Up show the sides before it finishes.
 
-- **The grid:** both sides are drawn top left onto one grid, the larger of their sizes. Its scale is 1, or, when a side was downsampled, the smaller of the two sides' scales, so the numbers are then approximate. Counts and the bounding box are given in the files' pixels.
-- **Bands:** it draws 256 rows of each side at a time into bitmaps in the working space and compares them, so only a band of each is unpacked. It checks for cancellation between bands. The changed pixels go into a one-byte-per-pixel grey mask. At 4,096 × 4,096, a band is 8 MB a side in half floats and the mask is 16 MB.
+- **The grid:** both sides are drawn top left onto one grid, the larger of their sizes, at the files' own pixels.
+  - When a side was downsampled for display, the model keeps both files' bytes until the comparison is done, and the comparer decodes both at full size, with their orientation, to compare. The downsampled images are still what is shown.
+  - Full size is used when both sides together take at most 512 MB decoded (`ImageComparer.fullSizeBudget`), 4 bytes a pixel or 8 past 8 bits a channel. Two 8-bit 9,000 × 6,000 images take 432 MB. The full-size images are released when the comparison ends.
+  - A larger pair is compared at the scale it is shown at, the smaller of the two sides' scales. A small change can be averaged away there, as one pixel up 1 level in a 10,000-pixel-wide image was before full size was added. Its counts are scaled to the files' pixels and approximate, and the summary says "No change found at reduced size" rather than "No pixels changed".
+- **Bands:** it draws 256 rows of each side at a time into bitmaps in the working space and compares them, so only a band of each is unpacked. It checks for cancellation between bands.
+  - Where both sides cover a row, it first compares the row's memory with `memcmp`, since identical bytes are identical pixels, and walks pixel by pixel only through rows that differ. That took the 9,000 × 6,000 poster from about 22 seconds to about 3 in a Debug build.
+  - The changed pixels go into a one-byte-per-pixel grey mask at the shown size. A changed pixel marks the shown pixel it falls in, so even one stays visible in Difference. At 4,096 × 4,096 the mask is 16 MB, and a band is 8 MB a side in half floats.
 - **Changed pixels:** a pixel has changed when any channel, alpha included, differs by more than the tolerance, or only one side covers it. Pixels neither side covers are not counted.
 - **Tolerance:**
   - 0 levels for lossless pairs in one space, so a one-level change shows.
-  - 3 levels when either side is JPEG or HEIC, whose re-encoding moves most pixels by 1 or 2.
+  - 3 levels when either side is JPEG or HEIC, whose re-encoding moves most pixels by 1 or 2. The summary names which.
   - 3 levels when the sides were in different colour spaces. An 8-bit sRGB colour stored as 8-bit Display P3 comes back within 1 level for 82% of colours and within 3 for 97%, on a lattice of 4,096. A few dark, saturated ones move up to 7, and still show as changed.
   - In half floats, a difference must pass the tolerance by half a level.
 - **16-bit sources:** half floats keep about 11 bits a channel, so a 16-bit image's smallest differences can round away. The summary says so.
-- **Difference's image:** Core Image composes it once, off the main actor: both sides placed on the grid, new over old, desaturated with `CIColorControls` and dimmed to 35% alpha with `CIColorMatrix`, then `CIBlendWithMask` puts red wherever the mask is white. It is 8-bit sRGB with a clear background, so the canvas shows through in light and dark. The mask is freed once it is drawn. One shared `CIContext` draws every comparison.
+- **Difference's image:** Core Image composes it once, off the main actor: both sides placed on the grid, new over old, desaturated with `CIColorControls` and dimmed to 35% alpha with `CIColorMatrix`, then `CIBlendWithMask` puts red wherever the mask is white. It is 8-bit sRGB with a clear background, so the canvas shows through in light and dark. The mask is freed once it is drawn. One shared `CIContext` draws every comparison, and clears its caches after each, which would otherwise hold the size of both sides until the next.
 - **The box:** Difference draws a `CAShapeLayer` around the changed pixels, outset two screen points, with lines one and a half screen points wide at any zoom.
 - **Split:** two image layers, old and new, each with a mask layer: old's covers left of the divider and new's right of it. Moving the divider moves the masks, with no redrawing. The divider is a layer one screen point wide. Its place is a fraction of the larger image's width, kept in the model. The document tracks a drag in its mouse-down until the button comes up.
-- **Memory:** a pair holds two decoded sides and Difference's image, at most 4,096 pixels on a side each. In a Debug build, a 9,000 × 6,000 pair showed its Difference within 8 seconds of opening, decoding included.
+- **Memory:** a pair holds two decoded sides and Difference's image, at most 4,096 pixels on a side each, and the window holds one pair.
+  - Two-Up's second pane, hidden in the other modes, lets go of its image.
+  - Fit and Actual Size reach the open image through the window's model. SwiftUI keeps a keyboard shortcut's first action, and when that action held the image's model, the first image's pair stayed alive while later ones showed.
+  - Measured with `footprint` in a Debug build on the 9,000 × 6,000 poster: the app went from 65 MB to a peak of 606 MB while it compared at full size, and settled at about 320 MB with the poster in Difference. Opening a small image then brought the CG raster, Core Image, and Core Animation memory back under 2 MB each.
 
 ## Inline threads
 

@@ -56,6 +56,9 @@ final class ComparisonWindowModel {
   /// The image file shown in the image diff, in place of the diff it belongs to, while it shows (see
   /// docs/base-features.md, "Image diff").
   private(set) var imageDiff: ImageDiffModel?
+  /// The image diff's mode the reader last picked, which the next image opens in, so stepping through
+  /// snapshots keeps Difference or Split.
+  private var imageMode: ImageDiffModel.Mode = .twoUp
   /// Whether the diff leaves out whitespace changes, as `git diff -w` does. The toolbar's toggle sets it.
   private(set) var ignoresWhitespace = false
   /// The search field's text. The active diff searches for it (see docs/ux.md, "Search").
@@ -497,7 +500,10 @@ final class ComparisonWindowModel {
       imageDiff.update(file: file, comparison: diff.document.comparison, repository: diff.repository)
       return
     }
-    imageDiff = ImageDiffModel(file: file, comparison: diff.document.comparison, repository: diff.repository)
+    let model = ImageDiffModel(
+      file: file, comparison: diff.document.comparison, repository: diff.repository, mode: imageMode)
+    model.modeChosen = { [weak self] mode in self?.imageMode = mode }
+    imageDiff = model
   }
 
   /// Goes back from the image diff to the diff, at the image's file.

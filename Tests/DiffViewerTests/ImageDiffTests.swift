@@ -253,6 +253,34 @@ import UniformTypeIdentifiers
     }
   }
 
+  /// An image opens in the mode it is given, and says when the reader picks another. Difference and Split need
+  /// both sides, so an added image opens in Two-Up.
+  @Test func anImageOpensInTheModeLastPicked() {
+    let (file, comparison) = Self.file(old: Self.oldID, new: Self.newID)
+    let model = withDependencies {
+      $0.diff = DiffClient(
+        document: { _, _, _ in throw CancellationError() }, content: { _, _ in throw CancellationError() },
+        imageBytes: { _, _ in throw CancellationError() })
+    } operation: {
+      ImageDiffModel(file: file, comparison: comparison, repository: Fixture.repository, mode: .split)
+    }
+    #expect(model.mode == .split)
+    var chosen: [ImageDiffModel.Mode] = []
+    model.modeChosen = { chosen.append($0) }
+    model.mode = .difference
+    #expect(chosen == [.difference])
+
+    let (added, _) = Self.file(old: nil, new: Self.newID)
+    let other = withDependencies {
+      $0.diff = DiffClient(
+        document: { _, _, _ in throw CancellationError() }, content: { _, _ in throw CancellationError() },
+        imageBytes: { _, _ in throw CancellationError() })
+    } operation: {
+      ImageDiffModel(file: added, comparison: comparison, repository: Fixture.repository, mode: .difference)
+    }
+    #expect(other.mode == .twoUp)
+  }
+
   @Test func theSplitStaysWithinTheImages() {
     let (file, comparison) = Self.file(old: Self.oldID, new: Self.newID)
     let model = model(file, comparison, images: [:])

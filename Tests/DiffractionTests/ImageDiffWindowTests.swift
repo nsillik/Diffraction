@@ -79,6 +79,20 @@ import Testing
       model.imageDiffClosed()
       #expect(model.imageDiff == nil)
       #expect(model.diff?.isImageNotice(1) == true)
+
+      // The next image opens in the mode the reader last picked, so stepping through snapshots keeps it.
+      model.sidebarFileSelected("button.png")
+      #expect(model.imageDiff?.mode == .twoUp)
+      model.imageDiff?.mode = .difference
+      model.imageDiffClosed()
+      model.sidebarFileSelected("button.png")
+      #expect(model.imageDiff?.mode == .difference)
+
+      // The window holds one image at a time: going back frees the image diff, with its decoded pair.
+      weak let shown = model.imageDiff
+      #expect(shown != nil)
+      model.imageDiffClosed()
+      #expect(shown == nil)
     }
   }
 

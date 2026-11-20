@@ -39,11 +39,22 @@ import Testing
   /// How it was compared shows in short on the line, and in full in its help.
   @Test func theSummaryNotesHowItCompared() {
     let summary = ImageDiffView.summary(
-      of: Self.change(changed: 0, of: 100, tolerance: 3, reason: .lossy, approximate: true, deep: true))
-    #expect(summary.text == "No pixels changed (JPEG noise ignored, compared at reduced size, 16-bit levels rounded)")
-    #expect(summary.help.contains("differences of up to 3 levels a channel are ignored"))
+      of: Self.change(changed: 2, of: 100, tolerance: 3, reason: .lossy("JPEG"), approximate: true, deep: true))
+    #expect(summary.text == "2.0% of pixels changed (JPEG noise ignored, compared at reduced size, 16-bit levels rounded)")
+    #expect(summary.help.contains("Re-encoding JPEG adds noise, so differences of up to 3 levels a channel are ignored."))
     #expect(summary.help.contains("approximate"))
+    #expect(ImageDiffView.summary(of: Self.change(changed: 0, of: 100, tolerance: 3, reason: .lossy("HEIC"))).text
+      == "No pixels changed (HEIC noise ignored)")
     #expect(ImageDiffView.summary(of: Self.change(changed: 0, of: 100, tolerance: 3, reason: .converted)).text
       == "No pixels changed (colour rounding ignored)")
+  }
+
+  /// At reduced size a small change can be averaged away, so finding none is not said to mean none changed, and
+  /// the help does not say every pixel was compared.
+  @Test func findingNothingAtReducedSizeIsNotNoChange() {
+    let summary = ImageDiffView.summary(of: Self.change(changed: 0, of: 100, approximate: true))
+    #expect(summary.text == "No change found at reduced size")
+    #expect(!summary.help.contains("Every pixel is compared"))
+    #expect(summary.help.contains("averaged away"))
   }
 }

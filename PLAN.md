@@ -73,7 +73,7 @@ Milestone 5 left these gaps open.
 - The screen was locked throughout, so pinch zoom, dragging one Two-Up pane to watch the other follow, and the canvas under the sidebar and inspector were not checked by hand. Split's drag ran through the development driver's mouse events.
 - VoiceOver was not run on the canvas's labels, Split's arrow keys, or the row's Show Image action.
 - A huge image's peak memory while decoding was not measured; ImageIO's thumbnail call is what bounds it.
-- A downsampled pair's counts are approximate: a 400-pixel change in a 6,000-pixel-wide image counted as 511.
+- A pair whose sides take more than 512 MB decoded together, such as two 8-bit 8,200 × 8,200 images, is compared at reduced size. A small change can be missed there, so finding none reads "No change found at reduced size", and counts are approximate: a 400-pixel change in a 6,000-pixel-wide image counted as 511. Smaller pairs, though downsampled for display, are compared at full size.
 - Two sides in different colour spaces ignore 3 levels of rounding, so a smaller real change between them does not count, and a few dark, saturated colours count as changed with no change.
 - The comparison grid is in pixels, so a pair whose names give different scales, such as a rename from `icon.png` to `icon@2x.png`, lines up in Difference by pixels and in Two-Up by points.
 

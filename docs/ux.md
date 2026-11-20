@@ -132,10 +132,12 @@ Milestone 5 shows image files, mainly snapshot-test images, in four modes (see [
 
 - An image file's row in the diff says its format and has **Show Image**. Clicking the row, or the file in the sidebar, opens the image diff in place of the diff.
 - PNG, JPEG, HEIC, GIF (its first frame), and TIFF are shown, by the file's extension.
-- A banner names the file, whether it was added, deleted, or modified, both sizes in pixels, the `@2x` or `@3x` scale from the name, and how many frames a GIF has.
-- Under them, a line says what changed, such as "6 pixels changed, in 3 × 2 px at 150, 100", "3.2% of pixels changed", or "No pixels changed". It shows "Comparing…" while the images are compared.
-  - A short note follows when the comparison was not exact: "JPEG noise ignored", "colour rounding ignored", "compared at reduced size", or "16-bit levels rounded". The line's help says each in full.
+- A banner names the file on its first row, beside the controls. Its second row, across the banner's whole width so a narrow window does not cut it short, says whether the file was added, deleted, or modified, both sizes in pixels, the `@2x` or `@3x` scale from the name, and how many frames a GIF has.
+- Then the second row says what changed, such as "6 pixels changed, in 3 × 2 px at 150, 100", "3.2% of pixels changed", or "No pixels changed". It shows "Comparing…" while the images are compared. It wraps onto a second line rather than being cut.
+  - A short note follows when the comparison was not exact: "JPEG noise ignored" or "HEIC noise ignored", naming the format, "colour rounding ignored", or "16-bit levels rounded". The line's help says each in full.
+  - A pair too large to compare at full size is compared at reduced size, with "compared at reduced size" after what it found. Finding nothing there reads "No change found at reduced size", not "No pixels changed", since a small change can be averaged away.
   - An added or deleted image has no such line.
+- The image diff opens in the mode last picked in the window, so stepping through snapshots keeps Difference or Split. An added or deleted image opens in Two-Up.
 - **Two-Up** shows the old image on the left and the new on the right. Zooming or scrolling one moves the other the same way.
 - **One-Up** shows one at a time in place, and its button, or **Space** in the image, switches between them.
 - **Difference** shows both images greyed and dimmed, with every changed pixel red. A red box surrounds the change, so a change of a few pixels is easy to find in a large image zoomed out.

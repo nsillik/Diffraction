@@ -11,6 +11,11 @@ struct ImageDiffView: View {
   let allowsComments: Bool
   let comment: () -> Void
   let close: () -> Void
+  /// Fit and Actual Size, which reach the image on screen through the window. SwiftUI keeps a keyboard
+  /// shortcut's first action, so an action that held this model would keep the first image's pair alive while
+  /// later ones show.
+  let fit: () -> Void
+  let actualSize: () -> Void
 
   var body: some View {
     VStack(spacing: 0) {
@@ -22,58 +27,24 @@ struct ImageDiffView: View {
     }
   }
 
+  /// The path and the controls on one row, and the sizes and what changed below them, across the banner's whole
+  /// width, so they are not cut short in a narrow window.
   private var banner: some View {
-    HStack(alignment: .center, spacing: 12) {
-      VStack(alignment: .leading, spacing: 3) {
+    VStack(alignment: .leading, spacing: 3) {
+      HStack(alignment: .center, spacing: 12) {
         Text(model.path)
           .font(.headline)
           .lineLimit(1)
           .truncationMode(.head)
-        Text(sizes)
-          .font(.callout)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-          .truncationMode(.middle)
-          .help(sizes)
-        if let summary {
-          Text(summary.text)
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .help(summary.help)
-        }
+        controls
       }
-      Spacer(minLength: 8)
-      Picker("Mode", selection: $model.mode) {
-        ForEach(ImageDiffModel.Mode.allCases) { mode in
-          Text(mode.title).tag(mode)
-        }
-      }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .fixedSize()
-      .help(
-        "Two-Up shows both images side by side; One-Up shows one at a time, in place; Difference shows changed pixels in red; Split shows old left of a divider and new right of it"
-      )
-      if model.mode == .oneUp {
-        Button(model.oneUpSide == .old ? "Showing Old" : "Showing New") { model.toggleSide() }
-          .disabled(model.file.old == nil || model.file.new == nil)
-          .help("Switch between the old and new image, or press Space in the image")
-      }
-      Button("Fit") { model.fitTapped() }
-        .keyboardShortcut("9", modifiers: .command)
-        .help("Fit the images to the view (\u{2318}9)")
-      Button("Actual Size") { model.actualSizeTapped() }
-        .keyboardShortcut("0", modifiers: [.command, .option])
-        .help("Show the images at their size in points (\u{2325}\u{2318}0)")
-      if allowsComments {
-        Button("Comment", action: comment)
-          .help("Comment on this image. Images take comments on the whole file.")
-      }
-      Button("Show All Changes", action: close)
-        .keyboardShortcut(.cancelAction)
-        .help("Go back to the diff (Esc)")
+      Text(details.text)
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .lineLimit(2)
+        .truncationMode(.middle)
+        .fixedSize(horizontal: false, vertical: true)
+        .help(details.help)
     }
     .controlSize(.small)
     .padding(.leading, 10)
@@ -81,6 +52,45 @@ struct ImageDiffView: View {
     .padding(.vertical, 8)
     .background(.background)
     .accessibilityElement(children: .contain)
+  }
+
+  /// The sizes, then what changed, with the help for both.
+  private var details: (text: String, help: String) {
+    guard let summary else { return (sizes, sizes) }
+    return (sizes + " \u{00B7} " + summary.text, sizes + "\n" + summary.help)
+  }
+
+  @ViewBuilder private var controls: some View {
+    Spacer(minLength: 8)
+    Picker("Mode", selection: $model.mode) {
+      ForEach(ImageDiffModel.Mode.allCases) { mode in
+        Text(mode.title).tag(mode)
+      }
+    }
+    .pickerStyle(.segmented)
+    .labelsHidden()
+    .fixedSize()
+    .help(
+      "Two-Up shows both images side by side; One-Up shows one at a time, in place; Difference shows changed pixels in red; Split shows old left of a divider and new right of it"
+    )
+    if model.mode == .oneUp {
+      Button(model.oneUpSide == .old ? "Showing Old" : "Showing New") { model.toggleSide() }
+        .disabled(model.file.old == nil || model.file.new == nil)
+        .help("Switch between the old and new image, or press Space in the image")
+    }
+    Button("Fit", action: fit)
+      .keyboardShortcut("9", modifiers: .command)
+      .help("Fit the images to the view (\u{2318}9)")
+    Button("Actual Size", action: actualSize)
+      .keyboardShortcut("0", modifiers: [.command, .option])
+      .help("Show the images at their size in points (\u{2325}\u{2318}0)")
+    if allowsComments {
+      Button("Comment", action: comment)
+        .help("Comment on this image. Images take comments on the whole file.")
+    }
+    Button("Show All Changes", action: close)
+      .keyboardShortcut(.cancelAction)
+      .help("Go back to the diff (Esc)")
   }
 
   /// The file's status and both sides' sizes, such as "Modified · old 120 × 80 px → new 128 × 80 px, @2x".
@@ -123,7 +133,8 @@ struct ImageDiffView: View {
   static func summary(of change: ImageChange) -> (text: String, help: String) {
     var text: String
     if change.changedPixels == 0 {
-      text = "No pixels changed"
+      // At reduced size, a small change can be averaged away, so finding none does not mean there is none.
+      text = change.isApproximate ? "No change found at reduced size" : "No pixels changed"
     } else {
       let percent = change.fraction * 100
       let share =
@@ -139,27 +150,27 @@ struct ImageDiffView: View {
     var notes: [String] = []
     var explanations: [String] = []
     switch change.toleranceReason {
-    case .lossy?:
-      notes.append("JPEG noise ignored")
+    case let .lossy(formats)?:
+      notes.append("\(formats) noise ignored")
       explanations.append(
-        "JPEG and HEIC re-encode with noise, so differences of up to \(change.tolerance) levels a channel are ignored.")
+        "Re-encoding \(formats) adds noise, so differences of up to \(change.tolerance) levels a channel are ignored.")
     case .converted?:
       notes.append("colour rounding ignored")
       explanations.append(
         "The images are in different colour spaces, so differences of up to \(change.tolerance) levels from converting them are ignored.")
     case nil: break
     }
-    if change.isApproximate {
-      notes.append("compared at reduced size")
-      explanations.append("A large image was downsampled to show, so it was compared at that size and the numbers are approximate.")
-    }
+    if change.isApproximate, change.changedPixels > 0 { notes.append("compared at reduced size") }
     if change.roundsDeepLevels {
       notes.append("16-bit levels rounded")
       explanations.append("An image has 16 bits a channel, compared at about 11, so the smallest differences may not show.")
     }
     if !notes.isEmpty { text += " (" + notes.joined(separator: ", ") + ")" }
-    let help = (["Every pixel is compared, with the images aligned top left. A pixel only one image covers has changed."] + explanations)
-      .joined(separator: " ")
+    let basis =
+      change.isApproximate
+      ? "The images are too large to compare at full size in memory, so they were compared at the reduced size they are shown at, aligned top left. A change of a few pixels or a few levels can be averaged away there, and the numbers are approximate."
+      : "Every pixel is compared, with the images aligned top left. A pixel only one image covers has changed."
+    let help = ([basis] + explanations).joined(separator: " ")
     return (text, help)
   }
 

@@ -104,7 +104,9 @@ import UniformTypeIdentifiers
     let noisy = Self.png(20, 20) { x, _ in x < 10 ? (255, 128, 0) : (252, 131, 3) }
     let quiet = try await Self.compare(Self.png(20, 20), noisy, format: .jpeg)
     #expect(quiet.changedPixels == 0)
-    #expect(quiet.tolerance == ImageComparer.lossyTolerance && quiet.toleranceReason == .lossy)
+    #expect(quiet.tolerance == ImageComparer.lossyTolerance && quiet.toleranceReason == .lossy("JPEG"))
+    let heic = try await Self.compare(Self.png(20, 20), noisy, format: .heic)
+    #expect(heic.toleranceReason == .lossy("HEIC") && heic.changedPixels == 0)
 
     let changed = Self.png(20, 20) { x, _ in x < 10 ? (255, 128, 0) : (255, 124, 0) }
     #expect(try await Self.compare(Self.png(20, 20), changed, format: .jpeg).changedPixels == 200)
@@ -126,10 +128,31 @@ import UniformTypeIdentifiers
     #expect(change.changedPixels == 0)
   }
 
-  /// A large image is compared at the size it was downsampled to, and its box is given in the file's pixels.
+  /// A pair downsampled for display is compared at the files' own pixels, so one pixel changed by one level in a
+  /// 10,000-pixel-wide image is found, exactly. It still marks Difference's image, which is at the shown size.
+  @Test func aDownsampledPairIsComparedAtFullSize() async throws {
+    let old = Self.png(10_000, 200)
+    let new = Self.png(10_000, 200) { x, y in x == 5_000 && y == 100 ? (255, 129, 0) : (255, 128, 0) }
+    let (a, b) = try await Self.pair(old, new)
+    #expect(a.isDownsampled && b.isDownsampled)
+    let change = try await ImageComparer.compare(a, b, files: (old, new))
+    #expect(!change.isApproximate)
+    #expect(change.changedPixels == 1)
+    #expect(change.comparedPixels == 2_000_000)
+    #expect(change.bounds == CGRect(x: 5_000, y: 100, width: 1, height: 1))
+    #expect(change.highlight.width == b.image.width)
+    let shown = Double(b.image.width) / 10_000
+    let red = Self.pixel(change.highlight, Int(5_000 * shown), Int(100 * shown))
+    #expect(red[0] > 200 && red[1] < 80 && red[3] == 255)
+  }
+
+  /// A pair too large for the budget is compared at the size it was downsampled to, and says it is approximate,
+  /// with its box in the file's pixels.
   @Test func aLargeImageIsComparedApproximately() async throws {
+    let original = Self.png(6_000, 20)
     let changed = Self.png(6_000, 20) { x, _ in (3_000..<3_020).contains(x) ? (0, 0, 255) : (255, 128, 0) }
-    let change = try await Self.compare(Self.png(6_000, 20), changed)
+    let (a, b) = try await Self.pair(original, changed)
+    let change = try await ImageComparer.compare(a, b, files: (original, changed), budget: 1_000)
     #expect(change.isApproximate)
     #expect(change.pixelSize == CGSize(width: 6_000, height: 20))
     let box = try #require(change.bounds)
