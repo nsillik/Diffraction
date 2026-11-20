@@ -128,16 +128,27 @@ One search covers the whole diff, every file at once.
 
 ## Image diff
 
-Milestone 5 shows image files, mainly snapshot-test images (see [base features](base-features.md#image-diff)).
+Milestone 5 shows image files, mainly snapshot-test images, in four modes (see [base features](base-features.md#image-diff)).
 
 - An image file's row in the diff says its format and has **Show Image**. Clicking the row, or the file in the sidebar, opens the image diff in place of the diff.
 - PNG, JPEG, HEIC, GIF (its first frame), and TIFF are shown, by the file's extension.
 - A banner names the file, whether it was added, deleted, or modified, both sizes in pixels, the `@2x` or `@3x` scale from the name, and how many frames a GIF has.
-- **Two-Up** shows the old image on the left and the new on the right. Zooming or scrolling one moves the other the same way. **One-Up** shows one at a time in place, and its button, or **Space** in the image, switches between them.
+- Under them, a line says what changed, such as "6 pixels changed, in 3 × 2 px at 150, 100", "3.2% of pixels changed", or "No pixels changed". It shows "Comparing…" while the images are compared.
+  - A short note follows when the comparison was not exact: "JPEG noise ignored", "colour rounding ignored", "compared at reduced size", or "16-bit levels rounded". The line's help says each in full.
+  - An added or deleted image has no such line.
+- **Two-Up** shows the old image on the left and the new on the right. Zooming or scrolling one moves the other the same way.
+- **One-Up** shows one at a time in place, and its button, or **Space** in the image, switches between them.
+- **Difference** shows both images greyed and dimmed, with every changed pixel red. A red box surrounds the change, so a change of a few pixels is easy to find in a large image zoomed out.
+- **Split** shows the old image left of a divider and the new image right of it. A click or drag in the image moves the divider there, and the left and right arrows move it by a hundredth of the width, or a tenth with Shift.
+- Difference and Split need both images. For an added or deleted image they say there is nothing to compare.
 - Images sit at the top left of their side at their size in points, so images of different sizes line up from that corner. An `@2x` image draws at half its pixels, one pixel to a pixel on a Retina display.
 - A large image fits the view when it opens, and a small one shows at its size. **Fit** (⌘9) and **Actual Size** (⌥⌘0) change it, and a pinch zooms. Zoomed in, pixels are sharp squares.
 - A checkerboard shows through an image with transparency. The canvas around the images is the neutral grey of Preview.
 - An added or deleted image says which side it lacks.
+- What counts as a change:
+  - Every pixel is compared, with the images aligned top left. A pixel only one image covers has changed.
+  - PNG, GIF, and TIFF pairs in one colour space compare exactly, so a one-level change in one pixel shows.
+  - JPEG and HEIC ignore differences of up to 3 levels a channel, which re-encoding causes. So do images in two colour spaces, for the rounding of converting them.
 - Images take comments on the whole file only. **Comment** goes back to the diff and opens one below the file's header.
 - **Show All Changes**, or Escape, goes back to the diff, at the image's file. Choosing another file in the sidebar does too.
 - The image diff works in the review's diff, the changes since a round, and a commit of a range.

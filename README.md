@@ -8,6 +8,8 @@ Milestone 3 is done: Send to Agent pushes the prompt into the Claude Code sessio
 Milestone 4 is done: unified layout, word highlights, hiding whitespace, expandable context, one search across the diff, and a sidebar with counts, filters, viewed marks, a full tree, and commit stepping. Generated files and lockfiles are collapsed.
 After milestone 4, a bug-fix round added the diff's font and size, Approve, comments in the changes since a round, and fixes from daily use.
 A second bug-fix round added line wrapping, Review › Send Again, inline code drawn as on GitHub, and a steadier toolbar.
+A third bug-fix round added limits that keep the changes since a round from hanging, a warning before sending with unsaved comments, Mark as Reviewed, remembering the changes since a round, and leaving upstream changes out after a rebase.
+Milestone 5 is done: image files open in Two-Up, One-Up, Difference, and Split, with a summary of what changed.
 
 ## Requirements
 

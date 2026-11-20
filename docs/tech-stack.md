@@ -350,12 +350,30 @@ The image diff is in `Sources/DiffViewer/Image`, and the window shows it in plac
 - ImageIO decodes off the main actor, with `CGImageSourceCreateThumbnailAtIndex`, which decodes only the pixels it returns. An image is drawn at most 4,096 pixels on its long side, so two sides hold at most about 128 MB; its size is still the file's.
 - Both sides are redrawn into one working space chosen for the pair, with premultiplied alpha, so they compare pixel for pixel without losing a level.
   - Two sides in the same RGB space, nearly always the case for snapshots, stay in it at 8 bits, which keeps every level.
-  - Greyscale goes into sRGB, where each grey is exact.
+  - Greyscale goes into sRGB when all 256 of its greys stay apart there. Gamma 2.2 grey, which grey PNGs decode as, does. Linear grey keeps only 183, so it goes into half floats. The app checks each grey space with a 256-level ramp rather than a list of names.
   - Anything else, such as sRGB against Display P3, or a side with more than 8 bits a channel, goes into extended sRGB in half floats. That keeps all 256 levels of every channel of both sRGB and Display P3, measured on ramps.
   - Display P3 does not: at 8 bits it merged up to 40 of sRGB's 256 levels in a saturated colour, and even at 16 bits or in floats it merged some. Two snapshots one level apart would then decode the same.
 - The window holds one image pair at a time. A refresh reloads a side only when its blob changed, and keeps the reader's zoom. An image opened from the changes since a round follows each comparison, as one from the review's diff follows each refresh.
 - The canvas is AppKit: a magnifying `NSScrollView` per side, whose document is as large as the larger image, with the image and a checkerboard as layers. Zoomed in, the image layer magnifies with the nearest filter. Two-Up's panes copy each other's magnification and scroll origin when either moves.
 - An image takes only file comments; it has no lines.
+
+### Comparing
+
+`ImageComparer` compares the two decoded sides off the main actor, once both have loaded. Two-Up and One-Up show the sides before it finishes.
+
+- **The grid:** both sides are drawn top left onto one grid, the larger of their sizes. Its scale is 1, or, when a side was downsampled, the smaller of the two sides' scales, so the numbers are then approximate. Counts and the bounding box are given in the files' pixels.
+- **Bands:** it draws 256 rows of each side at a time into bitmaps in the working space and compares them, so only a band of each is unpacked. It checks for cancellation between bands. The changed pixels go into a one-byte-per-pixel grey mask. At 4,096 × 4,096, a band is 8 MB a side in half floats and the mask is 16 MB.
+- **Changed pixels:** a pixel has changed when any channel, alpha included, differs by more than the tolerance, or only one side covers it. Pixels neither side covers are not counted.
+- **Tolerance:**
+  - 0 levels for lossless pairs in one space, so a one-level change shows.
+  - 3 levels when either side is JPEG or HEIC, whose re-encoding moves most pixels by 1 or 2.
+  - 3 levels when the sides were in different colour spaces. An 8-bit sRGB colour stored as 8-bit Display P3 comes back within 1 level for 82% of colours and within 3 for 97%, on a lattice of 4,096. A few dark, saturated ones move up to 7, and still show as changed.
+  - In half floats, a difference must pass the tolerance by half a level.
+- **16-bit sources:** half floats keep about 11 bits a channel, so a 16-bit image's smallest differences can round away. The summary says so.
+- **Difference's image:** Core Image composes it once, off the main actor: both sides placed on the grid, new over old, desaturated with `CIColorControls` and dimmed to 35% alpha with `CIColorMatrix`, then `CIBlendWithMask` puts red wherever the mask is white. It is 8-bit sRGB with a clear background, so the canvas shows through in light and dark. The mask is freed once it is drawn. One shared `CIContext` draws every comparison.
+- **The box:** Difference draws a `CAShapeLayer` around the changed pixels, outset two screen points, with lines one and a half screen points wide at any zoom.
+- **Split:** two image layers, old and new, each with a mask layer: old's covers left of the divider and new's right of it. Moving the divider moves the masks, with no redrawing. The divider is a layer one screen point wide. Its place is a fraction of the larger image's width, kept in the model. The document tracks a drag in its mouse-down until the button comes up.
+- **Memory:** a pair holds two decoded sides and Difference's image, at most 4,096 pixels on a side each. In a Debug build, a 9,000 × 6,000 pair showed its Difference within 8 seconds of opening, decoding included.
 
 ## Inline threads
 
