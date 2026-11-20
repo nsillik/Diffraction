@@ -456,15 +456,14 @@ final class WindowReviewModel {
     return Self.hasSomethingToApprove(review: review, diff: diff)
   }
 
-  /// The checkpoint that can be taken back: the latest round, with no comment or reply written or changed
-  /// since. The store checks the same before it deletes it.
+  /// The checkpoint that can be taken back: the latest round, while the review's comments are as they were
+  /// when it was made, with no comment, reply, edit, status change, or deletion since. The store checks the
+  /// same before it deletes it.
   var undoableCheckpoint: Round? {
-    guard !isSending, let round = rounds.last, round.checkpoint else { return nil }
-    let since = threads.contains { thread in
-      thread.comment.createdAt > round.sentAt || thread.comment.updatedAt > round.sentAt
-        || thread.thread.replies.contains { $0.createdAt > round.sentAt }
-    }
-    return since ? nil : round
+    guard !isSending, let round = rounds.last, round.checkpoint, let state = round.checkpointState,
+      ReviewThread.state(of: threads.map(\.thread)) == state
+    else { return nil }
+    return round
   }
 
   /// Takes back the latest checkpoint, so changes since start from the round before it again.
@@ -473,8 +472,9 @@ final class WindowReviewModel {
     isSending = true
     defer { isSending = false }
     do {
-      try await connection.store().undoCheckpoint(round.id)
+      let removedReview = try await connection.store().undoCheckpoint(round.id)
       rounds.removeAll { $0.id == round.id }
+      if removedReview { logger.info("Undoing round \(round.number) removed the review it had started") }
       logger.info("Undid checkpoint round \(round.number)")
       lastSend = .checkpointUndone(round: round.number)
     } catch {

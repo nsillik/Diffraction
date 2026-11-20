@@ -93,13 +93,16 @@ import SQLiteData
   /// Whether the user marked the code reviewed with this round, a checkpoint: nothing was sent, no comment
   /// joined it, and the changes since are compared with it (issue #63).
   public var checkpoint: Bool = false
+  /// For a checkpoint, a fingerprint of the review's comments and replies when it was made, as
+  /// ``ReviewThread/state(of:)`` gives it. Undo is allowed only while they are unchanged.
+  public var checkpointState: String?
 
   public init(
     id: RoundID, reviewID: ReviewID, number: Int, sentAt: Date, headCommit: String? = nil,
     snapshotTree: String? = nil, pickedUpAt: Date? = nil, pickedUpBy: String? = nil, delivery: Delivery? = nil,
     deliveredTo: String? = nil, agentBusy: Bool? = nil, contentNotKept: [String] = [],
     changedAfterViewing: [String] = [], changedAfterViewingUnknown: Bool = false, snapshotProblem: String? = nil,
-    approved: Bool = false, checkpoint: Bool = false
+    approved: Bool = false, checkpoint: Bool = false, checkpointState: String? = nil
   ) {
     self.id = id
     self.reviewID = reviewID
@@ -118,6 +121,7 @@ import SQLiteData
     self.snapshotProblem = snapshotProblem
     self.approved = approved
     self.checkpoint = checkpoint
+    self.checkpointState = checkpointState
   }
 }
 

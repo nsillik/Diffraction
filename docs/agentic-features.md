@@ -382,7 +382,7 @@ Review r1 has 6 open comments on your changes in this worktree. Read it with the
 If the diffraction tools are not available, use the CLI: `diffraction review show r1`, then `diffraction reply <comment-id> --addressed "<summary>"`.
 ```
 
-- The first send after **Mark as Reviewed** adds a paragraph after the first sentence: "The user had already reviewed the code as it was at round 3, and marked it reviewed without sending anything, so these comments are about what changed after it." It names the latest checkpoint since the last send, and Send Again repeats it with its round (issue #63).
+- The first send after **Mark as Reviewed** adds a paragraph after the first sentence: "The user had already reviewed the code as it was at round 3, and marked it reviewed without sending anything, so new comments are about what changed after it." It names the latest checkpoint since the last send, and Send Again repeats it with its round (issue #63).
 - The first sentence counters Claude Code's framing of a pushed message as coming from another session.
 - In three live runs on Haiku, the agent handled all six test comments with no further prompting.
 - On a comment that asked a question, every run left the code alone and replied without marking it addressed.
@@ -453,7 +453,8 @@ The user decided on 2026-11-19 how to follow changes from a point without tellin
 - Open threads stay open and drafts stay drafts, with no comment joining the round, so the next send takes them. A reply waiting to be sent still waits. It starts a review if the comparison has none, as Approve does.
 - It is not sent, so the agent's turn is unchanged: "waiting for the agent", Send Again, the delivery state, and pickup all follow the latest round that was sent.
 - The inspector's round history shows "Round 3, Checkpoint" with "Checkpoint: you reviewed up to here and asked for nothing". The footer says "Round 3 marked as reviewed. Nothing was sent, and changes since start here", with Undo.
-- **Undo**, in the footer, the ▾, and the Review menu, takes the checkpoint back while it is the latest round and no comment, reply, edit, or status change has happened since. The store checks the same, so a relaunch in between changes nothing. The snapshot's objects stay in the review's folder, unreferenced.
+- **Undo**, in the footer, the ▾, and the Review menu, takes the checkpoint back while it is the latest round and the review's comments are as they were: no comment, reply, edit, status change, or deletion since, by the user or the agent. The checkpoint keeps a fingerprint of the review's threads (`checkpointState`), which the store and the window compare, so a relaunch in between changes nothing. The snapshot's objects stay in the review's folder, unreferenced.
+- Undoing a checkpoint that started the review, with no comment and no other round, removes the review, so the window follows HEAD again as before.
 - Unsaved comments warn first, with **Mark Anyway** (issue #61). Comments on code before a checkpoint are not supported.
 
 | Step | Result |

@@ -201,6 +201,8 @@ enum Schema {
         #"ALTER TABLE "rounds" ADD COLUMN "checkpoint" INTEGER NOT NULL DEFAULT 0 CHECK ("checkpoint" IN (0, 1))"#
       )
       .execute(db)
+      // The review's comments as they were when it was marked, so it can be undone only until they change.
+      try #sql(#"ALTER TABLE "rounds" ADD COLUMN "checkpointState" TEXT"#).execute(db)
       try #sql("PRAGMA user_version = 8").execute(db)
     }
     return migrator

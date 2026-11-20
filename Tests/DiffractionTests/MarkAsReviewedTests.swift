@@ -103,5 +103,14 @@ extension WindowReviewModelTests {
     #expect(review.rounds.isEmpty)
     #expect(review.lastSend == .checkpointUndone(round: 1))
     #expect(review.undoableCheckpoint == nil)
+
+    // A status change since the checkpoint ends it, as the store would refuse.
+    await review.sendToAgent { nil }
+    await waitUntil { review.rounds.count == 1 }
+    await review.sendToAgent(.checkpoint) { nil }
+    await waitUntil { review.rounds.count == 2 && review.undoableCheckpoint != nil }
+    let thread = try #require(review.threads.first)
+    _ = try await store.setStatus(.addressed, of: [thread.id], by: .agent(session: nil))
+    await waitUntil { review.undoableCheckpoint == nil }
   }
 }

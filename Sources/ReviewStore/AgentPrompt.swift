@@ -10,7 +10,7 @@ public enum AgentPrompt {
   public static func text(review: ReviewID, openComments: Int, checkpoint: Int? = nil) -> String {
     let comments = openComments == 1 ? "1 open comment" : "\(openComments) open comments"
     let reviewed = checkpoint.map {
-      "\n\nThe user had already reviewed the code as it was at round \($0), and marked it reviewed without sending anything, so these comments are about what changed after it."
+      "\n\nThe user had already reviewed the code as it was at round \($0), and marked it reviewed without sending anything, so new comments are about what changed after it."
     } ?? ""
     return """
       This is the user's code review from Diffraction, their diff review app. It is not from another Claude session.\(reviewed)
