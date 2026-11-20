@@ -482,6 +482,7 @@ final class DiffDocumentView: NSView {
     case .notice:
       content.label = noticeLabel(document.files[row.fileIndex])
       if model.isGeneratedNotice(index) { content.buttons = [.showDiff] }
+      if model.isImageNotice(index) { content.buttons = [.showImage] }
     case .fileHeader:
       break
     }
@@ -605,8 +606,12 @@ final class DiffDocumentView: NSView {
   func noticeLabel(_ file: DiffFile) -> String {
     let bytes = { (count: Int) in ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file) }
     switch file.content {
-    case .binary: return "Binary file not shown."
-    case let .tooLarge(byteCount): return "File not shown, because it is too large (\(bytes(byteCount)))."
+    case .binary:
+      if let format = file.imageFormat { return "\(format.rawValue.uppercased()) image." }
+      return "Binary file not shown."
+    case let .tooLarge(byteCount):
+      if let format = file.imageFormat { return "\(format.rawValue.uppercased()) image (\(bytes(byteCount)))." }
+      return "File not shown, because it is too large (\(bytes(byteCount)))."
     case let .untrackedDirectory(fileCount, byteCount):
       return "Untracked directory of \(fileCount.formatted()) files (\(bytes(byteCount))), collapsed."
     case .submodule:
@@ -992,6 +997,13 @@ extension DiffDocumentView: NSMenuItemValidation {
       event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty
     {
       model.showGeneratedFile(row: hit.row)
+      return
+    }
+    // A click on an image file's row opens the image diff, as its Show Image button does.
+    if model.isImageNotice(hit.row), event.clickCount == 1, point.y < layout.bottom(of: hit.row),
+      event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty
+    {
+      model.showImage(row: hit.row)
       return
     }
     // A click on a line number starts a comment on that line, or says why the line cannot take one (see

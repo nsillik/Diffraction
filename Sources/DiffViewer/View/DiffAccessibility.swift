@@ -186,11 +186,12 @@ nonisolated final class DiffCellElement: NSAccessibilityElement {
   /// context").
   override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
     let (owner, row) = (owner, row)
-    let (expansions, generated) = MainActor.assumeIsolated { () -> ([ContextExpansion], Bool) in
-      guard let owner, row < owner.model.document.rows.count else { return ([], false) }
-      return (owner.model.expansions(forCollapsedRow: row), owner.model.isGeneratedNotice(row))
+    let (expansions, generated, image) = MainActor.assumeIsolated { () -> ([ContextExpansion], Bool, Bool) in
+      guard let owner, row < owner.model.document.rows.count else { return ([], false, false) }
+      return (owner.model.expansions(forCollapsedRow: row), owner.model.isGeneratedNotice(row), owner.model.isImageNotice(row))
     }
     if generated { return [NSAccessibilityCustomAction(name: "Show Diff", target: self, selector: #selector(showDiff))] }
+    if image { return [NSAccessibilityCustomAction(name: "Show Image", target: self, selector: #selector(showImage))] }
     guard !expansions.isEmpty else { return nil }
     return expansions.map { expansion in
       let selector =
@@ -208,6 +209,15 @@ nonisolated final class DiffCellElement: NSAccessibilityElement {
     return MainActor.assumeIsolated {
       guard let owner, owner.model.isGeneratedNotice(row) else { return false }
       owner.model.showGeneratedFile(row: row)
+      return true
+    }
+  }
+
+  @objc private func showImage() -> Bool {
+    let (owner, row) = (owner, row)
+    return MainActor.assumeIsolated {
+      guard let owner, owner.model.isImageNotice(row) else { return false }
+      owner.model.showImage(row: row)
       return true
     }
   }

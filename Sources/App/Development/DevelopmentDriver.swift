@@ -48,6 +48,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `unsaved:cancel:/path.png`, `unsaved:anyway:/path.png` | Answers the next warning about unsaved comments (issue #61) after rendering its sheet to the path, which may be left out. The warning shows as a real sheet. Put it before the step that sends. |
 /// | `mark-reviewed`, `undo-mark-reviewed` | Marks the code reviewed, as Review › Mark as Reviewed does, or takes the checkpoint back. |
 /// | `since-upstream` | Shows or leaves out the upstream changes in the changes since a round, as the banner's button does. |
+/// | `image:path`, `image-mode:oneUp`, `image-side`, `image-fit`, `image-actual`, `image-close` | Opens an image file in the image diff, as a click on it does, picks a mode, switches One-Up's side, fits or shows actual size, or goes back. |
 /// | `since-again` | Compares again after a comparison took too long, as the banner's Try Again does. |
 /// | `font:20`, `font:Menlo,20`, `font:reset` | Sets the diff's font size, and family, as Settings does (which writes the preference), or removes both. |
 /// | `unified`, `side-by-side` | Switches the layout, as the toolbar does, without remembering it. |
@@ -154,6 +155,12 @@ enum DevelopmentDriver {
         try? lines.joined(separator: "\n").write(toFile: argument, atomically: true, encoding: .utf8)
       case "since": model.changesSinceToggled()
       case "since-again": model.changesSinceTryAgain()
+      case "image": model.showImage(argument)
+      case "image-mode": if let mode = ImageDiffModel.Mode(rawValue: argument) { model.imageDiff?.mode = mode }
+      case "image-side": model.imageDiff?.toggleSide()
+      case "image-fit": model.imageDiff?.fitTapped()
+      case "image-actual": model.imageDiff?.actualSizeTapped()
+      case "image-close": model.imageDiffClosed()
       case "since-upstream": model.changesSinceUpstreamToggled()
       case "mark-reviewed": await model.markAsReviewedTapped()
       case "undo-mark-reviewed": await model.undoMarkAsReviewedTapped()

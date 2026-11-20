@@ -36,11 +36,14 @@ nonisolated public enum ContextExpansion: Hashable, Sendable {
 nonisolated public enum RowButton: Hashable, Sendable {
   case expand(ContextExpansion)
   case showDiff
+  /// Opens an image file in the image diff.
+  case showImage
 
   var shortTitle: String {
     switch self {
     case let .expand(expansion): expansion.shortTitle
     case .showDiff: "Show Diff"
+    case .showImage: "Show Image"
     }
   }
 }
@@ -58,6 +61,18 @@ extension DiffViewModel {
   public func showGeneratedFile(row index: Int) {
     guard isGeneratedNotice(index) else { return }
     generatedFileShowRequested?(document.files[document.rows[index].fileIndex].path)
+  }
+
+  /// Whether a row is an image file's notice, which Show Image opens.
+  public func isImageNotice(_ index: Int) -> Bool {
+    guard document.rows.indices.contains(index), document.rows[index].kind == .notice else { return false }
+    return document.files[document.rows[index].fileIndex].imageFormat != nil
+  }
+
+  /// Asks the window to show an image file in the image diff, as its Show Image button does.
+  public func showImage(row index: Int) {
+    guard isImageNotice(index) else { return }
+    imageShowRequested?(document.files[document.rows[index].fileIndex].path)
   }
 
   /// The collapsed row under the cursor, if the cursor is on one.
