@@ -576,6 +576,8 @@ final class ComparisonWindowModel {
       }
       repository.ignoresWhitespace = ignoresWhitespace
       repository.shownGeneratedPaths = effectiveShownGeneratedPaths
+      // The images in Git LFS the review's rounds kept, for commit steps and the changes since a round.
+      repository.lfsObjectDirectories = await review?.lfsFolders() ?? []
       self.repository = repository
       if refresher == nil {
         refresher = refreshClient.refresher(repository, comparison)

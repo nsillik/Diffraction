@@ -131,7 +131,9 @@ One search covers the whole diff, every file at once.
 Milestone 5 shows image files, mainly snapshot-test images, in four modes (see [base features](base-features.md#image-diff)).
 
 - An image file's row in the diff says its format and has **Show Image**. Clicking the row, or the file in the sidebar, opens the image diff in place of the diff.
-- PNG, JPEG, HEIC, GIF (its first frame), and TIFF are shown, by the file's extension.
+- PNG, JPEG, HEIC, GIF (its first frame), and TIFF are shown, by the file's extension, including images stored in Git LFS (issue #71). Their row says "PNG image in Git LFS."
+- A version in Git LFS that is not downloaded says so in its pane, with its size, a short oid, and the command to download it. The other side still shows.
+- Another file in Git LFS says "Stored in Git LFS: 310 KB (2960891) → 320 KB (4105b63)." with **Show Pointer Diff**, which shows its pointers as text.
 - A banner names the file on its first row, beside the controls. Its second row, across the banner's whole width so a narrow window does not cut it short, says whether the file was added, deleted, or modified, both sizes in pixels, the `@2x` or `@3x` scale from the name, and how many frames a GIF has.
 - Then the second row says what changed, such as "6 pixels changed, in 3 × 2 px at 150, 100", "3.2% of pixels changed", or "No pixels changed". It shows "Comparing…" while the images are compared. It wraps onto a second line rather than being cut.
   - A short note follows when the comparison was not exact: "JPEG noise ignored" or "HEIC noise ignored", naming the format, "colour rounding ignored", or "16-bit levels rounded". The line's help says each in full.

@@ -221,6 +221,9 @@ final class ImagePane: NSScrollView {
     backgroundColor = .underPageBackgroundColor
     documentView = document
     note.alignment = .center
+    // A note can be long, such as how to download an image from Git LFS, so it wraps.
+    note.lineBreakMode = .byWordWrapping
+    note.maximumNumberOfLines = 0
     note.textColor = .secondaryLabelColor
     note.font = .systemFont(ofSize: NSFont.systemFontSize)
     note.isHidden = true
@@ -297,17 +300,22 @@ final class ImagePane: NSScrollView {
     }
   }
 
-  /// Why a mode that compares the sides has nothing to show, when a side is missing.
+  /// Why a mode that compares the sides has nothing to show, when a side is missing or could not be shown,
+  /// such as one in Git LFS that is not downloaded.
   private static func missingSide(old: ImageDiffModel.Side, new: ImageDiffModel.Side) -> String? {
     if old == .none { return "The file was added, so there is no old image to compare." }
     if new == .none { return "The file was deleted, so there is no new image to compare." }
+    if case let .failed(message) = old { return "The old image cannot be shown, so there is nothing to compare. \(message)" }
+    if case let .failed(message) = new { return "The new image cannot be shown, so there is nothing to compare. \(message)" }
     return nil
   }
 
   override func tile() {
     super.tile()
     document.fill(contentView.bounds.size)
-    let size = note.fittingSize
+    let width = max(40, min(520, bounds.width - 32))
+    note.preferredMaxLayoutWidth = width
+    let size = note.sizeThatFits(NSSize(width: width, height: .greatestFiniteMagnitude))
     note.frame = CGRect(
       x: max(8, (bounds.width - size.width) / 2), y: max(8, (bounds.height - size.height) / 2),
       width: min(size.width, bounds.width - 16), height: size.height)

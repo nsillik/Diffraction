@@ -39,6 +39,7 @@ public enum Render {
       out += "The user replied after you. Answer their latest reply, the last message below.\n\n"
     }
     out += quote(thread.comment) + "\n"
+    if let file = thread.file { out += "\n\(file)\n" }
     if let now = thread.codeNow {
       switch now.status {
       case "moved":

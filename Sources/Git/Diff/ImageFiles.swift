@@ -36,7 +36,7 @@ extension DiffFile {
   /// binaries that are not images.
   public var imageFormat: ImageFormat? {
     switch content {
-    case .binary, .tooLarge: ImageFormat(path: path)
+    case .binary, .tooLarge, .lfs: ImageFormat(path: path)
     default: nil
     }
   }
@@ -49,6 +49,15 @@ extension Git {
     let file = request.file
     guard let side = file.side(request.side), let blob = side.blob else {
       throw DiffClientError.noContent(path: file.path, side: request.side)
+    }
+    // A file in Git LFS is read from its content, never from the pointer git holds (issue #71).
+    if case let .lfs(old, new) = file.content {
+      guard let pointer = request.side == .old ? old : new else {
+        throw DiffClientError.noContent(path: file.path, side: request.side)
+      }
+      return try await lfsContent(
+        pointer, path: side.path,
+        isWorkingTreeSide: request.side == .new && request.comparison.head == .workingTree, in: repository)
     }
     if request.side == .new, request.comparison.head == .workingTree {
       // Read straight into `Data`, which is hashed as it is, so a large image is held once.

@@ -68,6 +68,12 @@ Milestone 5 shows image files, mainly snapshot-test images, in place of the diff
 - ImageIO decodes off the main actor, at most 4,096 pixels on a side. Comparing runs off the main actor in bands, and Core Image draws Difference's image.
 - Images take comments on the whole file. The canvas uses no Liquid Glass and extends under the sidebar and the inspector.
 
+After milestone 5, images stored in Git LFS open in the image diff too (#71).
+- The content is read from the working tree, a review's copy, or the local LFS store, checked by size and SHA-256, and never by running git-lfs, so nothing is written into the repository.
+- A version that is not downloaded says how to get it.
+- A round copies its LFS images' content, so the changes since it survive a pruned store.
+- Other LFS files show their sizes and short oids, with Show Pointer Diff.
+
 Milestone 5 left these gaps open.
 
 - The screen was locked throughout, so pinch zoom, dragging one Two-Up pane to watch the other follow, and the canvas under the sidebar and inspector were not checked by hand. Split's drag ran through the development driver's mouse events.
@@ -75,6 +81,7 @@ Milestone 5 left these gaps open.
 - A huge image's peak memory while decoding was not measured; ImageIO's thumbnail call is what bounds it.
 - A pair whose sides take more than 512 MB decoded together, such as two 8-bit 8,200 × 8,200 images, is compared at reduced size. A small change can be missed there, so finding none reads "No change found at reduced size", and counts are approximate: a 400-pixel change in a 6,000-pixel-wide image counted as 511. Smaller pairs, though downsampled for display, are compared at full size.
 - Two sides in different colour spaces ignore 3 levels of rounding, so a smaller real change between them does not count, and a few dark, saturated colours count as changed with no change.
+- A commit step's LFS image reads a review's copies only after the window reloads, if the review was created after the window opened. Before that it reads the local store.
 - The comparison grid is in pixels, so a pair whose names give different scales, such as a rename from `icon.png` to `icon@2x.png`, lines up in Difference by pixels and in Two-Up by points.
 
 A third bug-fix round took the next issues from daily use.

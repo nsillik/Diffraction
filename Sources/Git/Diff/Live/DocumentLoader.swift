@@ -380,7 +380,8 @@ extension Git {
       timings.parse = parseStart.duration(to: clock.now)
 
       let contentsStart = clock.now
-      let files = patches.map { pendingFile($0, raw: raw[$0.path]) }
+      var files = patches.map { pendingFile($0, raw: raw[$0.path]) }
+      try await classifyLFSPointers(&files, in: repository)
       entries = try await measureAndCount(files, sizes: sizes, catFile: catFile, cache: cache) + notices
       if repository.ignoresWhitespace {
         for index in entries.indices where entries[index].hunks != nil {
@@ -438,6 +439,28 @@ extension Git {
     timings.build = buildStart.duration(to: clock.now)
     timings.total = start.duration(to: clock.now)
     return (document, timings)
+  }
+
+  /// Files whose patch is an LFS pointer on each side become LFS files, shown by their content rather than
+  /// as the pointers' text (issue #71). A file must be marked `filter=lfs`, and each side's pointer must hash
+  /// to the blob git listed. A file the reader asked to see as text, as with generated files, stays text.
+  private func classifyLFSPointers(
+    _ files: inout [(file: PendingFile, patch: FilePatch)], in repository: Repository
+  ) async throws(GitError) {
+    var pointers: [Int: (old: LFSPointer?, new: LFSPointer?)] = [:]
+    for (index, entry) in files.enumerated() where entry.file.hunks != nil && !entry.patch.typeChanged {
+      guard !repository.shownGeneratedPaths.contains(entry.file.path),
+        let sides = LFSPointer.sides(
+          ofPatch: entry.patch.hunkBytes, oldBlob: entry.file.old?.blob, newBlob: entry.file.new?.blob)
+      else { continue }
+      pointers[index] = sides
+    }
+    guard !pointers.isEmpty else { return }
+    let filtered = await lfsFiltered(pointers.keys.map { files[$0].file.path }, in: repository)
+    for (index, sides) in pointers where filtered.contains(files[index].file.path) {
+      files[index].file.hunks = nil
+      files[index].file.content = .lfs(old: sides.old, new: sides.new)
+    }
   }
 
   /// A file ready for the builder: text with hunks, or another kind of content.

@@ -309,6 +309,12 @@ final class WindowReviewModel {
     return store.objects.contains(base, in: folder) ? [folder.path] : []
   }
 
+  /// The folder of Git LFS content the review's rounds kept, read before the local LFS store (issue #71).
+  func lfsFolders() async -> [String] {
+    guard let review, let store = await connection.openStore else { return [] }
+    return [LFSStore.reviewDirectory(forObjectDirectory: store.objects.directory(for: review).path)]
+  }
+
   /// Moves the review's base after the branch moved onto newer upstream commits, so the review shows only the
   /// agent's changes (issue #60). The observation then reports the new base, which the window pins.
   func checkBaseMoved(in repository: Repository) async {
