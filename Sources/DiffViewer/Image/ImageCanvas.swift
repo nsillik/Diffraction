@@ -12,6 +12,7 @@ import SwiftUI
 public final class ImageCanvas: NSView {
   private let panes = [ImagePane(), ImagePane()]
   private let divider = NSBox()
+
   private var mode: ImageDiffModel.Mode = .twoUp
   private var sides: [ImageDiffModel.Side] = [.loading, .loading]
   private var oneUpSide: DiffSide = .new
@@ -25,7 +26,10 @@ public final class ImageCanvas: NSView {
 
   public override init(frame: NSRect) {
     super.init(frame: frame)
-    divider.boxType = .separator
+    // A plain line in the separator colour, which follows the appearance.
+    divider.boxType = .custom
+    divider.borderWidth = 0
+    divider.fillColor = .separatorColor
     addSubview(divider)
     for pane in panes {
       addSubview(pane)
@@ -169,7 +173,9 @@ final class ImagePane: NSScrollView {
     allowsMagnification = true
     minMagnification = 0.02
     maxMagnification = 64
-    drawsBackground = false
+    // The neutral canvas Preview uses, light or dark with the appearance, so neither image's edges blend in.
+    drawsBackground = true
+    backgroundColor = .underPageBackgroundColor
     documentView = document
     note.alignment = .center
     note.textColor = .secondaryLabelColor

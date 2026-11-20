@@ -81,3 +81,10 @@ final class OpenWindows {
     return window
   }
 }
+
+extension Fixture {
+  /// A repository for models that never run git.
+  static let repository = Repository(
+    topLevel: "/tmp/project", gitDirectory: "/tmp/project/.git", commonDirectory: "/tmp/project/.git",
+    head: .branch("main", commit: nil), disablesFSMonitor: true)
+}

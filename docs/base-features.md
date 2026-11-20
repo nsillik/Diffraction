@@ -32,7 +32,7 @@ Fetching a PR and storing review snapshots do write git objects, and snapshots a
 
 ### Image diff
 
-Image diff matters mainly for snapshot-test images.
+Image diff matters mainly for snapshot-test images. Milestone 5 builds it (see [user experience](ux.md#image-diff)).
 
 - Two-Up: old and new next to each other with synced zoom and pan.
 - Difference: a computed pixel difference.
