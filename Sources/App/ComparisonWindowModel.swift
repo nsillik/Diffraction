@@ -38,13 +38,24 @@ final class ComparisonWindowModel {
   private(set) var liveUpdatesProblem: LiveUpdatesProblem?
   /// "Changes since my review", while it is shown in place of the review's diff.
   private(set) var changesSince: ChangesSinceModel? {
-    // A comparison nobody will see stops.
-    didSet { if oldValue !== changesSince { oldValue?.stop() } }
+    // A comparison nobody will see stops, and its images are not the review's.
+    didSet {
+      if oldValue !== changesSince {
+        oldValue?.stop()
+        imageDiff = nil
+      }
+    }
   }
   /// The commits a range spans, oldest first, for stepping through them. Empty for anything else.
   private(set) var commits: [CommitSummary] = []
   /// One commit of the range, while it is shown in place of the whole range.
-  private(set) var commitDiff: CommitDiffModel?
+  private(set) var commitDiff: CommitDiffModel? {
+    // Another diff's images are not this one's.
+    didSet { if oldValue !== commitDiff { imageDiff = nil } }
+  }
+  /// The image file shown in the image diff, in place of the diff it belongs to, while it shows (see
+  /// docs/base-features.md, "Image diff").
+  private(set) var imageDiff: ImageDiffModel?
   /// Whether the diff leaves out whitespace changes, as `git diff -w` does. The toolbar's toggle sets it.
   private(set) var ignoresWhitespace = false
   /// The search field's text. The active diff searches for it (see docs/ux.md, "Search").
@@ -303,6 +314,10 @@ final class ComparisonWindowModel {
       guard let self else { return }
       Task { await self.generatedFileShown(path) }
     }
+    model.imageShowRequested = { [weak self] path in self?.showImage(path) }
+    // An image opened from the changes since follows each comparison, as one from the review's diff follows
+    // each refresh.
+    model.documentReplaced = { [weak self] in self?.imageDiffMayHaveChanged() }
     if restoring {
       model.firstLoadProblem = { [weak self, weak model] problem in
         guard let self, let model, self.changesSince === model else { return }
@@ -461,7 +476,57 @@ final class ComparisonWindowModel {
     guard let path, let diff = activeDiff, let index = diff.document.files.firstIndex(where: { $0.path == path }) else {
       return
     }
+    // An image opens in the image diff; any other file goes back to the diff, at that file.
+    if diff.document.files[index].imageFormat != nil {
+      showImage(path)
+      return
+    }
+    imageDiff = nil
     diff.fileSelected(index)
+  }
+
+  // MARK: Image diff
+
+  /// Shows an image file of the diff on screen in the image diff: the review's, the changes since a round, or
+  /// a commit's.
+  func showImage(_ path: String) {
+    guard let diff = activeDiff, let file = diff.document.files.first(where: { $0.path == path }),
+      file.imageFormat != nil
+    else { return }
+    if let imageDiff, imageDiff.path == path {
+      imageDiff.update(file: file, comparison: diff.document.comparison, repository: diff.repository)
+      return
+    }
+    imageDiff = ImageDiffModel(file: file, comparison: diff.document.comparison, repository: diff.repository)
+  }
+
+  /// Goes back from the image diff to the diff, at the image's file.
+  func imageDiffClosed() {
+    guard let path = imageDiff?.path else { return }
+    imageDiff = nil
+    if let diff = activeDiff, let index = diff.document.files.firstIndex(where: { $0.path == path }) {
+      diff.fileSelected(index)
+    }
+  }
+
+  /// Starts a comment on the image's file, which images take only as a whole (see docs/base-features.md,
+  /// "Image diff"). The diff shows it below the file's header.
+  func imageCommentTapped() {
+    guard let path = imageDiff?.path, let diff = activeDiff,
+      let index = diff.document.files.firstIndex(where: { $0.path == path })
+    else { return }
+    imageDiff = nil
+    diff.commentOnFile(index)
+  }
+
+  /// Follows a refresh: the image file's new versions load, and a file that left the diff closes the view.
+  private func imageDiffMayHaveChanged() {
+    guard let imageDiff, let diff = activeDiff else { return }
+    guard let file = diff.document.files.first(where: { $0.path == imageDiff.path }), file.imageFormat != nil else {
+      self.imageDiff = nil
+      return
+    }
+    imageDiff.update(file: file, comparison: diff.document.comparison, repository: diff.repository)
   }
 
   /// Loads the document once. ``task()`` also keeps it current.
@@ -527,6 +592,7 @@ final class ComparisonWindowModel {
           guard let self else { return }
           Task { await self.generatedFileShown(path) }
         }
+        diff?.imageShowRequested = { [weak self] path in self?.showImage(path) }
         diff?.search(searchText)
       }
       if let diff { review?.attach(to: diff) }
@@ -592,6 +658,7 @@ final class ComparisonWindowModel {
           documentDidRefresh(update, from: previous)
           review?.documentDidChange()
           checkBaseMoved()
+          imageDiffMayHaveChanged()
           changesSinceMayHaveChanged()
           logger.info(
             "Applied generation \(update.document.generation): prefetch \((prefetched - received).milliseconds) ms, apply \((ContinuousClock.now - prefetched).milliseconds) ms, \(update.document.rows.count) rows")
@@ -784,6 +851,7 @@ final class ComparisonWindowModel {
           guard let self else { return }
           Task { await self.generatedFileShown(path) }
         }
+        diff.imageShowRequested = { [weak self] path in self?.showImage(path) }
       }
     }
   }

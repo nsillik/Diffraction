@@ -239,7 +239,8 @@ public struct DiffFile: Hashable, Sendable, Identifiable {
   public enum Content: Hashable, Sendable {
     /// Text with these hunks. A pure rename or mode change has none, and shows one collapsed row.
     case text(hunks: [Hunk])
-    /// Binary content that is not shown. Images get their own view in milestone 6.
+    /// Binary content that is not shown as text. An image, by its extension, opens in the image diff (see
+    /// ``DiffFile/imageFormat``).
     case binary
     /// A file over the size limit, or an untracked file past one load's byte budget, shown with its size
     /// and without its content.

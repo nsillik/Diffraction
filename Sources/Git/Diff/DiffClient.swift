@@ -15,15 +15,21 @@ public struct DiffClient: Sendable {
       DiffDocument
   /// Loads the full text of one side of a file. Callers cache the result by ``FileContent/id``.
   public var content: @Sendable (_ repository: Repository, _ request: ContentRequest) async throws -> FileContent
+  /// Loads one side of an image file's bytes, for the image diff.
+  public var imageBytes: @Sendable (_ repository: Repository, _ request: ContentRequest) async throws -> Data
 
   public init(
     document:
       @escaping @Sendable (_ repository: Repository, _ comparison: Comparison, _ following: DiffDocument?) async throws
       -> DiffDocument,
-    content: @escaping @Sendable (_ repository: Repository, _ request: ContentRequest) async throws -> FileContent
+    content: @escaping @Sendable (_ repository: Repository, _ request: ContentRequest) async throws -> FileContent,
+    imageBytes: @escaping @Sendable (_ repository: Repository, _ request: ContentRequest) async throws -> Data = {
+      _, request in throw DiffClientError.noContent(path: request.file.path, side: request.side)
+    }
   ) {
     self.document = document
     self.content = content
+    self.imageBytes = imageBytes
   }
 }
 
@@ -64,6 +70,10 @@ extension DiffClient: DependencyKey {
       content: { repository, request in
         @Dependency(\.tools) var tools
         return try await Git(tools: tools.environment()).content(request, in: repository, cache: cache)
+      },
+      imageBytes: { repository, request in
+        @Dependency(\.tools) var tools
+        return try await Git(tools: tools.environment()).imageBytes(request, in: repository)
       }
     )
   }

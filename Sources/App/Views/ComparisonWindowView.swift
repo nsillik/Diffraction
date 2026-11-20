@@ -653,7 +653,11 @@ struct DiffDetailView: View {
   }
 
   @ViewBuilder private var content: some View {
-    if let commit = model.commitDiff {
+    if let image = model.imageDiff {
+      ImageDiffView(
+        model: image, allowsComments: model.activeDiff?.allowsComments == true,
+        comment: { model.imageCommentTapped() }, close: { model.imageDiffClosed() })
+    } else if let commit = model.commitDiff {
       CommitView(model: commit, showAllChanges: { model.commitSelected(nil) })
     } else if let since = model.changesSince {
       ChangesSinceView(

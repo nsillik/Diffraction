@@ -341,6 +341,22 @@ A window whose size limits change during its own constraint pass can loop until 
 - Send to Agent and Approve are one button whose style changes (`ProminentWhenEnabled`), not two buttons. Swapping the view made the toolbar add a new item beside the old one's space after a send, which pushed the inspector toggle past the edge of a 1,500-point window. `ToolbarSpacer` cannot separate them: on macOS 26 SwiftUI places every spacer at the leading end, beside the sidebar toggle, whatever its sizing or placement. The `toolbar:` and `views:` driver steps show which items share a platter, even while the screen is locked.
 - Toolbar items keep one width whatever they say: the session button by drawing the name over a hidden "Any Session Here", and Send to Agent and Approve by reserving both labels.
 
+## Image diff
+
+The image diff is in `Sources/DiffViewer/Image`, and the window shows it in place of the diff (see [user experience](ux.md#image-diff)).
+
+- A binary or too-large file is an image when its extension is one of PNG, JPEG, HEIC, GIF, or TIFF (`DiffFile.imageFormat`).
+- `DiffClient.imageBytes` loads one side: the blob with `cat-file`, or for the working tree's new side, the file, which must still hash to the blob the document listed. A file changed since then says so, and the next refresh shows it. Files over 256 MB are not loaded.
+- ImageIO decodes off the main actor, with `CGImageSourceCreateThumbnailAtIndex`, which decodes only the pixels it returns. An image is drawn at most 4,096 pixels on its long side, so two sides hold at most about 128 MB; its size is still the file's.
+- Both sides are redrawn into one working space chosen for the pair, with premultiplied alpha, so they compare pixel for pixel without losing a level.
+  - Two sides in the same RGB space, nearly always the case for snapshots, stay in it at 8 bits, which keeps every level.
+  - Greyscale goes into sRGB, where each grey is exact.
+  - Anything else, such as sRGB against Display P3, or a side with more than 8 bits a channel, goes into extended sRGB in half floats. That keeps all 256 levels of every channel of both sRGB and Display P3, measured on ramps.
+  - Display P3 does not: at 8 bits it merged up to 40 of sRGB's 256 levels in a saturated colour, and even at 16 bits or in floats it merged some. Two snapshots one level apart would then decode the same.
+- The window holds one image pair at a time. A refresh reloads a side only when its blob changed, and keeps the reader's zoom. An image opened from the changes since a round follows each comparison, as one from the review's diff follows each refresh.
+- The canvas is AppKit: a magnifying `NSScrollView` per side, whose document is as large as the larger image, with the image and a checkerboard as layers. Zoomed in, the image layer magnifies with the nearest filter. Two-Up's panes copy each other's magnification and scroll origin when either moves.
+- An image takes only file comments; it has no lines.
+
 ## Inline threads
 
 A follow-up spike on 2026-11-14 tested comment threads inside the custom view.

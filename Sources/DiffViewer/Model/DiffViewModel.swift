@@ -75,6 +75,8 @@ public final class DiffViewModel {
   @ObservationIgnored var pendingSearch: SearchScope?
   /// Called when the reader asks to see a collapsed generated file's diff, with its path.
   @ObservationIgnored public var generatedFileShowRequested: ((String) -> Void)?
+  /// Called when the reader asks to see an image file in the image diff, with its path.
+  @ObservationIgnored public var imageShowRequested: ((String) -> Void)?
   /// Called when the reader presses `/` in the diff, to put the keys in the search field.
   @ObservationIgnored public var searchRequested: (() -> Void)?
   @ObservationIgnored var searchTask: Task<Void, Never>?
