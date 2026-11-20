@@ -74,7 +74,8 @@ extension WindowReviewModelTests {
     thread.replyDraft = "More"
     review.unsavedComments.first?.reveal()
     #expect(!thread.isCollapsed)
-    #expect(thread.focusRequest == 1)
+    #expect(thread.replyFocusRequest == 1)
+    #expect(thread.editFocusRequest == 0)
   }
 }
 

@@ -30,8 +30,9 @@ public final class ThreadModel: Identifiable {
   public var isCollapsed: Bool
   public var isEditing = false
   public var editDraft = ""
-  /// Increases to put the keys in the thread's field: the edit if one is open, otherwise the reply.
-  public private(set) var focusRequest = 0
+  /// Increase to put the keys in the edit's field and the reply's field. Both can show at once.
+  public private(set) var editFocusRequest = 0
+  public private(set) var replyFocusRequest = 0
   public private(set) var isWorking = false
   public var errorMessage: String?
   /// Where a line comment sits in the code on screen. Nil until it is worked out, and for other scopes.
@@ -85,10 +86,19 @@ public final class ThreadModel: Identifiable {
   public var hasUnsavedReply: Bool { !replyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
   public var hasUnsavedEdit: Bool { isEditing && editDraft != comment.body }
 
-  /// Expands the thread and puts the keys in its field.
-  public func requestFocus() {
+  /// A thread's field that can hold unsaved text.
+  public enum Field {
+    case edit
+    case reply
+  }
+
+  /// Expands the thread and puts the keys in one of its fields.
+  public func requestFocus(_ field: Field) {
     isCollapsed = false
-    focusRequest += 1
+    switch field {
+    case .edit: editFocusRequest += 1
+    case .reply: replyFocusRequest += 1
+    }
   }
 
   // MARK: Actions

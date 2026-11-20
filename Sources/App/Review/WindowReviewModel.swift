@@ -906,14 +906,14 @@ final class WindowReviewModel {
       if thread.hasUnsavedEdit {
         unsaved.append(UnsavedComment(kind: .edit, description: "an edit of \(thread.id)") { [weak self, weak thread] in
           guard let self, let thread else { return }
-          thread.requestFocus()
+          thread.requestFocus(.edit)
           self.reveal(Self.attachmentID(thread))
         })
       }
       if thread.hasUnsavedReply {
         unsaved.append(UnsavedComment(kind: .reply, description: "a reply in \(thread.id)") { [weak self, weak thread] in
           guard let self, let thread else { return }
-          thread.requestFocus()
+          thread.requestFocus(.reply)
           self.reveal(Self.attachmentID(thread))
         })
       }
