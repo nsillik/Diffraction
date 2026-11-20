@@ -72,7 +72,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     watchdog?.start()
     if let previousHang {
       logger.info("The previous session hung: \(previousHang.activities.joined(separator: "; "), privacy: .public)")
-      Task { MainThreadWatchdog.explain(previousHang) }
+      // From the run loop, not a task: a task's modal alert would hold up the main queue until it is closed.
+      RunLoop.main.perform { MainActor.assumeIsolated { MainThreadWatchdog.explain(previousHang) } }
     }
     textSize.start()
     reviewStoreWatcher.start()

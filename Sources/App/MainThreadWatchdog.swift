@@ -126,6 +126,11 @@ nonisolated final class MainThreadWatchdog: Sendable {
   private func report(_ event: Event) {
     switch event {
     case let .stalled(duration):
+      // A modal dialog holds up the main queue while it waits for a click, which is no hang.
+      guard !activities.isWaitingForUser else {
+        logger.info("The main thread waits on a dialog")
+        return
+      }
       let under = activities.current
       let doing = under.isEmpty ? "nothing named" : under.joined(separator: "; ")
       logger.fault(
@@ -163,7 +168,8 @@ nonisolated final class MainThreadWatchdog: Sendable {
       """
     alert.addButton(withTitle: "OK")
     alert.addButton(withTitle: "Copy Log Command")
-    if alert.runModal() == .alertSecondButtonReturn {
+    let response = ActivityLog.shared.during("showing the previous hang", waitsForUser: true) { alert.runModal() }
+    if response == .alertSecondButtonReturn {
       NSPasteboard.general.clearContents()
       NSPasteboard.general.setString(logCommand(for: hang), forType: .string)
     }

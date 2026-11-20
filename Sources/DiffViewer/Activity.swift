@@ -19,6 +19,7 @@ nonisolated public final class ActivityLog: Sendable {
   private struct Entry {
     var name: String
     var started: ContinuousClock.Instant
+    var waitsForUser: Bool
   }
 
   private let state = Mutex(State())
@@ -26,11 +27,14 @@ nonisolated public final class ActivityLog: Sendable {
   public init() {}
 
   /// Marks the start of some work, and returns the token that ends it.
-  public func begin(_ name: String) -> Int {
+  ///
+  /// `waitsForUser` marks a modal dialog. It holds up the main queue while it waits for a click, which is no
+  /// hang, so the watchdog says nothing while only such dialogs are under way.
+  public func begin(_ name: String, waitsForUser: Bool = false) -> Int {
     let now = ContinuousClock.now
     return state.withLock { state in
       state.next &+= 1
-      state.entries[state.next] = Entry(name: name, started: now)
+      state.entries[state.next] = Entry(name: name, started: now, waitsForUser: waitsForUser)
       return state.next
     }
   }
@@ -40,10 +44,17 @@ nonisolated public final class ActivityLog: Sendable {
   }
 
   /// Runs synchronous work marked with a name.
-  public func during<R>(_ name: String, _ work: () throws -> R) rethrows -> R {
-    let token = begin(name)
+  public func during<R>(_ name: String, waitsForUser: Bool = false, _ work: () throws -> R) rethrows -> R {
+    let token = begin(name, waitsForUser: waitsForUser)
     defer { end(token) }
     return try work()
+  }
+
+  /// Whether a dialog waiting for the user is all that is under way.
+  public var isWaitingForUser: Bool {
+    state.withLock { state in
+      !state.entries.isEmpty && state.entries.values.allSatisfy(\.waitsForUser)
+    }
   }
 
   /// What is under way, oldest first, each with how long it has run, such as "re-anchoring 12 comments in

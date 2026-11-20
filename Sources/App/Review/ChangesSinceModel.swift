@@ -39,8 +39,19 @@ final class ChangesSinceModel {
   /// Whether the last comparison ran past ``timeLimit`` and was given up on.
   private(set) var timedOut = false
 
-  /// How long a comparison may take before it is given up on.
-  static let timeLimit: Duration = .seconds(20)
+  /// How long a comparison may take before it is given up on: 20 seconds. In development,
+  /// `-DiffractionChangesSinceTimeLimit <seconds>` on the command line shortens it, to see the banner.
+  static var timeLimit: Duration {
+    let seconds = UserDefaults.standard.double(forKey: "DiffractionChangesSinceTimeLimit")
+    return seconds > 0 ? .milliseconds(Int(seconds * 1000)) : .seconds(20)
+  }
+
+  /// The time limit in seconds, such as "20".
+  private static var timeLimitText: String {
+    let parts = timeLimit.components
+    let seconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+    return seconds.formatted(.number.precision(.fractionLength(0...2)))
+  }
 
   @ObservationIgnored private var needsAnotherLoad = false
   /// The comparisons running now, one after another, and which run that is, so a run given up on never
@@ -193,7 +204,7 @@ final class ChangesSinceModel {
     }
     if timedOut {
       notes.append(
-        "Comparing took longer than \(Int(Self.timeLimit.components.seconds)) seconds, so it stopped. Try again, or show the whole review.")
+        "Comparing took longer than \(Self.timeLimitText) seconds, so it stopped. Try again, or show the whole review.")
     }
     return notes
   }

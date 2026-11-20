@@ -11,6 +11,9 @@ import Testing
 /// place.
 @MainActor
 @Suite struct WrapViewTests {
+  /// Each test's windows, kept open until it ends.
+  let openWindows = OpenWindows()
+
   let repository = Repository(
     topLevel: "/r", gitDirectory: "/r/.git", commonDirectory: "/r/.git", head: .branch("main", commit: "abc"),
     disablesFSMonitor: true)
@@ -64,6 +67,7 @@ import Testing
       contentRect: NSRect(x: 0, y: 0, width: width, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
     window.contentView = scrollView
     window.layoutIfNeeded()
+    openWindows.keep(window)
     return (model, scrollView, window)
   }
 

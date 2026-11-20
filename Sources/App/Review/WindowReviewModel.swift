@@ -1049,7 +1049,7 @@ final class WindowReviewModel {
         let found = await Self.otherFiles(sources, reader: reader, blocks: blocks, known: lineHashes, budget: budget)
         lineHashes = Self.keptLineHashes(found.made, known: lineHashes, sources: sources)
         logger.info(
-          "Rule 5 searched \(sources.count) files for \(blocks.count) blocks: \(found.made.count) hashed, \(found.files.count) read in full, \(found.complete ? "complete" : "stopped"), \((ContinuousClock.now - started).description, privacy: .public)")
+          "Rule 5 searched \(sources.count) files for \(blocks.count) blocks: \(found.made.count) hashed, \(found.files.count) read in full, \(found.complete ? "complete" : "stopped", privacy: .public), \((ContinuousClock.now - started).description, privacy: .public)")
         for (id, lines, stored, path) in elsewhereCandidates {
           // Rule 5 needs every file: a block found in some of them could still be in another.
           guard found.complete, !budget.isSpent() else {

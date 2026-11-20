@@ -291,6 +291,18 @@ Benchmark runs on 2026-11-17 measured three sizes on `edits:100000` (100,020 dif
 - Typing sets the window's search text, Return goes to the next match and gives the keys back to the diff, and Escape or the clear button ends the search. ⌘F and `/` count a request in `searchFocusRequests`, and the field answers each new one by becoming first responder, one turn of the main queue after it joins a window, since the find bar's field is made by the request itself. Counting, rather than setting a flag, answers a request even when the window still thinks the field has the keys. A field that cannot take them clears `isSearchFieldFocused`.
 - The window measures its width. Below 1,250 points the toolbar item is a magnifying glass, and the field is in the find bar, which shows while the field is asked for even before anything is typed. 1,250 points fits the field beside the session button and Send to Agent with the sidebar shown. Both keep one width, so the threshold holds for any session name.
 
+### Views outside a window
+
+Issue #62 was a hang: turning on Changes Since removed the review's diff from the window while its document view stayed alive, and re-anchoring loaded every changed file's text through the review's model. Each file laid out the detached view for every row of the document, because a view outside any window has an unbounded visible rect.
+
+- `tilingRect` is the scroll view's clip bounds, and empty outside a window or a scroll view. It never falls back to `visibleRect`.
+- A document view that leaves its window lets go of its model and drops its row views and their pools. The model then tells it nothing, and it rebuilds from the model when it is shown again.
+- A view shown with another model, such as the next commit's, lets go of the previous one.
+- One tile lays out at most 2,000 rows, and logs a fault if it would lay out more, so a bug like this one draws part of the viewport rather than hanging.
+- Work that reads every changed file, such as rule 5 of re-anchoring, reads through `DiffTextReader`, never through the model (see [agentic features](agentic-features.md#how-milestone-3-builds-it)).
+
+What kept the view alive in the user's session was not reproduced. In driven runs on a locked screen, with comments placed, an accessibility client walking the window, and reviews of 400 and 1,500 files, the review's view was freed within a second of the switch.
+
 ### Wrapped lines
 
 Issue #44 asked for wrapping behind a setting, off by default. **View › Wrap Lines** (⌥⌘L) and Settings › General set it for every window.
@@ -790,6 +802,18 @@ The CLI proves to the app that the user ran it, so a repo opened from the termin
 - A token covers a repository, not a comparison. That is acceptable, because tokens are single-use, expire after two minutes, and only the user's own CLI issues them.
 - Run inside a Claude Code session, the CLI also writes that session's id, socket, and configuration folder into the token file. The app takes a session only from a redeemed token, so a link cannot choose where a review is pushed (see [agentic features](agentic-features.md#choosing-the-session)).
 - Checking the URL event's sender process was set aside. It relies on how Launch Services relays events, and ad hoc signed development builds have no stable signature to check.
+
+## Main-thread watchdog
+
+A timer on the main thread cannot report a hang of the main thread, so `MainThreadWatchdog` runs a thread of its own (issue #62).
+
+- Every quarter of a second it sends the main queue a block that notes when it runs.
+- When none has run for 2 seconds, it logs a fault under the `watchdog` category, naming what `ActivityLog` says is under way: comparing changes since a round, re-anchoring, wrapping lines, or laying out rows, each with how long it has run. When the main thread answers again, it logs how long the stall was.
+- During a stall it leaves `main-thread-hang.json` in the store's folder, and removes it when the main thread answers. A launch that finds the file says the previous session hung, what it was doing, and how to read the log.
+- A modal alert holds up the main queue while it waits for a click, so alerts mark themselves as waiting for the user, and the watchdog says nothing while only they are under way. The previous hang's alert runs from the run loop, not a task, so the main queue keeps running behind it.
+- It uses the suspending clock, so a Mac waking from sleep is not a stall.
+
+The `stall:3` driver step blocks the main thread to see it, and `-DiffractionChangesSinceTimeLimit 0.05` shortens Changes Since's time limit to see its banner.
 
 ## Open questions
 

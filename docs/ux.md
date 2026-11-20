@@ -209,6 +209,7 @@ The draft review's comment count shows in the toolbar or inspector. In milestone
 - Each row shows the thread's id, where it points now, its Draft and anchor badges, the first line of its text, and its reply count.
 - Clicking a row scrolls the diff to the thread and expands it.
 - An outdated thread has no place in the diff, so clicking it opens it in the inspector instead, with the lines it was written on.
+- A thread that re-anchoring ran out of time for shows Not Placed Yet, and opens in the inspector the same way, until the next refresh places it (issue #62).
 - With no threads, the inspector says how to start a comment.
 - Below the threads, the inspector lists the review's rounds, newest first: when each was sent, its new comments, how it reached the agent, who picked it up, and what its snapshot could not keep. An approval is labelled Approved.
 
