@@ -95,7 +95,11 @@ public final class DiffScrollView: NSScrollView {
     // the sidebar's list during the same pass, so this waits for the next turn of the run loop.
     guard window != nil, !hasTakenInitialFocus else { return }
     hasTakenInitialFocus = true
-    DispatchQueue.main.async { [weak self] in self?.focus() }
+    DispatchQueue.main.async { [weak self] in
+      // Text being typed, such as a note, keeps the keys, or the rest of it would run as diff commands (issue #76).
+      guard let self, (self.window?.firstResponder as? NSTextView)?.isEditable != true else { return }
+      self.focus()
+    }
   }
 
   // MARK: Geometry

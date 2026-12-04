@@ -37,23 +37,24 @@ extension WindowReviewModelTests {
     composer.text = "Rename these"
     thread.editDraft = "Split it in two"
     thread.replyDraft = "And the tests"
-    // A review comment closed with Escape keeps its text, out of sight.
-    review.commentOnReview()
-    let reviewComposer = try #require(review.composers.last)
-    reviewComposer.text = "Overall, fine"
-    reviewComposer.escapePressed()
+    // A file comment closed with Escape keeps its text, out of sight. A note stays in the inspector's field.
+    diff.commentRequested?(CommentRequest(target: .file(path: "a.swift"), fileIndex: 0))
+    let fileComposer = try #require(review.composers.last)
+    fileComposer.text = "Overall, fine"
+    fileComposer.escapePressed()
+    review.note.text = "Run the formatter"
 
     #expect(review.unsavedComments.map(\.description) == [
-      "a new comment on a.swift, lines 2\u{2013}3", "an edit of \(thread.id)", "a reply in \(thread.id)",
-      "a closed review comment",
+      "a new comment on a.swift, lines 2\u{2013}3", "a note in the inspector", "an edit of \(thread.id)",
+      "a reply in \(thread.id)", "a closed comment on a.swift",
     ])
-    #expect(review.unsavedComments.map(\.kind) == [.new, .edit, .reply, .keptFromEscape])
+    #expect(review.unsavedComments.map(\.kind) == [.new, .new, .edit, .reply, .keptFromEscape])
 
     // Revealing a closed comment opens its composer again, with its text.
-    review.unsavedComments[3].reveal()
-    #expect(review.composers.last?.target == .review)
+    review.unsavedComments[4].reveal()
+    #expect(review.composers.last?.target == .file(path: "a.swift"))
     #expect(review.composers.last?.text == "Overall, fine")
-    #expect(review.unsavedComments.map(\.kind) == [.new, .new, .edit, .reply])
+    #expect(review.unsavedComments.map(\.kind) == [.new, .new, .new, .edit, .reply])
   }
 
   @Test func revealingPutsTheKeysInTheComment() async throws {
@@ -105,6 +106,10 @@ struct UnsavedCommentsPromptTests {
     #expect(
       approval.message
         == "\u{2022} A new review comment\n\u{2022} An edit of c2\n\u{2022} A closed comment on a.swift\n\nApproving leaves them out, and keeps their text where it is. A closed comment's text was kept when it was closed with Escape, and comes back when you start that comment again.")
+    let close = UnsavedCommentsPrompt(action: .close, comments: [Self.comment("a note in the inspector", .new)])
+    #expect(close.proceedTitle == "Close Anyway")
+    #expect(close.message == "\u{2022} A note in the inspector\n\nClosing the window discards its text.")
+
     let one = UnsavedCommentsPrompt(action: .sendAgain, comments: [Self.comment("a reply in c1", .reply)])
     #expect(one.title == "1 Comment Isn't Saved")
     #expect(one.message == "\u{2022} A reply in c1\n\nSending leaves it out, and keeps its text where it is.")
@@ -205,8 +210,15 @@ struct UnsavedCommentsPromptTests {
       #expect(review.rounds.first?.approved == true)
       #expect(review.composers.first?.text == "Not this")
 
+      // Closing the window would lose it, so that asks too.
+      #expect(!model.canCloseWithoutAsking)
+      #expect(await model.mayClose())
+      #expect(asked.last?.action == .close)
+      asked.removeLast()
+
       // With nothing unsaved, nothing is asked.
       composer.text = " "
+      #expect(model.canCloseWithoutAsking)
       await model.sendAgainTapped()
       #expect(asked.count == 2)
     }

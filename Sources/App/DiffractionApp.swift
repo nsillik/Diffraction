@@ -268,8 +268,10 @@ struct DiffractionCommands: Commands {
       }
       .keyboardShortcut("c", modifiers: [.command, .option, .shift])
       .disabled(diff?.fileAtCursor == nil || !commenting)
+      // `C` does the same in the diff. Both go to the inspector's note field.
       Button("Comment on Review") { model?.review?.commentOnReview() }
-        .disabled(!commenting || model?.diff == nil)
+        .keyboardShortcut("c", modifiers: [.command, .option, .control])
+        .disabled(model?.review == nil || model?.noteRestriction != nil)
       Divider()
       let viewed = model?.viewedTarget.flatMap { path in model?.sidebar.files.first { $0.path == path } }
       Button(viewed.map { model?.sidebar.isViewed($0) == true } == true ? "Mark as Not Viewed" : "Mark as Viewed") {

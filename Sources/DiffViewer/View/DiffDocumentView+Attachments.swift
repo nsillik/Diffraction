@@ -188,11 +188,18 @@ extension DiffDocumentView {
 
 extension DiffDocumentView {
   func modelDidChangeAttachments() {
+    let firstTop = layout.isEmpty ? 0 : layout.top(of: 0)
+    let visibleTop = scrollView?.visibleTop ?? 0
     syncAttachmentViews()
     resolveAttachmentRows()
     layout.setExtras(attachmentExtras())
     resizeToFit()
     positionAttachments()
+    // A review comment goes above the first file, which would push the rows being read down (issue #76).
+    let moved = (layout.isEmpty ? 0 : layout.top(of: 0)) - firstTop
+    if model.attachmentsKeepPlace, moved != 0, let scrollView {
+      if heldPlace != nil { restoreHeldPlace() } else { scrollView.scroll(toVisibleTop: visibleTop + moved, forCommand: true) }
+    }
     accessibility.documentDidChange()
     tile()
   }

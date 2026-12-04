@@ -14,14 +14,20 @@ public struct ReviewInspector: View {
   /// Where Send to Agent goes, in full, since the toolbar shortens a long session name (issue #48).
   let sessionName: String?
   let select: (ThreadModel) -> Void
+  /// Puts the keys in the note field.
   let commentOnReview: () -> Void
+  /// The note being written at the bottom, which becomes a review comment.
+  let note: ComposerModel
+  /// Why the review takes no comments now, or nil if it does.
+  let noteRestriction: String?
   /// The diff's text scale, for a thread opened here. The list itself follows the system's text size.
   let threadTextScale: CGFloat
   @State private var opened: Set<CommentID> = []
 
   public init(
     threads: [ThreadModel], rounds: [RoundSummary] = [], problem: String?, agentStatus: String? = nil,
-    sessionName: String? = nil, threadTextScale: CGFloat = 1, select: @escaping (ThreadModel) -> Void, commentOnReview: @escaping () -> Void
+    sessionName: String? = nil, threadTextScale: CGFloat = 1, note: ComposerModel, noteRestriction: String? = nil,
+    select: @escaping (ThreadModel) -> Void, commentOnReview: @escaping () -> Void
   ) {
     self.threads = threads
     self.agentStatus = agentStatus
@@ -31,6 +37,8 @@ public struct ReviewInspector: View {
     self.problem = problem
     self.select = select
     self.commentOnReview = commentOnReview
+    self.note = note
+    self.noteRestriction = noteRestriction
   }
 
   /// Threads grouped by status, in the order they were written.
@@ -42,6 +50,15 @@ public struct ReviewInspector: View {
   }
 
   public var body: some View {
+    VStack(spacing: 0) {
+      list
+      Divider()
+      NoteField(model: note, restriction: noteRestriction)
+        .environment(\.commentTextScale, threadTextScale)
+    }
+  }
+
+  private var list: some View {
     List {
       Section {
         if let problem {
@@ -57,6 +74,8 @@ public struct ReviewInspector: View {
           .foregroundStyle(.secondary)
         Button("Comment on Review", systemImage: "plus.bubble", action: commentOnReview)
           .buttonStyle(.borderless)
+          .disabled(noteRestriction != nil)
+          .help(noteRestriction ?? "Write a note to the agent below (\u{2303}\u{2325}\u{2318}C)")
       }
       ForEach(Self.sections(threads), id: \.status) { section in
         Section(title(section.status)) {
@@ -79,7 +98,7 @@ public struct ReviewInspector: View {
       if threads.isEmpty && problem == nil {
         ContentUnavailableView(
           "No Comments", systemImage: "text.bubble",
-          description: Text("Click a line number, press C, or use the gutter's + to comment."))
+          description: Text("Click a line number, press c, or use the gutter's + to comment on a line. Write a note below to comment on the review."))
       }
     }
   }

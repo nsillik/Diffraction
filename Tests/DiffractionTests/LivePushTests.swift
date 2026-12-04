@@ -199,7 +199,7 @@ extension WindowReviewModelTests {
     defer { observer.cancel() }
     var copied: [String] = []
     review.copyPrompt = { copied.append($0) }
-    diff.commentRequested?(CommentRequest(target: .review, fileIndex: nil))
+    diff.commentRequested?(CommentRequest(target: .file(path: "a.swift"), fileIndex: 0))
     let composer = try #require(review.composers.first)
     composer.text = "Hi"
     await composer.submitTapped()

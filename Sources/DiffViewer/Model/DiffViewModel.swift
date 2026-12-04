@@ -29,6 +29,8 @@ public final class DiffViewModel {
   public internal(set) var isExtendingLines = false
   /// Views placed among the rows, such as comment threads, in the order they stack below a row.
   public internal(set) var attachments: [InlineAttachment] = []
+  /// Whether the rows on screen stay where they are when the latest attachments went above the first file.
+  @ObservationIgnored var attachmentsKeepPlace = false
   /// Makes the views for ``attachments``.
   @ObservationIgnored public weak var attachmentProvider: (any InlineAttachmentProvider)?
   /// Called when the reader asks to comment: `c`, a click on a line number, the gutter's `+`, or a file

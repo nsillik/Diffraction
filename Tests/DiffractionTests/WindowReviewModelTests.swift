@@ -195,16 +195,9 @@ final class WindowReviewModelTests {
     let observer = observing(review)
     defer { observer.cancel() }
 
-    review.commentOnReview()
-    #expect(diff.attachments.map(\.placement) == [.top])
-    // Asking again focuses the same composer instead of opening another.
-    review.commentOnReview()
-    #expect(review.composers.count == 1)
-
-    let composer = try #require(review.composers.first)
-    composer.text = "Run the formatter."
-    await composer.submitTapped()
-    await waitUntil { review.threads.first?.comment.scope == .review && review.composers.isEmpty }
+    review.note.text = "Run the formatter."
+    await review.note.submitTapped()
+    await waitUntil { review.threads.first?.comment.scope == .review }
     #expect(diff.attachments.map(\.placement) == [.top])
   }
 

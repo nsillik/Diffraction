@@ -194,6 +194,11 @@ public final class ComposerModel: Identifiable {
   public private(set) var focusRequest = 0
   public private(set) var isSaving = false
   public var errorMessage: String?
+  /// The last ``focusRequest`` the note field answered, kept here because the inspector can close and reopen.
+  @ObservationIgnored var answeredFocusRequest = 0
+  /// Shows replaced text in the note field at once, and gives up its keys. The field provides them.
+  @ObservationIgnored var fieldTextReplaced: ((String) -> Void)?
+  @ObservationIgnored var fieldLeft: (() -> Void)?
   @ObservationIgnored public weak var actions: (any ReviewActions)?
 
   public init(id: UUID = UUID(), target: Target, actions: (any ReviewActions)?) {
@@ -221,6 +226,18 @@ public final class ComposerModel: Identifiable {
   /// Puts the keys in the composer's field.
   public func requestFocus() {
     focusRequest += 1
+  }
+
+  /// Replaces the text from outside the note field. The field shows it at once, not at SwiftUI's next update, so a
+  /// key typed in between never brings the old text back.
+  public func replaceText(_ text: String) {
+    self.text = text
+    fieldTextReplaced?(text)
+  }
+
+  /// Gives the note field's keys back, if it has them, such as when the inspector closes.
+  public func leaveField() {
+    fieldLeft?()
   }
 
   public func submitTapped() async {
