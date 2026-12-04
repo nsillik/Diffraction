@@ -21,10 +21,15 @@ final class WindowCoordinator {
 
   private(set) var windows: [ComparisonWindow] = []
   private(set) var keyWindowModel: ComparisonWindowModel?
+  /// The open windows, most recently used first, for Go to Window.
+  private(set) var recentWindows: [ComparisonWindow] = []
+  /// Go to Window's panel, while it shows.
+  @ObservationIgnored private(set) var goToWindowPanel: GoToWindowPanel?
 
   @ObservationIgnored @Dependency(\.repositoryTrust) var trust
   @ObservationIgnored @Dependency(\.trustPrompt) var trustPrompt
   @ObservationIgnored @Dependency(\.git) var git
+  @ObservationIgnored @Dependency(\.agentSessions) var agentSessions
 
   /// Handles a `diffraction://` URL from the CLI, a web page, or anywhere else.
   func urlOpened(_ url: URL) async {
@@ -156,8 +161,14 @@ final class WindowCoordinator {
     // An agent that runs `diffraction` again for an open window takes the review over.
     if let session { window.model.sessionLaunched(session) }
     logger.info("Focusing window \(window.window.windowNumber) for \(path, privacy: .public)")
+    bringForward(window)
+  }
+
+  private func bringForward(_ window: ComparisonWindow) {
     if window.window.isMiniaturized { window.window.deminiaturize(nil) }
     window.window.makeKeyAndOrderFront(nil)
+    // It may not become key, as when another app keeps the keys.
+    windowUsed(window.model)
     NSApp.activate()
   }
 
@@ -171,6 +182,7 @@ final class WindowCoordinator {
       guard let self else { return }
       if isKey {
         keyWindowModel = model
+        windowUsed(model)
       } else if keyWindowModel === model {
         keyWindowModel = nil
       }
@@ -180,10 +192,11 @@ final class WindowCoordinator {
       self?.unsavedComments(on: key, outside: model) ?? []
     }
     windows.append(window)
+    recentWindows.insert(window, at: 0)
     window.show(cascadingFrom: windows.dropLast().last?.window)
     // A development run drives the first window (see DevelopmentDriver).
     if DevelopmentDriver.script != nil, windows.count == 1 {
-      Task { await DevelopmentDriver.run(in: window.window, model: model) }
+      Task { await DevelopmentDriver.run(in: window.window, model: model, coordinator: self) }
     }
     logger.info("Opened window \(window.window.windowNumber) for \(path, privacy: .public); \(self.windows.count) open")
     NSApp.activate()
@@ -206,7 +219,87 @@ final class WindowCoordinator {
 
   private func windowClosed(_ window: ComparisonWindow) {
     windows.removeAll { $0 === window }
+    recentWindows.removeAll { $0 === window }
     if keyWindowModel === window.model { keyWindowModel = nil }
+  }
+
+  private func windowUsed(_ model: ComparisonWindowModel) {
+    guard let index = recentWindows.firstIndex(where: { $0.model === model }) else { return }
+    recentWindows.insert(recentWindows.remove(at: index), at: 0)
+  }
+
+  /// Window › Go to Window…, which closes the panel if it shows.
+  func goToWindowMenuItemSelected() {
+    if let goToWindowPanel {
+      goToWindowPanel.dismiss()
+      return
+    }
+    let current = recentWindows.first { $0.window === NSApp.mainWindow }
+    let model = GoToWindowModel(currentID: current.map(ObjectIdentifier.init)) { [weak self] in
+      guard let self else { return [] }
+      return recentWindows.map { WindowEntry(id: ObjectIdentifier($0), model: $0.model) }
+    } chosen: { [weak self] id in
+      guard let self else { return }
+      goToWindowPanel?.dismiss()
+      if let window = windows.first(where: { ObjectIdentifier($0) == id }) { bringForward(window) }
+    }
+    let panel = GoToWindowPanel(model: model) { [weak self] in self?.goToWindowPanel = nil }
+    goToWindowPanel = panel
+    panel.show(over: current?.window)
+    Task { await readHeads() }
+    nameSessions()
+  }
+
+  /// How many worktrees' HEADs are read at once.
+  private static let headReads = 6
+
+  /// Reads each worktree's HEAD, because an agent may have switched branches since its window loaded. Each shows
+  /// as it arrives, so a slow repository does not hold up the rest.
+  private func readHeads() async {
+    let git = git
+    var seen = Set<String>()
+    var paths = recentWindows.map(\.model.repositoryPath).filter { seen.insert($0).inserted }[...]
+    await withTaskGroup(of: (path: String, head: Repository.Head?).self) { group in
+      for path in paths.prefix(Self.headReads) {
+        group.addTask { (path, try? await Self.locateRepository(git, path).head) }
+      }
+      paths = paths.dropFirst(Self.headReads)
+      for await result in group {
+        if let head = result.head {
+          for window in recentWindows where window.model.repositoryPath == result.path { window.model.headRead(head) }
+        }
+        if let path = paths.popFirst() {
+          group.addTask { (path, try? await Self.locateRepository(git, path).head) }
+        }
+      }
+    }
+  }
+
+  /// Lists the live sessions once for each configuration folder the windows' sessions run under, because a window
+  /// an agent just opened has not listed them, so it knows its session only by id.
+  private func nameSessions() {
+    let reviews = recentWindows.compactMap(\.model.review).filter(\.needsSessionName)
+    let client = agentSessions
+    for (directory, reviews) in Dictionary(grouping: reviews, by: { $0.session?.configDirectory }) {
+      Task {
+        guard let sessions = try? await Self.listSessions(client, directory) else { return }
+        for review in reviews { review.liveSessionsListed(sessions) }
+      }
+    }
+  }
+
+  /// Runs `claude` off the main actor, whatever the client does.
+  @concurrent
+  nonisolated private static func listSessions(_ client: AgentSessionsClient, _ configDirectory: String?) async throws
+    -> [ClaudeSession]
+  {
+    try await client.list(configDirectory)
+  }
+
+  /// Runs git off the main actor, whatever the client does.
+  @concurrent
+  nonisolated private static func locateRepository(_ git: GitClient, _ path: String) async throws -> Repository {
+    try await git.locateRepository(path)
   }
 
   private func presentError(title: String, message: String) {

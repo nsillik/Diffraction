@@ -113,17 +113,23 @@ public struct ReviewInspector: View {
     let pending = threads.count { $0.isPlacementPending }
     if pending > 0 { parts.append("\(pending) not placed yet") }
     if let agentStatus { parts.append(agentStatus) }
-    // Rounds are newest first. An approval stands until the next round sent, or until the user reopens a
-    // thread from before it; the approval's own notes are open by design. A checkpoint after it sends nothing.
-    if let latest = rounds.first(where: { !$0.checkpoint }), latest.approved,
+    if let approved = Self.approvedRound(in: rounds, threads: threads) {
+      parts.append("approved in round \(approved.number)")
+    }
+    return parts.joined(separator: ", ")
+  }
+
+  /// The round whose approval stands, if any. Rounds are newest first. An approval stands until the next round
+  /// sent, or until the user reopens a thread from before it; the approval's own notes are open by design. A
+  /// checkpoint after it sends nothing.
+  public static func approvedRound(in rounds: [RoundSummary], threads: [ThreadModel]) -> RoundSummary? {
+    guard let latest = rounds.first(where: { !$0.checkpoint }), latest.approved,
       !threads.contains(where: { thread in
         thread.comment.status == .open && !thread.comment.isDraft
           && (thread.comment.roundID != latest.roundID || thread.thread.replies.last?.author == .user)
       })
-    {
-      parts.append("approved in round \(latest.number)")
-    }
-    return parts.joined(separator: ", ")
+    else { return nil }
+    return latest
   }
 
   private func title(_ status: CommentStatus) -> String {

@@ -904,6 +904,23 @@ final class WindowReviewModel {
     return "Any Session Here"
   }
 
+  /// The session the review is tied to, or will be once it exists, and the configuration folder it runs under.
+  var session: (id: String, configDirectory: String?)? {
+    if let id = review?.agentSession { return (id, tiedSession?.configDirectory) }
+    return launchSession.map { ($0.id, $0.configDirectory) }
+  }
+
+  /// Whether the session has not been listed, so it is known only by its id.
+  var needsSessionName: Bool {
+    session.map { session in !liveSessions.contains { $0.id == session.id } } ?? false
+  }
+
+  /// Live sessions listed for several windows at once, for their names. A name already known stays, because a
+  /// session that ended is no longer listed.
+  func liveSessionsListed(_ sessions: [ClaudeSession]) {
+    if needsSessionName { liveSessions = sessions }
+  }
+
   /// A session's name from the live list, or the start of its id.
   func displayName(forSession id: String) -> String {
     liveSessions.first { $0.id == id }.map(Self.displayName) ?? "Session \(id.prefix(8))"

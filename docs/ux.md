@@ -117,6 +117,20 @@ One search covers the whole diff, every file at once.
 - The search follows the diff: after a live refresh, a reveal, or a layout switch, its matches move with their lines at once, and the files that changed are searched again. A match in a file whose text changed waits for the new search. The current match stays current if it is still there.
 - It searches whichever diff is shown, the review's or the changes since a round.
 
+## Go to Window
+
+**Window › Go to Window…** (⌘K) opens a small floating panel that searches the open windows, for when there is one per worktree (issue #75).
+
+- It opens at the top centre of the current window, or of the screen without one, with the keys in its search field. ⌘K again, Escape, or losing the keys closes it.
+- Each row shows the worktree folder's name, its repository if that has another name, the branch, the comparison, the review's state, and its agent session's name.
+- The state is "Approved", "Waiting for the agent", or the number of open threads.
+- With nothing typed, the windows are listed most recently used first, with the one before the current window selected. So ⌘K then Return goes back to the previous window.
+- Typing matches characters in order, not always together, and favours path components and word starts, so "sw9373" finds `nsillik-sw-9373-list-detail-type`. Matched characters are bold and underlined.
+- Each word typed must match some part of the row, so "atlas login" finds a branch in one repository.
+- The up and down arrows, or ⌃P and ⌃N, move the selection. Return or a click brings the window forward, from the Dock, full screen, or another Space too.
+- VoiceOver announces the selected row as it changes, because the keys stay in the search field.
+- The branch is read again when the panel opens, since an agent may have switched it.
+
 ## Generated files
 
 - Lockfiles, such as `package-lock.json`, `yarn.lock`, `Package.resolved`, `Cargo.lock`, and `go.sum`, and files `.gitattributes` marks `linguist-generated`, are collapsed: the file's header, then one row with its counts and a Show Diff button.
