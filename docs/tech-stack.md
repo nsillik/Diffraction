@@ -315,9 +315,10 @@ Issue #44 asked for wrapping behind a setting, off by default. **View › Wrap L
 - The counts come from a `WrapSource`, a `Sendable` snapshot of the rows and the text each side draws, including a previous version shown while the new one loads.
   - A document of up to 4,000 rows and 256 KB of text is counted at once.
   - A longer one has the rows near the viewport counted at once, and the rest off the main actor. The rest is laid out when it lands, with the row being read held in place. A file whose text arrives meanwhile is counted again then.
-- Resizing the window, or the inspector, wraps again when a side's columns change. The text's arrival recounts its file. A newer recount drops an older one.
-- Each visual line is its own Core Text line, typeset when it is first drawn or hit-tested. A wrapped row's text is one bitmap up to 4,096 points tall. A taller row, such as a long minified line, is drawn in tiles of 1,024 points: the tiles the viewport is in and one either side, each drawn when it comes near. Scrolling draws one small tile at a time.
-- The gutter's bitmap is one line tall, on the first visual line, and its colour fills the rest of the row. Filler beside a row taller than 4,096 points is a plain fill.
+- Resizing the window, or the inspector, wraps again when a side's columns change. The text's arrival recounts its file. A newer recount cancels an older one, which stops at the next row.
+- Each visual line is its own Core Text line, typeset when it is first drawn or hit-tested. A wrapped row's text is one bitmap up to one tile, 1,024 points, tall. A taller row, such as a long minified line, is drawn in tiles, each when it comes within half a tile of the viewport. Scrolling draws one small tile at a time.
+- The typesetting cache bounds the visual lines apart from the text. A colour-highlighted Core Text line takes about 90 bytes a UTF-16 unit, against 2 for the text, so the cache keeps at most about 500,000 units of them, near 45 MB, and then drops them all and keeps the text. A line that fits its column has one Core Text line, the same one it has unwrapped, and a longer one is not typeset whole while it is only drawn wrapped.
+- The gutter's bitmap is one line tall, on the first visual line, and its colour fills the rest of the row. Filler taller than a tile repeats one striped bitmap a tile tall, and beside a row taller than 4,096 points it is a plain fill.
 - Wrapped text does not scroll sideways. Stepping to a search match scrolls to the match's visual line, not to its row's top.
 
 Measured on 2026-11-18, Release, at 12 points, with 1-minute load averages of 4 to 14 from other work on the machine, two alternating runs each. Busy time per frame, in ms, against an 8.3 ms budget over 600 frames:
@@ -332,6 +333,17 @@ Measured on 2026-11-18, Release, at 12 points, with 1-minute load averages of 4 
 - With wrapping on, the 100,000-line sample scrolls within the budget as it does off. A resize costs about 8 ms on the main thread, counting the rows near the viewport and drawing them, and the rest are counted off it within about 25 ms.
 - The long-lines sample no longer flings sideways, and its slow scroll stays far inside the budget. Fast scrolling still misses about as many frames as unwrapped, now in bursts, when a tile of a very tall row is drawn: about 20 ms each. Smaller tiles, or drawing them off the main thread, are the next steps.
 - Switching layouts with the long sample wrapped costs about 34 ms on the main thread, against 4 ms unwrapped, mostly drawing the new tiles of the rows on screen. A random jump costs 33–37 ms over three frames, against 23–24 unwrapped.
+
+Issue #55 lowered the height a wrapped row is drawn whole at to one tile, drew tiles half a tile ahead instead of a whole one, shared one bitmap between tall filler's tiles, and bounded the visual lines kept. Measured on 2026-12-03 on the long-lines sample, wrapped, Release, seven runs before and two after at each size, at 1-minute load averages of 4 to 31, on a 1x display. On a Retina display bitmaps take four times the memory, and tiles take longer to draw:
+
+| Text size | Version | Fast scroll p99, ms | Longest frame, ms | Frames over budget, of 600 | Memory at the end, MB |
+|---|---|---|---|---|---|
+| 9 points | Before | 51–61 | 56–79 | 42–44 | 460–607 |
+| 9 points | After | 21–23 | 30–38 | 84–88 | 125–128 |
+| 12 points | Before | 22–40 | 41–88 | 46–78 | 330–355 |
+| 12 points | After | 21–22 | 31 | 88–89 | 162–166 |
+
+- More frames miss the budget than before, because the same drawing is spread over more, shorter frames.
 
 ### Pane and toolbar sizes
 
@@ -882,7 +894,7 @@ The `stall:3` driver step blocks the main thread to see it, and `-DiffractionCha
 
 - **Trackpad scrolling**: the spike scrolled programmatically; verify real trackpad scrolling early.
 - **Horizontal flings on very long lines**: lines over 4,096 points draw a window around the viewport, and a fast fling redraws every long row's window about every other frame, so the long-lines sample misses the budget on 167 of 600 frames. Drawing ahead off the main thread, or narrower tiles drawn as they enter, are the candidates. Lines under 4,096 points never redraw. With **Wrap Lines** on, nothing flings sideways (see [Wrapped lines](#wrapped-lines)).
-- **Fast scrolling through very tall wrapped rows**: each 1,024-point tile costs about 20 ms to draw, so fast scrolling through the long-lines sample wrapped misses the budget in bursts. Smaller tiles, or drawing them off the main thread, are the candidates.
+- **Fast scrolling through very tall wrapped rows**: a row's tiles are drawn on the main thread, so fast scrolling through the long-lines sample wrapped misses the budget in bursts of about 20 ms. How long a burst takes depends on the text size, because a smaller font puts more text in each tile: before issue #55, p99 was 51–61 ms at 9 points and 22–40 at 12. It is now 21–23 ms at 9 points and 21–22 at 12 (see [Wrapped lines](#wrapped-lines)). Those are from a 1x display, and tiles take longer to draw on a Retina one. Smaller tiles, or drawing them off the main thread, are the candidates.
 - **Very long lines and vertical scrolling**: a file whose lines do not fit the typesetting cache retypesets each row that enters, so fast scrolling misses the budget on about 400 frames. Decide how much memory to spend on it.
 - **Refresh cases not yet covered**: a comparison whose base moves is mapped but not tested against real history.
 - **Files that leave the diff**: decide what is shown for a file that has comments but is reverted to its base.

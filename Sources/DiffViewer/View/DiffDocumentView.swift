@@ -439,7 +439,10 @@ final class DiffDocumentView: NSView {
     let rect = tilingRect
     let lower = min(max(0, rect.minY - top), height)
     let upper = min(max(lower, rect.maxY - top), height)
-    return upper > lower ? lower..<upper : 0..<min(height, metrics.lineHeight)
+    if upper > lower { return lower..<upper }
+    // Off screen, the end nearest the viewport: the last line of a row above it, and the first of one below.
+    let line = min(height, metrics.lineHeight)
+    return lower > 0 ? (height - line)..<height : 0..<line
   }
 
   /// Tells the model which rows are wholly visible, so it can load text near them.

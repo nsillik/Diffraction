@@ -75,6 +75,47 @@ import Testing
     #expect(cache.size == (1, 2_000))
   }
 
+  /// Visual lines take far more memory than the text, so a wrapped line scrolled through does not keep them all.
+  @Test func theCacheDropsVisualLinesPastTheirLimitAndKeepsTheText() {
+    let cache = TypesetCache(limit: 100, unitLimit: 100_000, visualUnitLimit: 1_000)
+    let key = TypesetCache.Key(blob: ObjectID(String(repeating: "a", count: 40)), line: 1, highlighted: false)
+    let text = String(repeating: "x", count: 2_000)
+    let wrap = LineWrapper.wrap(Array(text.utf8)[...], columns: 100)
+    #expect(wrap.lineCount == 20)
+    let make = { TypesetLine(text: text as NSString, runs: [], attributes: attributes) }
+
+    let line = cache.line(key, make: make)
+    for index in 0..<10 { _ = line.visualLine(index, wrap: wrap) }
+    // Drawing a visual line again does not count it again.
+    _ = line.visualLine(0, wrap: wrap)
+    #expect(cache.typesetVisualUnits == 1_000)
+    _ = line.visualLine(10, wrap: wrap)
+    #expect(cache.typesetVisualUnits == 1_100)
+
+    #expect(cache.line(key, make: make) === line)
+    #expect(cache.typesetVisualUnits == 0)
+    #expect(cache.size == (1, 2_000))
+
+    // Wrapping to another width replaces the visual lines rather than adding to them.
+    _ = line.visualLine(0, wrap: wrap)
+    _ = line.visualLine(0, wrap: LineWrapper.wrap(Array(text.utf8)[...], columns: 50))
+    #expect(cache.typesetVisualUnits == 50)
+  }
+
+  /// With wrapping on, a line that fits its column is not typeset a second time as a visual line.
+  @Test func aLineThatFitsIsTypesetOnce() {
+    let cache = TypesetCache()
+    let text = "let total = 0"
+    let key = TypesetCache.Key(blob: ObjectID(String(repeating: "a", count: 40)), line: 1, highlighted: false)
+    let line = cache.line(key) { TypesetLine(text: text as NSString, runs: [], attributes: attributes) }
+
+    let visual = line.visualLine(0, wrap: LineWrapper.wrap(Array(text.utf8)[...], columns: 80))
+
+    #expect(visual.line === line.line(line.segments[0]))
+    #expect(visual.range == 0..<text.utf16.count)
+    #expect(cache.typesetVisualUnits == 0)
+  }
+
   @Test func longLinesStyleChunksOnlyWhenDrawn() {
     let line = TypesetLine(text: String(repeating: "abcdefghij", count: 300) as NSString, runs: [], attributes: attributes)
     // Plain ASCII chunks are placed without typesetting; asking for one typesets it.

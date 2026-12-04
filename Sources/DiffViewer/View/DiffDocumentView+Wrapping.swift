@@ -100,8 +100,8 @@ extension DiffDocumentView {
     for (offset, row) in near.enumerated() { lineCounts[row] = nearCounts[offset] }
     let generation = wrapGeneration
     wrapTask = Task { [weak self] in
-      let counts = await Self.countLines(source)
-      guard let self, !Task.isCancelled, self.wrapGeneration == generation else { return }
+      let counted = await Self.countLines(source)
+      guard let self, let counts = counted, !Task.isCancelled, self.wrapGeneration == generation else { return }
       self.wrapTask = nil
       self.lineCounts = counts
       // Text that arrived meanwhile is not in the snapshot.
@@ -140,8 +140,8 @@ extension DiffDocumentView {
   }
 
   @concurrent
-  nonisolated private static func countLines(_ source: WrapSource) async -> [Int32] {
-    source.lineCounts(in: 0..<source.rows.count)
+  nonisolated private static func countLines(_ source: WrapSource) async -> [Int32]? {
+    source.lineCountsUnlessCancelled()
   }
 
   /// Gives the rows their counted heights, keeping the row being read where it is on screen.
@@ -185,17 +185,31 @@ nonisolated struct WrapSource: Sendable {
 
   /// Each row's visual lines: its taller side's, unified the side it draws, and one for rows without text.
   func lineCounts(in range: Range<Int>) -> [Int32] {
-    range.map { index in
-      let row = rows[index]
-      guard row.kind == .context || row.kind == .change else { return 1 }
-      var lines = 1
-      for side in drawnSides(row) {
-        guard let number = row.line(on: side), let bytes = lineBytes(file: row.fileIndex, side: side, line: number)
-        else { continue }
-        lines = max(lines, LineWrapper.wrap(bytes, columns: columns[side == .old ? 0 : 1]).lineCount)
-      }
-      return Int32(lines)
+    range.map(lineCount(row:))
+  }
+
+  private func lineCount(row index: Int) -> Int32 {
+    let row = rows[index]
+    guard row.kind == .context || row.kind == .change else { return 1 }
+    var lines = 1
+    for side in drawnSides(row) {
+      guard let number = row.line(on: side), let bytes = lineBytes(file: row.fileIndex, side: side, line: number)
+      else { continue }
+      lines = max(lines, LineWrapper.wrap(bytes, columns: columns[side == .old ? 0 : 1]).lineCount)
     }
+    return Int32(lines)
+  }
+
+  /// Every row's visual lines, or nil once the current task is cancelled, such as when a live resize has
+  /// started a newer count. It checks before every row, because one row can be megabytes of minified code.
+  func lineCountsUnlessCancelled() -> [Int32]? {
+    var counts: [Int32] = []
+    counts.reserveCapacity(rows.count)
+    for index in rows.indices {
+      if Task.isCancelled { return nil }
+      counts.append(lineCount(row: index))
+    }
+    return counts
   }
 
   /// The bytes of the lines the rows show, up to just past `limit`, to decide where to count them.

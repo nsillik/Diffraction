@@ -181,7 +181,7 @@ final class RowView: NSView {
         updateText(
           layers, cell: cell, offset: horizontalOffset, scrollableWidth: scrollableWidth, renderer: renderer,
           visible: visible, typeset: typeset)
-      } else if height > DiffRenderer.maximumWholeTextHeight {
+      } else if height > DiffRenderer.maximumStripedFillerHeight {
         // Beside a very tall wrapped row, filler is a plain fill rather than a bitmap as tall as the row.
         updateBackground(layers, key: AnyHashable([AnyHashable("tall filler"), AnyHashable(theme.generation)])) {
           layers.background.contents = nil
@@ -191,14 +191,29 @@ final class RowView: NSView {
         layers.clip.isHidden = true
         layers.textKey = nil
       } else {
-        let size = CGSize(width: content.columns.side(side).width, height: height)
+        // Taller than a tile, one bitmap a tile tall repeats down the row. A tile is a whole number of stripe
+        // periods, so the stripes meet.
+        let tileHeight = DiffRenderer.wrappedTileHeight
+        let size = CGSize(width: content.columns.side(side).width, height: min(height, tileHeight))
         let fillerKey = DiffRenderer.FillerKey(
           size: size, phase: content.top.truncatingRemainder(dividingBy: DiffRenderer.stripePeriod),
           theme: theme.generation)
-        updateBackground(layers, key: fillerKey) {
+        updateBackground(layers, key: AnyHashable([AnyHashable(fillerKey), AnyHashable(height)])) {
+          let image = renderer.filler(fillerKey)
           layers.background.backgroundColor = nil
-          layers.background.contents = renderer.filler(fillerKey)
+          layers.background.contents = height > tileHeight ? nil : image
           layers.background.contentsScale = renderer.scale
+          guard height > tileHeight else { return }
+          layers.background.masksToBounds = true
+          for top in stride(from: 0, to: height, by: tileHeight) {
+            let tile = CALayer()
+            tile.anchorPoint = .zero
+            tile.contents = image
+            tile.contentsScale = renderer.scale
+            tile.bounds = CGRect(origin: .zero, size: size)
+            tile.position = CGPoint(x: 0, y: top)
+            layers.background.addSublayer(tile)
+          }
         }
         layers.gutter.isHidden = true
         layers.clip.isHidden = true
@@ -255,6 +270,7 @@ final class RowView: NSView {
   private func updateBackground(_ layers: SideLayers, key: AnyHashable, _ apply: () -> Void) {
     guard key != layers.backgroundKey else { return }
     layers.backgroundKey = key
+    layers.background.sublayers = nil
     apply()
   }
 
@@ -301,7 +317,7 @@ final class RowView: NSView {
 
   /// Wrapped text fills its column and never scrolls sideways. A row up to
   /// ``DiffRenderer/maximumWholeTextHeight`` tall is one bitmap. A taller one is tiles near `visible`, each drawn
-  /// as it comes within a tile of the viewport and dropped when it is further.
+  /// as it comes within half a tile of the viewport and dropped when it is further.
   private func updateWrappedText(
     _ layers: SideLayers, cell: RowContent.Side, wrap: WrappedLine, renderer: DiffRenderer, visible: Range<CGFloat>,
     typeset: (TypesetCache.Key) -> TypesetLine?
@@ -358,12 +374,14 @@ final class RowView: NSView {
     layers.rendered?.maxY = min(height, CGFloat(wanted.upperBound + 1) * tileHeight)
   }
 
-  /// The tiles of a very tall wrapped row to keep: those the visible span is in, and one either side.
+  /// The tiles of a very tall wrapped row to keep: those within half a tile of the visible span. A row that
+  /// enters the viewport then draws one tile a side, not two.
   static func tiles(near visible: Range<CGFloat>, height: CGFloat) -> ClosedRange<Int> {
     let tileHeight = DiffRenderer.wrappedTileHeight
     let count = max(1, Int(ceil(height / tileHeight)))
-    let first = min(count - 1, max(0, Int(floor(visible.lowerBound / tileHeight)) - 1))
-    let last = min(count - 1, max(first, Int(ceil(visible.upperBound / tileHeight)) - 1 + 1))
+    let margin = tileHeight / 2
+    let first = min(count - 1, max(0, Int(floor((visible.lowerBound - margin) / tileHeight))))
+    let last = min(count - 1, max(first, Int(ceil((visible.upperBound + margin) / tileHeight)) - 1))
     return first...last
   }
 
@@ -401,7 +419,9 @@ final class RowView: NSView {
   /// The bytes of every bitmap this row holds, for measurements.
   var bitmapBytes: Int {
     var layers = [spanLabel]
-    for side in sides { layers += [side.background, side.gutter, side.text] }
+    for side in sides { layers += [side.background, side.gutter, side.text] + side.tiles.values }
+    // Tall filler's tiles share one bitmap.
+    layers += sides.compactMap { $0.background.sublayers?.first }
     return layers.reduce(0) { total, layer in
       guard let contents = layer.contents else { return total }
       let image = contents as! CGImage
@@ -428,6 +448,7 @@ final class RowView: NSView {
       side.removeTiles()
       side.gutter.contents = nil
       side.background.contents = nil
+      side.background.sublayers = nil
     }
     spanKey = nil
     frameKey = nil

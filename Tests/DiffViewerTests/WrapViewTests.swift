@@ -292,6 +292,86 @@ import Testing
     }
   }
 
+  /// A wrapped row a little taller than a tile is drawn in tiles too, not as one bitmap.
+  @Test func aRowTallerThanATileIsDrawnInTiles() async throws {
+    let content = FileContent(
+      id: ObjectID(String(repeating: "f", count: 40)), utf8: Array((Self.sentence(600) + "\n").utf8))
+    var builder = DiffDocumentBuilder(comparison: Fixture.comparison)
+    builder.appendTextFile(
+      status: .added, old: nil, new: FileSide(path: "one.txt", mode: .regular, blob: content.id, lineCount: 1),
+      hunks: [.init(oldStart: 0, oldCount: 0, newStart: 1, newCount: 1, lines: [.added])])
+    let document = builder.build()
+    let (model, scrollView, _) = makeView(document, contents: [content])
+    await model.settle()
+    let view = scrollView.diffView
+    let row = try #require(document.rows.firstIndex { $0.kind == .change })
+    let height = view.layout.height(of: row)
+    #expect(height > DiffRenderer.wrappedTileHeight)
+    #expect(height < DiffRenderer.wrappedTileHeight * 4)
+
+    let rowView = try #require(view.rowView(forRow: row))
+    #expect(rowView.textTileCount(.new) > 0)
+    #expect(!rowView.needsTextReveal(view.visibleSpan(ofRow: row)))
+  }
+
+  /// A tall row that enters the viewport draws its first tile only. The next is drawn within half a tile of it.
+  @Test func tilesAreDrawnHalfATileAhead() {
+    let tile = DiffRenderer.wrappedTileHeight
+    #expect(RowView.tiles(near: 0..<20, height: tile * 4) == 0...0)
+    #expect(RowView.tiles(near: 0..<(tile * 0.6), height: tile * 4) == 0...1)
+    #expect(RowView.tiles(near: (tile * 1.6)..<(tile * 2.4), height: tile * 4) == 1...2)
+    #expect(RowView.tiles(near: (tile * 3.9)..<(tile * 4), height: tile * 4) == 3...3)
+  }
+
+  /// A tall row just above the viewport keeps its bottom tiles, so scrolling back to it draws nothing again.
+  @Test func aTallRowAboveTheViewportKeepsItsBottomTiles() async throws {
+    let content = FileContent(
+      id: ObjectID(String(repeating: "f", count: 40)),
+      utf8: Array((Self.sentence(600) + "\n" + Self.sentence(600) + "\n").utf8))
+    var builder = DiffDocumentBuilder(comparison: Fixture.comparison)
+    builder.appendTextFile(
+      status: .added, old: nil, new: FileSide(path: "two.txt", mode: .regular, blob: content.id, lineCount: 2),
+      hunks: [.init(oldStart: 0, oldCount: 0, newStart: 1, newCount: 2, lines: [.added, .added])])
+    let document = builder.build()
+    let (model, scrollView, _) = makeView(document, contents: [content])
+    await model.settle()
+    let view = scrollView.diffView
+    let row = try #require(document.rows.firstIndex { $0.kind == .change })
+    let height = view.layout.height(of: row)
+    #expect(height > DiffRenderer.wrappedTileHeight * 1.5)
+    let bottom = view.layout.top(of: row) + height
+
+    // The row's last lines are on screen, then just above it.
+    view.scroll(CGPoint(x: 0, y: bottom - 40))
+    view.tile()
+    view.scroll(CGPoint(x: 0, y: bottom + 40))
+    view.tile()
+    #expect(view.tilingRect.minY > bottom)
+    #expect(view.visibleSpan(ofRow: row) == (height - view.metrics.lineHeight)..<height)
+
+    let drawn = view.renderer.bitmapsDrawn
+    view.scroll(CGPoint(x: 0, y: bottom - 40))
+    view.tile()
+    #expect(view.tilingRect.minY < bottom)
+    #expect(view.renderer.bitmapsDrawn == drawn)
+  }
+
+  /// A count for a width the window has left stops, rather than running to the end beside the next one.
+  @Test func aCancelledCountStops() async {
+    let (document, content) = Self.longDocument(lines: 500)
+    let source = WrapSource(
+      rows: document.rows, sides: [[.content(content), .content(content)]], unified: false, columns: [40, 40])
+
+    let cancelled = await Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return source.lineCountsUnlessCancelled()
+    }.value
+    #expect(cancelled == nil)
+
+    let finished = await Task { source.lineCountsUnlessCancelled() }.value
+    #expect(finished == source.lineCounts(in: 0..<document.rows.count))
+  }
+
   /// A mark across a break is drawn on both visual lines.
   @Test func aMarkAcrossABreakIsOnEveryVisualLineItCovers() async throws {
     let document = Self.changeDocument
