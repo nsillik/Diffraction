@@ -75,7 +75,7 @@ The user found the diff hard to read at its fixed size, so its font and size can
 - A change applies at once to every open window. The line being read stays where it was on screen: the cursor's line if it is on screen, and otherwise the line just below the sticky header. It stays there while comment threads take their new size, and an open composer stays below its line.
 - The space between lines grows with the size, so large text is as easy to read as the default.
 - Everything in the diff scales with the size: the text, line numbers, row heights, the gutter and its `+` and `−` marks, file headers and the sticky header, collapsed rows and their buttons, notices, and word and search highlights.
-- Comment threads, the composer, and the inspector's note field follow the diff's size, inline and when a thread is opened in the inspector. Their buttons become regular-sized from 18 points.
+- Comment threads, the composer, and the inspector's note field follow the diff's size, inline and when a thread is opened in the inspector. The padding of threads and the composer scales with it. Their buttons become regular-sized from 18 points.
 - The sidebar, the toolbar, the find bar, the banners, and the inspector's list follow the system's text size.
 - Only fixed-pitch fonts are offered, because the diff places ASCII text by the width of one character. A chosen font that is later uninstalled falls back to SF Mono, and Settings says it is not installed.
 
@@ -258,6 +258,7 @@ The draft review's comment count shows in the toolbar or inspector. In milestone
 - Clicking a row scrolls the diff to the thread and expands it.
 - An outdated thread has no place in the diff, so clicking it opens it in the inspector instead, with the lines it was written on.
 - A file comment is outdated while its file is not in the diff, such as after an untracked file is deleted or a change is reverted (issue #77). It returns below the file's header when the file comes back, and follows a rename that the diff shows.
+- In a narrow thread, such as one open in the inspector, the header's badges go below its title, so each stays whole.
 - A thread that re-anchoring ran out of time for shows Not Placed Yet, and opens in the inspector the same way, until the next refresh places it (issue #62).
 - With no threads, the inspector says how to start a comment.
 - The bottom of the inspector always has a field, "Note to agent…", which adds review comments (issue #76).

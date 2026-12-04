@@ -168,6 +168,7 @@ struct InspectorRow: View {
         Text(thread.comment.id.description)
           .font(.caption.monospaced())
           .foregroundStyle(.secondary)
+          .fixedSize()
         Text(thread.anchorDescription)
           .font(.caption)
           .lineLimit(1)
