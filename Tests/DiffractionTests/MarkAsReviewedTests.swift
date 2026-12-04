@@ -93,8 +93,8 @@ extension WindowReviewModelTests {
     let since = ChangesSinceModel(round: review.rounds[1], repositoryName: "project")
     withTestDependencies { since.reload(review: review) }
     await waitUntil { since.diff != nil && !since.isLoading }
-    #expect(changesSinceRequests.value.last?.round.number == 2)
-    #expect(changesSinceRequests.value.last?.round.checkpoint == true)
+    #expect(changesSinceRequests.value.last?.point.round?.number == 2)
+    #expect(changesSinceRequests.value.last?.point.round?.checkpoint == true)
   }
 
   @Test func aCheckpointCanBeUndoneUntilSomethingHappens() async throws {

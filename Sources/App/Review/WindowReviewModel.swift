@@ -38,7 +38,11 @@ final class WindowReviewModel {
   /// What the last "Send to agent" did, or why it failed.
   private(set) var lastSend: SendOutcome?
   /// The review's rounds, oldest first.
-  private(set) var rounds: [Round] = []
+  private(set) var rounds: [Round] = [] {
+    didSet { roundsDidChange(from: oldValue) }
+  }
+  /// What the reader chose to count the changes since from, or nil for the latest round (issue #74).
+  private var chosenPoint: ChangesSincePoint?
   /// What is known about the session the review is tied to.
   private(set) var tiedSession: AgentSession?
   /// The session that ran `diffraction` for this window, until the review exists to be tied to it.
@@ -741,23 +745,51 @@ final class WindowReviewModel {
 
   // MARK: Changes since
 
-  /// The diff from a round's snapshot to the diff on screen now, snapshotted the way a send does.
-  func changesSince(round: Round, previous: DiffDocument?, showsUpstream: Bool = false) async throws -> ChangesSince {
-    guard let diff, let review else { throw ChangesSinceError.noSnapshot(round: round.number) }
+  /// What the changes since are counted from: the reader's choice in this window, or the latest round.
+  var changesSincePoint: ChangesSincePoint? {
+    switch chosenPoint {
+    // The store fills in an older round's base when the review's first moves, so the round is read afresh.
+    case let .round(chosen)?: .round(rounds.first { $0.id == chosen.id } ?? chosen)
+    case .commit?: chosenPoint
+    case nil: rounds.last.map { .round($0) }
+    }
+  }
+
+  /// Whether the changes since are counted from something other than the latest round.
+  var hasChosenPoint: Bool { chosenPoint != nil }
+
+  /// Counts the changes since from `point`, until a new round is recorded.
+  func countChangesSince(_ point: ChangesSincePoint) {
+    chosenPoint = point.id == rounds.last.map { .round($0.id) } ? nil : point
+  }
+
+  /// A new round starts the next comparison fresh, and a round that was undone can no longer be compared with.
+  private func roundsDidChange(from old: [Round]) {
+    guard let chosenPoint else { return }
+    let isNew = (rounds.last?.number ?? 0) > (old.last?.number ?? 0)
+    let isGone = chosenPoint.round.map { chosen in !rounds.contains { $0.id == chosen.id } } ?? rounds.isEmpty
+    if isNew || isGone { self.chosenPoint = nil }
+  }
+
+  /// The diff from a round's snapshot, or a commit, to the diff on screen now, snapshotted the way a send does.
+  func changesSince(_ point: ChangesSincePoint, previous: DiffDocument?, showsUpstream: Bool = false) async throws
+    -> ChangesSince
+  {
+    guard let diff, let review else { throw ChangesSinceError.noReview }
     let store = try await connection.store()
     let document = diff.document
     let texts = await Self.newSides(of: document, in: diff)
     // Reading every changed file can take a while, and the comparison may have been given up on meanwhile.
     try Task.checkCancellation()
     let request = ChangesSinceRequest(
-      round: round,
+      point: point,
       current: SnapshotRequest(
         document: document, repository: diff.repository, texts: texts,
         objectDirectory: store.objects.directory(for: review), format: review.objectFormat),
       previous: previous,
       // A round before the base moved was built on the base it had then, and the diff on screen is on the
       // base it is pinned to now (issue #60).
-      roundBase: ObjectID(validating: round.base ?? review.base), currentBase: document.comparison.base.id,
+      roundBase: ObjectID(validating: point.round?.base ?? review.base), currentBase: document.comparison.base.id,
       showsUpstream: showsUpstream)
     return try await Self.loadChangesSince(changesSinceClient, request)
   }

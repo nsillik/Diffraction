@@ -142,6 +142,12 @@ import Testing
       await model.reloadButtonTapped()
       await waitUntil { model.imageDiff?.file.new?.blob == rerecorded }
       #expect(model.imageDiff?.path == "button.png")
+
+      // Counting from another point closes it, since it is the old point's (issue #74).
+      let commit = CommitSummary(
+        id: ObjectID(String(repeating: "6", count: 40)), subject: "Draw the button", author: "Agent", date: .now)
+      model.changesSincePointChosen(.commit(commit))
+      #expect(model.imageDiff == nil)
     }
   }
 }

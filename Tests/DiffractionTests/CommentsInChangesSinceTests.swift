@@ -76,7 +76,7 @@ extension WindowReviewModelTests {
   /// comment there, with the reason.
   @Test func aFileBackAtTheBaseTakesNoCommentInTheChangesSince() {
     let round = Round(id: RoundID(1), reviewID: ReviewID(1), number: 2, sentAt: Date())
-    let policy = ChangesSinceModel.commentPolicy(round: round, document: Self.document, reviewedPaths: [])
+    let policy = ChangesSinceModel.commentPolicy(point: .round(round), document: Self.document, reviewedPaths: [])
     guard case let .newSide(removed, unavailable) = policy else {
       Issue.record("The changes since take no comments")
       return
@@ -88,7 +88,7 @@ extension WindowReviewModelTests {
           "a.swift now matches the review's base, so it is not in the review and cannot be commented on. Comment on the review instead."
       ])
     #expect(
-      ChangesSinceModel.commentPolicy(round: round, document: Self.document, reviewedPaths: ["a.swift"])
+      ChangesSinceModel.commentPolicy(point: .round(round), document: Self.document, reviewedPaths: ["a.swift"])
         == .newSide(removedLineReason: removed))
   }
 }

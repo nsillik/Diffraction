@@ -45,6 +45,8 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `state:/path.txt` | Writes what the sidebar's footer and the session button say about sending, and where the keys, the cursor, and the diff's scroll position are. |
 /// | `text:/path.txt` | Writes each file's text and highlighting state, one line per file. |
 /// | `since` | Shows the changes since the latest round, or the whole review again, as ⌥⌘R does. |
+/// | `since-round:2`, `since-commit:HEAD~1`, `since-more` | Counts the changes since from a round or a commit, or opens or closes the sheet that takes a revision, as the banner's menu does. |
+/// | `since-menu:/path.txt` | Writes the rounds and commits the banner's menu lists, with their checkmarks. |
 /// | `unsaved:cancel:/path.png`, `unsaved:anyway:/path.png` | Answers the next warning about unsaved comments (issue #61) after rendering its sheet to the path, which may be left out. The warning shows as a real sheet. Put it before the step that sends. |
 /// | `mark-reviewed`, `undo-mark-reviewed` | Marks the code reviewed, as Review › Mark as Reviewed does, or takes the checkpoint back. |
 /// | `since-upstream` | Shows or leaves out the upstream changes in the changes since a round, as the banner's button does. |
@@ -155,6 +157,14 @@ enum DevelopmentDriver {
         let lines = model.activeDiff?.textStateDescription ?? ["No diff"]
         try? lines.joined(separator: "\n").write(toFile: argument, atomically: true, encoding: .utf8)
       case "since": model.changesSinceToggled()
+      case "since-round":
+        if let round = model.review?.rounds.first(where: { String($0.number) == argument }) {
+          model.changesSincePointChosen(.round(round))
+        }
+      case "since-commit":
+        if let problem = await model.changesSinceRevisionEntered(argument) { logger.error("since-commit: \(problem)") }
+      case "since-more": model.changesSince?.isEnteringRevision.toggle()
+      case "since-menu": writeChangesSinceMenu(of: model, to: argument)
       case "since-again": model.changesSinceTryAgain()
       case "image": model.showImage(argument)
       case "image-mode": if let mode = ImageDiffModel.Mode(rawValue: argument) { model.imageDiff?.mode = mode }
@@ -272,7 +282,7 @@ enum DevelopmentDriver {
       lines.append("Thread \(thread.id): \(thread.anchorDescription), \(thread.anchor?.status.rawValue ?? "not placed")")
     }
     if let since = model.changesSince {
-      lines.append("Changes since round \(since.round.number): \(since.problem ?? (since.isLoading ? "loading" : "loaded"))")
+      lines.append("\(since.point.bannerTitle()): \(since.problem ?? (since.isLoading ? "loading" : "loaded"))")
       for file in since.diff?.document.files ?? [] { lines.append("  \(file.status.code) \(file.path)") }
       lines += since.notes.map { "  \($0)" }
     }
@@ -470,6 +480,17 @@ enum DevelopmentDriver {
     }
     owner.update()
     owner.performActionForItem(at: index)
+  }
+
+  /// Writes the items of the menu that chooses what changes are counted from, with their checkmarks. The main
+  /// menu's copy is empty while the app is inactive, so this makes its own.
+  private static func writeChangesSinceMenu(of model: ComparisonWindowModel, to path: String) {
+    let menu = NSHostingMenu(rootView: ChangesSinceMenuItems(model: model))
+    menu.update()
+    let lines = menu.items.map { item in
+      item.isSeparatorItem ? "---" : "\(item.state == .on ? "✓" : " ") \(item.title)\(item.isEnabled ? "" : " (disabled)")"
+    }
+    try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
   }
 
   /// High-contrast appearances cannot be created by name, so the contrast variants force the diff's

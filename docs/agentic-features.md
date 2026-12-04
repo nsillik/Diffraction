@@ -230,13 +230,13 @@ The code is `ChangesSince` in `Sources/ReviewStore/Snapshots`, and `ChangesSince
 - A comparison's scratch folder is deleted once a newer comparison has replaced it and one more has followed, so loads still reading it can finish, and when the view closes. The review's folder never grows while the view is open.
 - Scratch folders are kept under a folder for the app's process. Quitting removes it, and a launch removes the folders of processes that are gone, as after a crash (issue #27).
 - A path either round could not keep, such as a binary that changed between display and Send, is not compared. The round's entry is set to the current one, so git never reads the missing object, and the banner lists the path. A collapsed untracked folder is in neither tree, and the banner lists it too.
-- The comparison follows the review's diff: it runs again after each refresh and after each send, always against the latest round. One runs at a time, and changes that arrive meanwhile run one more.
+- The comparison follows the review's diff: it runs again after each refresh and after each send, against the latest round unless the user [chose another point](#choosing-what-changes-are-counted-from). One runs at a time, and changes that arrive meanwhile run one more.
 - The review remembers whether its window shows the changes since or the whole review, in the store (`reviews.showsChangesSince`, migration 9), so the next window for it opens the same way, including one `diffraction .` opens (issue #56). Every switch is remembered: the toggle, ⌥⌘R, Show Whole Review, and picking a thread in the inspector.
   - A review with no rounds has nothing to compare with, so it opens on the whole review, as before.
   - A latest round with no snapshot, or a comparison that fails when the window opens, opens on the whole review with a note above the diff saying why, and Dismiss. The choice stays remembered for when there is something to compare.
 - After a rebase onto newer upstream commits, the changes since a round leave the upstream's changes out (see [After a rebase](#after-a-rebase)).
 - After **Mark as Reviewed**, the latest round is the checkpoint, so the changes since start there (see [Mark as Reviewed](#mark-as-reviewed)).
-- A comparison that takes longer than 20 seconds is cancelled, and the banner says so and offers Try Again beside Show Whole Review (issue #62). It does not compare again by itself until Try Again, which has no limit, since the reader asked for it. Comparisons after a refresh have the limit again once that run finishes. Reading the new sides, writing the snapshot's trees, and git each stop when cancelled, and going back to the whole review cancels a comparison too.
+- A comparison that takes longer than 20 seconds is cancelled, and the banner says so and offers Try Again beside Show Whole Review (issue #62). It does not compare again by itself until Try Again or a different point to count from. Try Again has no limit, since the reader asked for it. Comparisons after a refresh have the limit again once that run finishes. Reading the new sides, writing the snapshot's trees, and git each stop when cancelled, and going back to the whole review cancels a comparison too.
 - The banner names the round and when it was sent, and adds the round's labels: the agent was working, files changed after the user last looked, and paths not compared.
 - The sidebar lists the changed files. Picking a thread in the inspector goes back to the review.
 - Comments go on the new side, which is the review's new side, so a comment written here is a comment on the review's diff and shows in both. A line removed since the round cannot take one, and says why (see [user experience](ux.md#comments-in-other-diffs)).
@@ -249,6 +249,30 @@ The code is `ChangesSince` in `Sources/ReviewStore/Snapshots`, and `ChangesSince
 | A binary not kept at Send | Listed as not compared, and no git error |
 | `.git/objects` before and after, in tests; the whole `.git` before and after, in the real app | Unchanged |
 | Real app: send, the agent edits two files, open changes since, then the agent edits a third | Two files, then three, with no reload by hand |
+
+### Choosing what changes are counted from
+
+The banner's title is a menu of what the changes are counted from (issue #74). **Review › Count Changes From** has the same rounds and commits, for the keyboard.
+
+- **Rounds**, newest first, each with its kind (Sent, Approved, or Reviewed) and time. A round that did not record its diff is disabled.
+- **Commits**: the 50 most recent commits reachable from HEAD since the review's base, newest first, with short id, subject, and relative time. A range lists its own head's commits. They are listed off the main actor, again after each refresh.
+- **More…** takes any revision, for a commit the menu does not list.
+- **Mark as Reviewed** is last in the banner's menu.
+
+A commit's tree is compared with the code now, which is the working tree for a working-tree review. git has the commit, so it needs no snapshot.
+
+- The choice applies to that window, and outlives a look at the whole review. A new round, from any window, goes back to the latest round. The review remembers only that the changes since show, so a relaunch opens on the latest round.
+- Agents see no difference: `show_review` is unchanged.
+- **After a rebase or an amend**, the commit the user chose is still what is compared, so anything the rewrite changed shows. The menu and the banner name the commit it was rewritten as, found by author, author date, and subject, or say it is not on the branch now.
+- A commit without the upstream commits the branch has since moved onto is replayed onto them, as a round's snapshot is, so the upstream's changes are left out. Only commits on an upstream branch that the agent did not make, by the reflogs, count as the upstream's. A commit older than them is compared as it is.
+
+| Check | Result |
+|---|---|
+| A commit, then another commit, an uncommitted edit, and an untracked file | Exactly the later three |
+| A commit, then a merge of `main` | Only the agent's later changes |
+| A commit that a rebase rewrote, or a squash absorbed | Only the agent's later changes |
+| A commit amended with another version of a binary file, or with an added line moved | The amendment |
+| `.git/objects` before and after | Unchanged |
 
 ### After a rebase
 
