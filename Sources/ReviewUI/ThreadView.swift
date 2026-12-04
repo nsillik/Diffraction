@@ -8,6 +8,7 @@ import SwiftUI
 public struct ThreadView: View {
   @Bindable var model: ThreadModel
   @State private var isConfirmingDelete = false
+  @Environment(\.commentSpacing) private var spacing
 
   public init(model: ThreadModel) {
     self.model = model
@@ -18,7 +19,7 @@ public struct ThreadView: View {
       header
       if !model.isCollapsed {
         Divider()
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: spacing.betweenMessages) {
           MessageView(
             author: model.comment.author, session: model.comment.authorSession, date: model.comment.createdAt,
             edited: model.comment.updatedAt > model.comment.createdAt.addingTimeInterval(1)
@@ -35,13 +36,14 @@ public struct ThreadView: View {
             }
           }
         }
-        .padding(10)
+        .padding(.horizontal, spacing.horizontal)
+        .padding(.vertical, spacing.vertical)
         if let error = model.errorMessage {
           Text(error)
             .commentFont(size: 12)
             .foregroundStyle(.red)
-            .padding(.horizontal, 10)
-            .padding(.bottom, 8)
+            .padding(.horizontal, spacing.horizontal)
+            .padding(.bottom, spacing.vertical)
         }
         if model.canReply, !model.isEditing {
           Divider()
@@ -56,23 +58,26 @@ public struct ThreadView: View {
   }
 
   private var header: some View {
-    HStack(spacing: 6) {
-      Button {
-        model.toggleCollapsed()
-      } label: {
-        Image(systemName: model.isCollapsed ? "chevron.right" : "chevron.down")
-          .commentSymbol(width: 12)
+    ThreadHeaderLayout(titleWidth: spacing.headerTitle, locationWidth: spacing.headerLocation) {
+      HStack(spacing: 6) {
+        Button {
+          model.toggleCollapsed()
+        } label: {
+          Image(systemName: model.isCollapsed ? "chevron.right" : "chevron.down")
+            .commentSymbol(width: 12)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(model.isCollapsed ? "Expand thread" : "Collapse thread")
+        Text(model.comment.id.description)
+          .commentFont(size: 11, design: .monospaced)
+          .foregroundStyle(.secondary)
+          .fixedSize()
+        Text(model.anchorDescription)
+          .commentFont(size: 11)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .truncationMode(.head)
       }
-      .buttonStyle(.borderless)
-      .accessibilityLabel(model.isCollapsed ? "Expand thread" : "Collapse thread")
-      Text(model.comment.id.description)
-        .commentFont(size: 11, design: .monospaced)
-        .foregroundStyle(.secondary)
-      Text(model.anchorDescription)
-        .commentFont(size: 11)
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-        .truncationMode(.head)
       if model.comment.isDraft {
         Badge(text: "Draft", color: .secondary)
       }
@@ -80,38 +85,48 @@ public struct ThreadView: View {
       if let status = model.anchor?.status, status != .current {
         Badge(anchor: status)
       }
-      Spacer(minLength: 8)
-      if model.isCollapsed {
-        Text(model.thread.replies.isEmpty ? "" : "\(model.thread.replies.count + 1) messages")
-          .commentFont(size: 11)
-          .foregroundStyle(.secondary)
-      }
-      statusButton
-      Menu {
-        if model.comment.author == .user {
-          Button("Edit Comment") { model.editTapped() }
+      // Each control keeps its own space after it, so a count that gives way leaves none.
+      HStack(spacing: 0) {
+        if model.isCollapsed {
+          // The count gives way in a narrow header, and the inspector's row has it too.
+          ViewThatFits(in: .horizontal) {
+            Text(model.thread.replies.isEmpty ? "" : "\(model.thread.replies.count + 1) messages")
+              .commentFont(size: 11)
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+              .padding(.trailing, 6)
+            Color.clear.frame(width: 0, height: 0)
+          }
         }
-        Button("Delete Thread\u{2026}", role: .destructive) { isConfirmingDelete = true }
-      } label: {
-        Image(systemName: "ellipsis")
-      }
-      .menuStyle(.borderlessButton)
-      .menuIndicator(.hidden)
-      .fixedSize()
-      .accessibilityLabel("More")
-      .confirmationDialog("Delete thread \(model.comment.id.description)?", isPresented: $isConfirmingDelete) {
-        Button("Delete Thread", role: .destructive) { Task { await model.deleteTapped() } }
-      } message: {
-        switch model.thread.replies.count {
-        case 0: Text("The comment is deleted.")
-        case 1: Text("The comment and its reply are deleted.")
-        case let count: Text("The comment and its \(count) replies are deleted.")
+        statusButton
+          .fixedSize()
+          .padding(.trailing, 6)
+        Menu {
+          if model.comment.author == .user {
+            Button("Edit Comment") { model.editTapped() }
+          }
+          Button("Delete Thread\u{2026}", role: .destructive) { isConfirmingDelete = true }
+        } label: {
+          Image(systemName: "ellipsis")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("More")
+        .confirmationDialog("Delete thread \(model.comment.id.description)?", isPresented: $isConfirmingDelete) {
+          Button("Delete Thread", role: .destructive) { Task { await model.deleteTapped() } }
+        } message: {
+          switch model.thread.replies.count {
+          case 0: Text("The comment is deleted.")
+          case 1: Text("The comment and its reply are deleted.")
+          case let count: Text("The comment and its \(count) replies are deleted.")
+          }
         }
       }
     }
     .commentControlSize()
-    .padding(.horizontal, 10)
-    .padding(.vertical, 6)
+    .padding(.horizontal, spacing.horizontal)
+    .padding(.vertical, spacing.header)
   }
 
   @ViewBuilder private var statusButton: some View {
@@ -160,13 +175,15 @@ public struct ThreadView: View {
         .commentControlSize()
       }
     }
-    .padding(10)
+    .padding(.horizontal, spacing.horizontal)
+    .padding(.vertical, spacing.vertical)
   }
 }
 
 /// A new comment being written, in place below its line, file header, or at the top of the diff.
 public struct ComposerView: View {
   @Bindable var model: ComposerModel
+  @Environment(\.commentSpacing) private var spacing
 
   public init(model: ComposerModel) {
     self.model = model
@@ -206,7 +223,8 @@ public struct ComposerView: View {
       }
       .commentControlSize()
     }
-    .padding(10)
+    .padding(.horizontal, spacing.horizontal)
+    .padding(.vertical, spacing.vertical)
     .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .controlBackgroundColor)))
     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor.opacity(0.6)))
     .accessibilityElement(children: .contain)
@@ -221,21 +239,28 @@ struct MessageView<Content: View>: View {
   let date: Date
   let edited: Bool
   @ViewBuilder let content: () -> Content
+  @Environment(\.commentSpacing) private var spacing
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      HStack(spacing: 6) {
-        Image(systemName: author == .agent ? "sparkles" : "person.fill")
-          .foregroundStyle(author == .agent ? Color.purple : Color.accentColor)
-          .commentSymbol(width: 14)
-          .accessibilityHidden(true)
-        Text(author == .agent ? "Agent" : "You")
-          .commentFont(size: 11, weight: .semibold)
-        Text(date, format: .relative(presentation: .named))
-          .commentFont(size: 10)
-          .foregroundStyle(.secondary)
-        if edited {
-          Text("edited").commentFont(size: 10).foregroundStyle(.secondary)
+    VStack(alignment: .leading, spacing: spacing.belowAuthor) {
+      // With large text in a narrow thread, the time goes below the author, so it can still be read.
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 6) {
+          name
+          time
+          editedLabel
+        }
+        VStack(alignment: .leading, spacing: 2) {
+          name
+          HStack(spacing: 6) {
+            time
+            editedLabel
+          }
+        }
+        VStack(alignment: .leading, spacing: 2) {
+          name
+          time
+          editedLabel
         }
       }
       content()
@@ -243,6 +268,31 @@ struct MessageView<Content: View>: View {
         .textSelection(.enabled)
     }
     .accessibilityElement(children: .combine)
+  }
+
+  private var name: some View {
+    HStack(spacing: 6) {
+      Image(systemName: author == .agent ? "sparkles" : "person.fill")
+        .foregroundStyle(author == .agent ? Color.purple : Color.accentColor)
+        .commentSymbol(width: 14)
+        .accessibilityHidden(true)
+      Text(author == .agent ? "Agent" : "You")
+        .commentFont(size: 11, weight: .semibold)
+        .lineLimit(1)
+    }
+  }
+
+  private var time: some View {
+    Text(date, format: .relative(presentation: .named))
+      .commentFont(size: 10)
+      .foregroundStyle(.secondary)
+      .help(date.formatted(date: .complete, time: .shortened))
+  }
+
+  @ViewBuilder private var editedLabel: some View {
+    if edited {
+      Text("edited").commentFont(size: 10).foregroundStyle(.secondary)
+    }
   }
 }
 
@@ -282,9 +332,13 @@ struct Badge: View {
   var body: some View {
     Text(text)
       .commentFont(size: 10, weight: .semibold)
+      .lineLimit(1)
+      .minimumScaleFactor(0.5)
       .padding(.horizontal, 6)
       .padding(.vertical, 2)
       .foregroundStyle(color)
       .background(Capsule().fill(color.opacity(0.15)))
+      // In a row, the text beside it gives way first.
+      .layoutPriority(1)
   }
 }
