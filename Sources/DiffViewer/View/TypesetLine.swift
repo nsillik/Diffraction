@@ -21,30 +21,48 @@ final class TypesetLine {
     let width: CGFloat
   }
 
-  let segments: [Segment]
   /// The length in UTF-16 units.
   let length: Int
-  let width: CGFloat
+  /// The line as it is drawn without wrapping. Made on first use, so a line drawn only wrapped is not typeset
+  /// whole too.
+  private lazy var whole = makeWhole()
+  var segments: [Segment] { whole.segments }
+  var width: CGFloat { whole.width }
   private let text: NSString
   private let runs: ArraySlice<StyleRun>
   private let attributes: TextAttributes
-  /// Each segment's Core Text line, made when it is first drawn or hit-tested.
-  private var typeset: [CTLine?]
   /// The line's visual lines for the wrap last asked for, each typeset when it is first drawn or hit-tested.
   private var wrapped: (wrap: WrappedLine, lines: [CTLine?])?
+  /// The UTF-16 units of the visual lines typeset so far, and the cache's total, which they count towards.
+  private var visualUnits = 0
+  fileprivate var cacheVisualUnits: TypesetCache.VisualUnits?
 
   init(text: NSString, runs: ArraySlice<StyleRun>, attributes: TextAttributes) {
     self.text = text
     self.runs = runs
     self.attributes = attributes
     length = text.length
+  }
+
+  /// A class, so typesetting one segment of a very long line does not copy the others.
+  private final class Whole {
+    let segments: [Segment]
+    /// Each segment's Core Text line, made when it is first drawn or hit-tested.
+    var typeset: [CTLine?]
+    let width: CGFloat
+
+    init(segments: [Segment], typeset: [CTLine?], width: CGFloat) {
+      self.segments = segments
+      self.typeset = typeset
+      self.width = width
+    }
+  }
+
+  private func makeWhole() -> Whole {
     if length <= Self.chunkThreshold {
       let line = CTLineCreateWithAttributedString(attributes.string(text, runs: runs, offset: 0))
       let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-      segments = [Segment(index: 0, range: 0..<length, x: 0, width: width)]
-      typeset = [line]
-      self.width = width
-      return
+      return Whole(segments: [Segment(index: 0, range: 0..<length, x: 0, width: width)], typeset: [line], width: width)
     }
     var segments: [Segment] = []
     var typeset: [CTLine?] = []
@@ -72,16 +90,14 @@ final class TypesetLine {
       x += segments[segments.count - 1].width
       start = end
     }
-    self.segments = segments
-    self.typeset = typeset
-    width = x
+    return Whole(segments: segments, typeset: typeset, width: x)
   }
 
   /// A segment's Core Text line, typeset on first use.
   func line(_ segment: Segment) -> CTLine {
-    if let line = typeset[segment.index] { return line }
+    if let line = whole.typeset[segment.index] { return line }
     let line = CTLineCreateWithAttributedString(Self.string(text, runs, attributes, segment.range))
-    typeset[segment.index] = line
+    whole.typeset[segment.index] = line
     return line
   }
 
@@ -105,16 +121,31 @@ final class TypesetLine {
 
   /// Visual line `index` of the line wrapped as `wrap`. Continuation lines start after the indent.
   func visualLine(_ index: Int, wrap: WrappedLine) -> VisualLine {
-    if wrapped?.wrap != wrap { wrapped = (wrap, Array(repeating: nil, count: wrap.lineCount)) }
+    if wrapped?.wrap != wrap {
+      dropVisualLines()
+      wrapped = (wrap, Array(repeating: nil, count: wrap.lineCount))
+    }
     let range = wrap.range(ofVisualLine: index, length: length)
     let line: CTLine
     if let made = wrapped?.lines[index] {
       line = made
+    } else if wrap.lineCount == 1, length <= Self.chunkThreshold {
+      // A line that fits is the same Core Text line wrapped or not.
+      line = self.line(segments[0])
     } else {
       line = CTLineCreateWithAttributedString(Self.string(text, runs, attributes, range))
       wrapped?.lines[index] = line
+      visualUnits += range.count
+      cacheVisualUnits?.total += range.count
     }
     return VisualLine(index: index, range: range, x: index == 0 ? 0 : CGFloat(wrap.indent) * attributes.advance, line: line)
+  }
+
+  /// Forgets the visual lines, which are typeset again when they are next drawn or hit-tested.
+  fileprivate func dropVisualLines() {
+    wrapped = nil
+    cacheVisualUnits?.total -= visualUnits
+    visualUnits = 0
   }
 
   /// The visual line and x position of a UTF-16 offset in the wrapped line. The end of the line is on its
@@ -252,7 +283,16 @@ extension ArraySlice<StyleRun> {
 ///
 /// It holds at most `limit` lines and `unitLimit` UTF-16 units of text in all, because a file of very long
 /// lines would otherwise keep hundreds of megabytes of text and typesetting.
+///
+/// A wrapped line also keeps a Core Text line for each visual line drawn. That takes about 90 bytes a
+/// UTF-16 unit, against 2 for the text, so those units have a limit of their own, `visualUnitLimit`. Past it
+/// every line drops its visual lines and keeps its text.
 final class TypesetCache {
+  /// The UTF-16 units typeset as visual lines by the lines in the cache, which add to it as they are drawn.
+  fileprivate final class VisualUnits {
+    var total = 0
+  }
+
   struct Key: Hashable {
     var blob: ObjectID
     var line: Int
@@ -263,18 +303,26 @@ final class TypesetCache {
   private var units = 0
   private let limit: Int
   private let unitLimit: Int
+  private var visualUnits = VisualUnits()
+  private let visualUnitLimit: Int
 
-  init(limit: Int = 3_000, unitLimit: Int = 8_000_000) {
+  init(limit: Int = 3_000, unitLimit: Int = 8_000_000, visualUnitLimit: Int = 500_000) {
     self.limit = limit
     self.unitLimit = unitLimit
+    self.visualUnitLimit = visualUnitLimit
   }
 
   func line(_ key: Key, make: () -> TypesetLine) -> TypesetLine {
+    // Checked on every use, because lines already in the cache typeset more as they are scrolled through.
+    if visualUnits.total > visualUnitLimit {
+      for line in lines.values { line.dropVisualLines() }
+    }
     if let line = lines[key] { return line }
     let line = make()
     // The rows on screen need far less than the limits, so dropping everything costs one retypeset.
     if lines.count >= limit || units + line.length > unitLimit { removeAll() }
     lines[key] = line
+    line.cacheVisualUnits = visualUnits
     units += line.length
     return line
   }
@@ -282,8 +330,13 @@ final class TypesetCache {
   func removeAll() {
     lines.removeAll(keepingCapacity: true)
     units = 0
+    // A line still in use elsewhere keeps counting towards the old total.
+    visualUnits = VisualUnits()
   }
 
   /// The cached lines and their total length in UTF-16 units, for measurements.
   var size: (lines: Int, units: Int) { (lines.count, units) }
+
+  /// The UTF-16 units typeset as visual lines of wrapped lines, for measurements.
+  var typesetVisualUnits: Int { visualUnits.total }
 }

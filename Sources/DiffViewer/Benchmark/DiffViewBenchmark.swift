@@ -183,6 +183,7 @@ public enum DiffViewBenchmark {
     let typeset = view.renderer.typeset.size
     memory["typesetLines"] = Double(typeset.lines)
     memory["typesetMegaUnits"] = round(Double(typeset.units) / 1_000_000)
+    memory["typesetVisualMegaUnits"] = round(Double(view.renderer.typeset.typesetVisualUnits) / 1_000_000)
     results["memory"] = memory
     window.close()
     return results

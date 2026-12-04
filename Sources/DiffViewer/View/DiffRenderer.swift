@@ -20,9 +20,11 @@ final class DiffRenderer {
   /// Text bitmaps up to this wide hold the whole line, so scrolling sideways only moves them. Wider lines
   /// draw a window around the viewport and redraw when it is left.
   static let maximumWholeLineWidth: CGFloat = 4_096
-  /// Wrapped text up to this tall is drawn whole. A taller row, such as a long minified line wrapped, is drawn
-  /// in tiles of ``wrappedTileHeight`` near the viewport.
-  static let maximumWholeTextHeight: CGFloat = 4_096
+  /// Wrapped text up to one tile tall is drawn whole. A taller row, such as a long minified line wrapped, is
+  /// drawn in tiles of ``wrappedTileHeight`` near the viewport, so no frame draws more than a few tiles.
+  static let maximumWholeTextHeight: CGFloat = wrappedTileHeight
+  /// Filler up to this tall is striped. Beside a taller row it is a plain fill.
+  static let maximumStripedFillerHeight: CGFloat = 4_096
 
   init(metrics: DiffMetrics, theme: ResolvedTheme) {
     self.metrics = metrics
