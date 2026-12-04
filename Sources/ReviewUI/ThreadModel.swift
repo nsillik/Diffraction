@@ -35,7 +35,8 @@ public final class ThreadModel: Identifiable {
   public private(set) var replyFocusRequest = 0
   public private(set) var isWorking = false
   public var errorMessage: String?
-  /// Where a line comment sits in the code on screen. Nil until it is worked out, and for other scopes.
+  /// Where a line or file comment sits in the code on screen. Nil until it is worked out, and for a review
+  /// comment. A file comment's has no lines.
   public var anchor: LineAnchor?
   @ObservationIgnored public weak var actions: (any ReviewActions)?
 
@@ -58,19 +59,22 @@ public final class ThreadModel: Identifiable {
     if isResolved != wasResolved { isCollapsed = isResolved }
   }
 
-  /// Whether the comment has lost its lines. It then shows only in the inspector.
+  /// Whether the comment has lost its lines, or its file. It then shows only in the inspector.
   public var isOutdated: Bool { anchor?.status == .outdated }
 
   /// Whether re-anchoring ran out of time before placing the comment in the diff on screen. It then shows only
   /// in the inspector, and the next refresh tries again (issue #62).
   public var isPlacementPending = false
 
+  /// Whether the thread has no place in the diff, so it opens in the inspector instead.
+  public var opensInInspector: Bool { isOutdated || isPlacementPending }
+
   /// Where the comment points now, such as "Sources/Cart.swift, lines 3–5, new". An outdated comment
   /// gives the lines it was written on.
   public var anchorDescription: String {
     switch comment.scope {
     case .review: return "Review"
-    case .file: return comment.path ?? ""
+    case .file: return anchor?.path ?? comment.path ?? ""
     case .line:
       // A comment whose code moved to another file names that file.
       let path = anchor?.path ?? comment.path ?? ""

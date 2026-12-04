@@ -61,7 +61,7 @@ public struct ReviewInspector: View {
       ForEach(Self.sections(threads), id: \.status) { section in
         Section(title(section.status)) {
           ForEach(section.threads) { thread in
-            InspectorRow(thread: thread, isOpen: opened.contains(thread.id), threadTextScale: threadTextScale)
+            InspectorRow(thread: thread, isOpen: isOpen(thread), threadTextScale: threadTextScale)
               .contentShape(Rectangle())
               .onTapGesture { tapped(thread) }
               .accessibilityAddTraits(.isButton)
@@ -115,9 +115,14 @@ public struct ReviewInspector: View {
     }
   }
 
+  /// A thread opened here closes when it returns to the diff, which then shows it.
+  private func isOpen(_ thread: ThreadModel) -> Bool {
+    thread.opensInInspector && opened.contains(thread.id)
+  }
+
   private func tapped(_ thread: ThreadModel) {
     // A thread that is not in the diff opens here instead.
-    if thread.isOutdated || thread.isPlacementPending {
+    if thread.opensInInspector {
       if opened.contains(thread.id) { opened.remove(thread.id) } else { opened.insert(thread.id) }
     } else {
       select(thread)

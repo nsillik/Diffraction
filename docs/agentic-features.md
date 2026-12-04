@@ -114,6 +114,7 @@ The rules apply in order, and the first match wins.
 - Code that is moved and also edited goes outdated. A wrong anchor is worse than an outdated comment.
 - An open composer is never removed by a refresh. If its comment goes outdated, it stays at the deletion site, marked outdated, with its focus and draft.
 - A comment follows its file through a rename.
+- A file comment has no lines to place. It is outdated while its file is not in the diff (issue #77).
 
 #### How milestone 2 builds it
 
