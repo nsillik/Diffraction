@@ -1,6 +1,7 @@
 import ProjectDescription
 
 let version = "0.1.0"
+/// Only a fallback: each build of the app stamps its own number (see README.md, "Build numbers").
 let build = "1"
 let macOS: DeploymentTargets = .macOS("26.0")
 
@@ -152,6 +153,15 @@ let project = Project(
           files: [.buildProduct(name: "DiffractionCLI", codeSignOnCopy: true)]
         )
       ],
+      scripts: [
+        // Runs on every build, after Info.plist is processed and before signing.
+        .post(
+          script: #"/usr/bin/python3 -I "$SRCROOT/scripts/stamp-build-number.py" "$TARGET_BUILD_DIR/$INFOPLIST_PATH" "$SRCROOT""#,
+          name: "Stamp Build Number",
+          inputPaths: ["$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)"],
+          basedOnDependencyAnalysis: false
+        )
+      ],
       dependencies: [
         .target(name: "Git"),
         .target(name: "ReviewStore"),
@@ -161,7 +171,11 @@ let project = Project(
         .target(name: "DiffractionCLI"),
         .external(name: "Dependencies"),
       ],
-      settings: .settings(base: mainActorByDefault)
+      settings: .settings(base: mainActorByDefault.merging([
+        // The sandbox allows writes only to the exact files a phase declares, and the build counter's file
+        // name changes each day.
+        "ENABLE_USER_SCRIPT_SANDBOXING": "NO",
+      ]))
     ),
     tests("Git", testing: "Git"),
     tests("ReviewStore", testing: "ReviewStore", dependencies: [.external(name: "DependenciesTestSupport")]),

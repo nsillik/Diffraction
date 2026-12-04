@@ -50,6 +50,22 @@ xcrun xcresulttool get build-results --path build/build.xcresult
 Do not pass `SWIFT_TREAT_WARNINGS_AS_ERRORS` on the command line.
 It reaches the external packages, which Tuist builds with warnings suppressed, and the build fails.
 
+### Build numbers
+
+Every build of the app gets a new build number, `YYYYMMDDNNN`, where `NNN` counts that day's builds from `001`.
+The fourth build on 19 November 2026 is `20261119004`, and `diffraction --version` shows it.
+
+A build in a linked git worktree is numbered `0.YYYYMMDDNNN` instead, so it sorts below every build from the main checkout.
+macOS opens the copy of an app with the highest build number, so a test build could otherwise replace the app you use every day, and open your real review store.
+
+- `scripts/stamp-build-number.py` writes the number into the built app's `Info.plist`, so nothing generated is committed.
+- The date is local, and test builds count.
+- All worktrees on a Mac share the count, which is kept in `~/Library/Application Support/dev.diffraction.build-numbers`.
+- A day's 1,000th build fails, because a fourth digit would break the sort order.
+
+To count in another folder, such as while changing the script, add `DIFFRACTION_BUILD_NUMBERS=<folder>` to the `xcodebuild` command.
+Test the script with `python3 -I scripts/tests/test_stamp_build_number.py`.
+
 ## Test
 
 ```sh
