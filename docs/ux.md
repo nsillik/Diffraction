@@ -252,7 +252,8 @@ The draft review's comment count shows in the toolbar or inspector. In milestone
 
 ## Inspector
 
-- The inspector lists the review's threads in sections by status: Open, Addressed, and Resolved, in the order they were written.
+- The inspector lists the review's threads in sections by status: Open, Addressed, and Resolved, with the latest activity first in each (issue #73). Activity is writing the comment, a reply, an edit, or a status change. Replies inside a thread stay oldest first.
+- The thread last clicked stays marked, and stays where it is on screen when the order changes, unless the reader scrolled away from it. A thread open in the inspector keeps its section and its place until it is closed.
 - Its top says how many threads there are, how many are open, drafts, and outdated, whether the latest round approved the changes, and has a Comment on Review button, which puts the keys in the note field.
 - Each row shows the thread's id, where it points now, its Draft and anchor badges, the first line of its text, and its reply count.
 - Clicking a row scrolls the diff to the thread and expands it.

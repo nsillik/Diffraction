@@ -85,6 +85,16 @@ public struct ReviewThread: Hashable, Sendable, Identifiable {
 
   public var id: CommentID { comment.id }
 
+  /// When the thread was last written in or edited.
+  public var lastWrittenAt: Date {
+    replies.map(\.createdAt).reduce(max(comment.createdAt, comment.updatedAt), max)
+  }
+
+  /// When the thread was last written in, edited, or given another status (issue #73).
+  public var lastActivityAt: Date {
+    max(lastWrittenAt, comment.statusChangedAt ?? lastWrittenAt)
+  }
+
   /// A fingerprint of a review's threads: each comment's status, round, text, and follow-up, and its replies.
   /// Any comment, reply, edit, status change, or deletion changes it. A checkpoint keeps the one it was made
   /// with, and can be undone only while it still matches (issue #63).
@@ -315,7 +325,11 @@ extension ReviewStore {
       if let status = status ?? (reopens ? .open : nil),
         let next = Self.nextStatus(of: comment, to: status, by: participant), next != comment.status
       {
-        try Comment.find(id).update { $0.status = next }.execute(db)
+        try Comment.find(id).update {
+          $0.status = next
+          $0.statusChangedAt = #bind(now)
+        }
+        .execute(db)
       }
       // The user's reply in a sent thread is a follow-up the next round sends.
       if participant.author == .user, !comment.isDraft, !comment.hasUnsentFollowUp {
@@ -335,6 +349,7 @@ extension ReviewStore {
     if case .agent = participant, status != .addressed {
       throw StoreError.notAllowed("An agent can mark a comment addressed, but only the user can resolve or reopen it.")
     }
+    @Dependency(\.date.now) var now
     return try await write { db in
       var result: [Comment] = []
       for id in ids {
@@ -344,10 +359,12 @@ extension ReviewStore {
           let reopens = next == .open && !comment.isDraft && participant.author == .user
           try Comment.find(id).update {
             $0.status = next
+            $0.statusChangedAt = #bind(now)
             if reopens { $0.hasUnsentFollowUp = true }
           }
           .execute(db)
           comment.status = next
+          comment.statusChangedAt = now
           if reopens { comment.hasUnsentFollowUp = true }
         }
         result.append(comment)
@@ -505,7 +522,10 @@ extension ReviewStore {
       }
       let round = try Self.closeRound(reviewID, headCommit: headCommit, record: record, kind: .approval, db)
       try Comment.where { $0.reviewID.eq(reviewID) && $0.status.eq(CommentStatus.addressed) }
-        .update { $0.status = #bind(CommentStatus.resolved) }
+        .update {
+          $0.status = #bind(CommentStatus.resolved)
+          $0.statusChangedAt = #bind(round.sentAt)
+        }
         .execute(db)
       return round
     }

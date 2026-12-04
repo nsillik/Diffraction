@@ -188,7 +188,7 @@ GitHub's stricter rule, where any changed line outdates a comment, would have ou
 
 ### Schema
 
-The database has five tables. Milestone 2 created four, and milestone 3 added `agentSessions`. Migration 6 marks approved rounds, migration 8 marks checkpoints (issue #63), and migration 9 remembers whether a review's window shows the changes since (issue #56).
+The database has five tables. Milestone 2 created four, and milestone 3 added `agentSessions`. Migration 6 marks approved rounds, migration 8 marks checkpoints (issue #63), migration 9 remembers whether a review's window shows the changes since (issue #56), and migration 11 records when a comment's status last changed (issue #73).
 
 | Table | Holds |
 |---|---|

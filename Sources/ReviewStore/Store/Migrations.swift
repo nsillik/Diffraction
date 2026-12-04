@@ -8,7 +8,7 @@ import SQLiteData
 /// in one statement. Migrations that may have reached a user's database are never edited.
 enum Schema {
   /// The schema this build reads and writes.
-  static let version = 10
+  static let version = 11
 
   static func migrator() -> DatabaseMigrator {
     var migrator = DatabaseMigrator()
@@ -218,6 +218,11 @@ enum Schema {
     migrator.registerMigration("10: round bases") { db in
       try #sql(#"ALTER TABLE "rounds" ADD COLUMN "base" TEXT"#).execute(db)
       try #sql("PRAGMA user_version = 10").execute(db)
+    }
+    // When each thread's status last changed, so the inspector lists the latest activity first (issue #73).
+    migrator.registerMigration("11: status changes") { db in
+      try #sql(#"ALTER TABLE "comments" ADD COLUMN "statusChangedAt" TEXT"#).execute(db)
+      try #sql("PRAGMA user_version = 11").execute(db)
     }
     return migrator
   }
