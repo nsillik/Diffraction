@@ -193,16 +193,16 @@ The diff updates automatically when the code changes, with no refresh banner.
 |---|---|
 | Leading | Sidebar toggle, and a title naming the comparison. |
 | Centre | Changes since the last round, layout switch, whitespace toggle, previous and next change. |
-| Trailing | Three groups (issue #48): Reload and search, in one capsule; the agent session and "Send to agent", each its own bordered button; the inspector toggle, alone at the trailing end. |
+| Trailing | Three groups (issue #48): Reload and search, in one capsule; the agent session, and "Send to agent" with its ▾ in a capsule of their own; the inspector toggle, alone at the trailing end. |
 
 - "Send to agent" is the single prominent, tinted action. It pushes the prompt to the review's Claude Code session, or copies it (see [agentic features](agentic-features.md#live-push)), and its shortcut is ⌥⌘S.
 - With no draft and no open thread, it becomes **Approve**, with a checkmark, in the same place (see [agentic features](agentic-features.md#approving)). **Review › Approve Without Notifying** only records the approval, and **Review › Approve With Note** approves with a draft review comment as its note.
-- A disabled Send or Approve, such as while a send is in flight, is drawn as a plain bordered button, because the toolbar does not dim a prominent button's tint (issue #35).
+- Send or Approve and the ▾ beside it share one capsule. It is tinted whenever the button can be pressed, such as when there are comments to send, and plain otherwise, such as while a send is in flight, so a disabled button never looks pressable (issues #35 and #57). In an inactive window it is plain, as other tinted controls are.
 - A ▾ beside it lists Send Again, Approve With Note, Approve Without Notifying, and **Mark as Reviewed** (⌥⌘K), which makes changes since start here and tells the agent nothing (see [agentic features](agentic-features.md#mark-as-reviewed), issue #63). The two keep one width together in every state.
 - Sending or approving with comments typed but not saved asks first, in a sheet with Send Anyway (or Approve Anyway) and Cancel, the default (see [agentic features](agentic-features.md#copy-as-prompt-as-milestone-2-builds-it), issue #61).
 - After a send, Send to Agent stays disabled until there is something new: a draft, or a reply, reopen, or edit in a sent thread. Its help and the inspector's summary say the review was sent and is waiting for the agent, or, where the agent replied and left a thread open, that it answered and the user can reply or resolve. **Review › Send Again** repeats the latest round's prompt without a new round (issue #46).
 - The agent session button names the session Send pushes to, "Any Session Here", or "Copy Prompt". It opens a sheet to change it, as does **Review › Choose Agent Session…**.
-- Every trailing item keeps one width. The session button is as wide as "Any Session Here" and shortens a longer name in the middle, such as "nsillik-…-docs-4a". The whole name is in its help and at the top of the inspector. Send to Agent and Approve share one width, in either style (issues #47 and #48).
+- Every trailing item keeps one width. The session button is as wide as "Any Session Here" and shortens a longer name in the middle, such as "nsillik-…-docs-4a". The whole name is in its help and at the top of the inspector. Send to Agent and Approve share one width, tinted or plain (issues #47 and #48).
 - The changes-since banner has the file headers' margins, so its title starts where their badges do, and Show Whole Review ends where their comment buttons do.
 - The centre group collapses into the system overflow menu when the window narrows.
 

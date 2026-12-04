@@ -26,14 +26,29 @@ import Testing
     #expect(narrow[0] < width(SessionButton(name: "Any Session Here") {}) - 50)
   }
 
-  @Test func sendAndApproveKeepOneWidthInEitherStyle() {
+  @Test func sendAndApproveKeepOneWidthTintedOrPlain() {
     var widths: [CGFloat] = []
     for isApprove in [false, true] {
       for isEnabled in [false, true] {
-        widths.append(width(PrimaryReviewButtonFace(isApprove: isApprove, isEnabled: isEnabled) {}))
+        widths.append(
+          width(
+            ReviewActionsCapsule(isProminent: isEnabled) {
+              PrimaryReviewButtonFace(isApprove: isApprove, isEnabled: isEnabled) {}
+            }))
       }
     }
     #expect(Set(widths).count == 1, "\(widths)")
+  }
+
+  /// The tinted capsule's label is black or white as `.glassProminent` draws it on each accent colour.
+  @Test(arguments: [
+    (0x007AFF, false), (0xE0383E, false), (0xF7821B, false), (0x62BA46, false), (0x953D96, false), (0xF74F9E, false),
+    (0xFFC726, true), (0xFFC600, true),
+  ])
+  func theTintedLabelReadsOnEveryAccentColour(accent: Int, isBlack: Bool) {
+    func part(_ shift: Int) -> Double { Double(accent >> shift & 0xFF) / 255 }
+    let color = Color(.sRGB, red: part(16), green: part(8), blue: part(0)).resolve(in: EnvironmentValues())
+    #expect(ReviewActionsLabelStyle.isBlack(on: color) == isBlack)
   }
 
   /// A pane reports no smallest size of its own, so its column's limits are the only ones.

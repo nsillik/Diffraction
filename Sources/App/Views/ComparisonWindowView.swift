@@ -111,9 +111,9 @@ struct ComparisonWindowView: View {
         .disabled(model.activeDiff?.canGoToNextChange != true)
       }
       // The trailing items, in three groups (issue #48): Reload and search share one capsule; the session
-      // button and Send to Agent are the review's actions, each its own bordered button; the inspector toggle
-      // is alone at the trailing end. Neighbouring items share a capsule unless they hide the shared background,
-      // as the session button and Send do, so each draws its own bezel in every state. `ToolbarSpacer` cannot
+      // button and Send to Agent are the review's actions, each on its own; the inspector toggle is alone at the
+      // trailing end. Neighbouring items share a capsule unless they hide the shared background, as the session
+      // button and Send do. Send and its ▾ share one capsule that they draw themselves. `ToolbarSpacer` cannot
       // split them here: SwiftUI places every spacer at the leading end, beside the sidebar toggle, whatever
       // its placement. Every item keeps one width whatever it says, so nothing in the toolbar changes size as
       // the review changes (issue #47).
@@ -146,19 +146,19 @@ struct ComparisonWindowView: View {
           Task { await model.review?.chooseSessionTapped() }
         }
       }
-      // Its own bordered button beside Send, not part of the diff tools' capsule.
+      // Not part of the diff tools' capsule. Hiding the shared background also hides the button's bezel.
       .sharedBackgroundVisibility(.hidden)
       ToolbarItem(placement: .primaryAction) {
         // One item, so the ▾ always sits beside the button and both keep their widths (issues #48 and #63).
-        HStack(spacing: 4) {
-          PrimaryReviewButton(review: model.review, canApprove: model.canApprove) {
-            Task { await model.primaryReviewActionTapped() }
-          }
+        let primary = PrimaryReviewButton(review: model.review, canApprove: model.canApprove) {
+          Task { await model.primaryReviewActionTapped() }
+        }
+        ReviewActionsCapsule(isProminent: primary.isEnabled) {
+          primary
           ReviewActionsMenu(model: model)
         }
       }
-      // Its own bezel in either style. A disabled, plain bordered button would otherwise join the inspector
-      // toggle's capsule.
+      // It draws its own capsule. A disabled button would otherwise join the inspector toggle's.
       .sharedBackgroundVisibility(.hidden)
       ToolbarItem(placement: .primaryAction) {
         InspectorToggle(model: model)
@@ -929,8 +929,8 @@ struct FindBar<Field: View>: View {
 
 /// Send to Agent, or Approve when there is no feedback to send (issues #35 and #37).
 ///
-/// The toolbar does not dim a prominent button's tint when it is disabled, so a disabled button, such as while
-/// a send is in flight, is drawn plain bordered and never looks ready to press.
+/// ``ReviewActionsCapsule`` draws its tint, and only while it is enabled, so a disabled button, such as while a
+/// send is in flight, never looks ready to press.
 struct PrimaryReviewButton: View {
   let review: WindowReviewModel?
   let canApprove: Bool
@@ -974,8 +974,7 @@ struct ReviewActionsMenu: View {
   var body: some View {
     let review = model.review
     let approves = review?.hasFeedback != true
-    let isProminent = approves ? model.canApprove : review?.canSend == true
-    let menu = Menu {
+    Menu {
       Button("Send Again") { Task { await model.sendAgainTapped() } }
         .disabled(review?.canSendAgain != true)
       if !approves, model.canApprove {
@@ -992,20 +991,70 @@ struct ReviewActionsMenu: View {
     } label: {
       Image(systemName: "chevron.down")
         .imageScale(.small)
+        .modifier(DimmedInInactiveWindow())
+        .padding(.leading, 8)
+        .padding(.trailing, 12)
+        .frame(height: ReviewActionsCapsuleMetrics.height)
+        .contentShape(.rect)
     }
     .menuIndicator(.hidden)
     .menuStyle(.button)
+    .buttonStyle(.plain)
     .fixedSize()
     .disabled(review == nil)
     .help("More review actions: Send Again, Approve With Note, Approve Without Notifying, and Mark as Reviewed")
     .accessibilityLabel("More review actions")
-    // It matches the button beside it: prominent when that is, plain bordered otherwise.
-    if isProminent {
-      menu.buttonStyle(.borderedProminent)
-    } else {
-      menu.buttonStyle(.bordered)
-    }
   }
+}
+
+/// The one glass capsule behind Send to Agent, or Approve, and its ▾. It is tinted while the button can be
+/// pressed (issue #57).
+///
+/// A toolbar draws a bordered button's bezel and tint in the item's shared background, which this item hides to
+/// stay out of its neighbour's capsule. `.borderedProminent` therefore showed a bare label, and `.glassProminent`
+/// gives a menu no glass, so the capsule is drawn here. Only its tint changes, so its width does not (issue #48).
+struct ReviewActionsCapsule<Content: View>: View {
+  let isProminent: Bool
+  @ViewBuilder let content: Content
+  @Environment(\.appearsActive) private var appearsActive
+
+  var body: some View {
+    // An inactive window's controls lose their tint.
+    let isTinted = isProminent && appearsActive
+    HStack(spacing: 0) { content }
+      .foregroundStyle(ReviewActionsLabelStyle(isTinted: isTinted))
+      .glassEffect(isTinted ? .regular.tint(.accentColor) : .regular, in: .capsule)
+  }
+}
+
+/// The labels' colour in ``ReviewActionsCapsule``: black or white on the tint, whichever reads on the user's accent
+/// colour.
+struct ReviewActionsLabelStyle: ShapeStyle {
+  let isTinted: Bool
+
+  func resolve(in environment: EnvironmentValues) -> Color {
+    guard isTinted else { return .primary }
+    return Self.isBlack(on: Color.accentColor.resolve(in: environment)) ? .black : .white
+  }
+
+  static func isBlack(on accent: Color.Resolved) -> Bool {
+    0.2126 * accent.linearRed + 0.7152 * accent.linearGreen + 0.0722 * accent.linearBlue > 0.55
+  }
+}
+
+/// Dims an enabled control's label in an inactive window. A disabled control is already dimmed.
+struct DimmedInInactiveWindow: ViewModifier {
+  @Environment(\.appearsActive) private var appearsActive
+  @Environment(\.isEnabled) private var isEnabled
+
+  func body(content: Content) -> some View {
+    content.opacity(isEnabled && !appearsActive ? 0.5 : 1)
+  }
+}
+
+enum ReviewActionsCapsuleMetrics {
+  /// The height of the toolbar's other capsules.
+  static let height: CGFloat = 36
 }
 
 /// How the toolbar's prominent button looks, apart from the review that decides it.
@@ -1016,35 +1065,23 @@ struct PrimaryReviewButtonFace: View {
   let action: () -> Void
 
   var body: some View {
-    let button = Button(action: action) {
-      // Both labels take space, so switching between them, or between the plain and prominent styles, never
-      // changes the button's width.
+    Button(action: action) {
+      // Both labels take space, so switching between them never changes the button's width.
       ZStack {
         Label("Send to Agent", systemImage: "paperplane").hidden()
         Label("Approve", systemImage: "checkmark.seal").hidden()
         Label(isApprove ? "Approve" : "Send to Agent", systemImage: isApprove ? "checkmark.seal" : "paperplane")
       }
       .labelStyle(.titleAndIcon)
+      .modifier(DimmedInInactiveWindow())
+      .padding(.leading, 14)
+      .padding(.trailing, 4)
+      .frame(height: ReviewActionsCapsuleMetrics.height)
+      .contentShape(.rect)
     }
+    .buttonStyle(.plain)
     .disabled(!isEnabled)
     .help(help)
-    // One button whose style changes, rather than two buttons, so the toolbar keeps one item for it. Swapping
-    // the view made the toolbar add a new item beside the old one's space, which pushed the inspector toggle
-    // out of a 1,500-point window after a send.
-    button.buttonStyle(ProminentWhenEnabled(isProminent: isEnabled))
-  }
-}
-
-/// Bordered and prominent when the button can be pressed, plain bordered when it cannot (issue #35).
-struct ProminentWhenEnabled: PrimitiveButtonStyle {
-  let isProminent: Bool
-
-  func makeBody(configuration: Configuration) -> some View {
-    if isProminent {
-      Button(configuration).buttonStyle(.borderedProminent)
-    } else {
-      Button(configuration).buttonStyle(.bordered)
-    }
   }
 }
 

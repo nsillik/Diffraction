@@ -220,7 +220,7 @@ enum DevelopmentDriver {
     let button = PrimaryReviewButton(review: review, canApprove: model.canApprove, action: {})
     var lines = [
       "Session button: \(review.targetDescription)",
-      "Prominent button: \(button.isApprove ? "Approve" : "Send to Agent"), \(button.isEnabled ? "enabled, prominent" : "disabled, plain bordered")\(button.isWaiting ? ", waiting for the agent" : "")",
+      "Prominent button: \(button.isApprove ? "Approve" : "Send to Agent"), \(button.isEnabled ? "enabled, tinted" : "disabled, plain")\(button.isWaiting ? ", waiting for the agent" : "")",
       "Send Again: \(review.canSendAgain ? "enabled" : "disabled")",
       "Help: \(button.help)",
       "Agent status: \(review.agentStatus ?? "none")",
