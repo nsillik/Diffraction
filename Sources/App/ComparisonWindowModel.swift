@@ -27,6 +27,8 @@ final class ComparisonWindowModel {
   let repositoryPath: String
   let comparison: Comparison
   private(set) var repository: Repository?
+  /// The worktree's HEAD as last read, by loading the window or by Go to Window.
+  private(set) var head: Repository.Head?
   private(set) var content = Content.loading
   /// The diff on screen, once a document has loaded. A reload keeps it and gives it the new document.
   private(set) var diff: DiffViewModel?
@@ -227,6 +229,10 @@ final class ComparisonWindowModel {
     case .staged: "Nothing is staged."
     case .revision, .pullRequest: "Both sides of this comparison match."
     }
+  }
+
+  func headRead(_ head: Repository.Head) {
+    self.head = head
   }
 
   func matches(path: String, comparison: Comparison) -> Bool {
@@ -573,6 +579,7 @@ final class ComparisonWindowModel {
     if repository == nil { content = .loading }
     do {
       var repository = try await Self.locateRepository(git, repositoryPath)
+      head = repository.head
       let key = ReviewKey(repository: repository, comparison: comparison)
       if review?.key != key {
         let review = WindowReviewModel(key: key)

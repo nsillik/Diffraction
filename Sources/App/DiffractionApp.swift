@@ -224,6 +224,11 @@ struct DiffractionCommands: Commands {
       Divider()
     }
     SidebarCommands()
+    CommandGroup(before: .windowArrangement) {
+      Button("Go to Window…") { coordinator.goToWindowMenuItemSelected() }
+        .keyboardShortcut("k")
+      Divider()
+    }
     CommandMenu("Navigate") {
       let diff = coordinator.keyWindowModel?.activeDiff
       Button("Next Change") { diff?.nextChange() }

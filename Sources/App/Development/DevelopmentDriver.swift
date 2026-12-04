@@ -60,6 +60,10 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `run:command` | Runs a shell command and waits for it, such as an edit for live refresh to pick up. |
 /// | `stall:3` | Blocks the main thread for that many seconds, to see the watchdog's fault in the log. |
 /// | `close` | Closes the window, as its close button does. |
+/// | `go-to-window` | Opens or closes Go to Window, as ⌘K does. While it shows, the steps that press keys, click, and capture act on its panel. |
+/// | `open:/path`, `open:/path,main..feature` | Opens another window, on a repository's working tree or a revision. |
+/// | `minimize` | Minimises the driven window, as its yellow button does. |
+/// | `windows:/path.txt` | Writes the open windows, most recently used first, and which is key, minimised, in full screen, or in another Space. |
 /// | `quit` | Quits. |
 @MainActor
 enum DevelopmentDriver {
@@ -71,15 +75,16 @@ enum DevelopmentDriver {
     return arguments[index + 1]
   }()
 
-  static func run(in window: NSWindow, model: ComparisonWindowModel) async {
+  static func run(in driven: NSWindow, model: ComparisonWindowModel, coordinator: WindowCoordinator) async {
     guard let script else { return }
     // Screenshots should show an active window, so a driven run takes focus once.
     NSApp.activate()
-    window.makeKeyAndOrderFront(nil)
+    driven.makeKeyAndOrderFront(nil)
     // Let the document load and the first frame draw.
     try? await Task.sleep(for: .seconds(1))
     for step in script.split(separator: ";").map({ $0.trimmingCharacters(in: .whitespaces) }) where !step.isEmpty {
       logger.info("Step: \(step, privacy: .public)")
+      let window = coordinator.goToWindowPanel ?? driven
       let parts = step.split(separator: ":", maxSplits: 1).map(String.init)
       let argument = parts.count > 1 ? parts[1] : ""
       switch parts[0] {
@@ -184,7 +189,25 @@ enum DevelopmentDriver {
       case "ax": writeAccessibilityTree(of: window, to: argument)
       case "run": runShell(argument)
       case "stall": blockMainThread(seconds: Double(argument) ?? 3)
-      case "close": window.performClose(nil)
+      case "close": driven.performClose(nil)
+      case "go-to-window": coordinator.goToWindowMenuItemSelected()
+      case "open":
+        let parts = argument.split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        guard !parts[0].isEmpty else {
+          logger.error("open: no path")
+          break
+        }
+        coordinator.openDevelopmentWindow(path: parts[0], comparison: parts.count > 1 ? .revision(parts[1]) : .workingTree)
+      case "minimize": driven.miniaturize(nil)
+      case "windows":
+        let lines = coordinator.recentWindows.map { open in
+          let window = open.window
+          return "\(open.model.title) (\(open.model.comparison.title))"
+            + (window.isKeyWindow ? " key" : "") + (NSApp.orderedWindows.first === window ? " front" : "") + (window.isMiniaturized ? " minimised" : "")
+            + (window.styleMask.contains(.fullScreen) ? " full-screen" : "")
+            + (window.isOnActiveSpace ? "" : " other-space")
+        }
+        try? lines.joined(separator: "\n").write(toFile: argument, atomically: true, encoding: .utf8)
       case "quit": NSApp.terminate(nil)
       default: logger.error("Unknown step \(step, privacy: .public)")
       }
