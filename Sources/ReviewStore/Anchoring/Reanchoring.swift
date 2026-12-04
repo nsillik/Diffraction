@@ -376,21 +376,3 @@ public enum Reanchoring {
     }
   }
 }
-
-extension DiffDocument {
-  /// The file a comment on `path` and `side` refers to now: the file at that path, or else the file git paired
-  /// with it as a rename. On the new side, a file renamed from `path`; on the old side, the file whose base
-  /// path is `path`. A comment follows its file through a rename (see docs/agentic-features.md, "Re-anchoring").
-  public func fileIndex(following path: String, side: DiffSide) -> Int? {
-    if let index = files.firstIndex(where: { $0.path == path }) { return index }
-    switch side {
-    case .new:
-      return files.firstIndex { file in
-        if case .renamed = file.status { return file.sourcePath == path }
-        return false
-      }
-    case .old:
-      return files.firstIndex { $0.old?.path == path }
-    }
-  }
-}

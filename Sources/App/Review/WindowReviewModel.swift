@@ -1131,6 +1131,7 @@ final class WindowReviewModel {
   static func attachmentID(_ composer: ComposerModel) -> String { "composer-\(composer.id.uuidString)" }
 
   private func updateAttachments() {
+    placeFileComments()
     var attachments: [InlineAttachment] = []
     for thread in threads {
       guard let placement = placement(of: thread) else { continue }
@@ -1140,12 +1141,31 @@ final class WindowReviewModel {
       attachments.append(InlineAttachment(id: Self.attachmentID(composer), placement: placement(of: composer)))
     }
     diff?.setAttachments(attachments)
+    let renamedPaths = Dictionary(
+      uniqueKeysWithValues: threads.filter { $0.comment.scope == .file }.map { (Self.attachmentID($0), $0.anchor?.path) })
     // The changes since a round have the review's new side, but their old side is the round's, not the base.
     changesSinceDiff?.setAttachments(
-      attachments.filter { attachment in
-        if case .line(_, .old, _) = attachment.placement { return false }
-        return true
+      attachments.compactMap { attachment in
+        if case .line(_, .old, _) = attachment.placement { return nil }
+        var attachment = attachment
+        attachment.renamedPath = renamedPaths[attachment.id] ?? nil
+        return attachment
       })
+  }
+
+  /// Works out whether each file comment's file is in the diff on screen, following a rename. One whose file is
+  /// not is outdated until the file comes back (issue #77).
+  private func placeFileComments() {
+    guard let document = diff?.document else { return }
+    for thread in threads where thread.comment.scope == .file {
+      guard let path = thread.comment.path else { continue }
+      var anchor = LineAnchor.outdated(after: 0)
+      if let file = document.fileIndex(following: path, side: .new) {
+        let now = document.files[file].path
+        anchor = LineAnchor(status: .current, lines: nil, path: now == path ? nil : now)
+      }
+      if thread.anchor != anchor { thread.anchor = anchor }
+    }
   }
 
   /// Gives the keys back to whichever diff shows, after a comment is saved or closed.
@@ -1160,6 +1180,7 @@ final class WindowReviewModel {
     let comment = thread.comment
     switch comment.scope {
     case .review: return .top
+    // Each diff finds the file itself, following a rename, and hides the thread while the file is not in it.
     case .file: return comment.path.map { .file(path: $0) }
     case .line:
       guard let path = comment.path, let side = comment.side, let lines = comment.lines else { return nil }
@@ -1190,6 +1211,8 @@ final class WindowReviewModel {
 
   /// Call after the diff shows a new document, such as after a live refresh.
   func documentDidChange() {
+    // File comments need no text, so they do not wait for a re-anchoring pass.
+    updateAttachments()
     reanchor()
   }
 

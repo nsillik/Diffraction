@@ -10,10 +10,14 @@ import SwiftUI
 public struct InlineAttachment: Identifiable, Hashable, Sendable {
   public var id: String
   public var placement: Placement
+  /// Where a file placement's file is if the diff does not list its path, or a rename from it. The changes since a
+  /// round list a file renamed before that round under its new path only.
+  public var renamedPath: String?
 
-  public init(id: String, placement: Placement) {
+  public init(id: String, placement: Placement, renamedPath: String? = nil) {
     self.id = id
     self.placement = placement
+    self.renamedPath = renamedPath
   }
 
   public enum Placement: Hashable, Sendable {

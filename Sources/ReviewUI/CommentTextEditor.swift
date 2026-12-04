@@ -140,7 +140,8 @@ final class CommentTextView: NSTextView {
     updateColors()
   }
 
-  /// Takes the keys now if the field is in a window, or when it joins one.
+  /// Takes the keys now if the field is in a window, or when it joins one. A hidden field never does: the diff
+  /// keeps a hidden copy of a thread that is open in the inspector (issue #77).
   func takeFocus() {
     guard let window else {
       wantsFocusWhenShown = true
@@ -148,7 +149,7 @@ final class CommentTextView: NSTextView {
     }
     // A thread that was collapsed is still laying out its field, so focus moves on the next turn.
     DispatchQueue.main.async { [weak self] in
-      guard let self, self.window === window else { return }
+      guard let self, self.window === window, !self.isHiddenOrHasHiddenAncestor else { return }
       window.makeFirstResponder(self)
     }
   }
@@ -159,7 +160,7 @@ final class CommentTextView: NSTextView {
     wantsFocusWhenShown = false
     // The hosting view finishes joining the window in this pass, so focus moves on the next turn.
     DispatchQueue.main.async { [weak self] in
-      guard let self, self.window === window else { return }
+      guard let self, self.window === window, !self.isHiddenOrHasHiddenAncestor else { return }
       window.makeFirstResponder(self)
     }
   }

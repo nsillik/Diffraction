@@ -49,7 +49,13 @@ extension DiffDocumentView {
       case .top:
         if !document.rows.isEmpty { rows[attachment.id] = RowLayout.aboveFirstRow }
       case let .file(path):
-        if let file = fileIndexByPath[path] { rows[attachment.id] = document.files[file].rows.lowerBound }
+        // Found here, in the document being laid out, so a file that leaves, returns, or is renamed takes its
+        // threads with it and the reader keeps their place (issue #77).
+        if let file = document.fileIndex(following: path, side: .new)
+          ?? attachment.renamedPath.flatMap({ fileIndexByPath[$0] })
+        {
+          rows[attachment.id] = document.files[file].rows.lowerBound
+        }
       case let .line(path, side, line):
         guard let file = fileIndexByPath[path] else { continue }
         // A line the diff does not show at all goes to the end of its file.
