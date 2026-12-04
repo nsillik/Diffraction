@@ -1,7 +1,8 @@
 import AppKit
 import DiffViewer
 
-/// The warning before a send or an approval that would leave typed comments out (issue #61).
+/// The warning before a send or an approval that would leave typed comments out (issue #61), or before closing a
+/// window that would lose them (issue #76).
 ///
 /// It says how many comments are not saved and where, and offers Cancel, the default, so Return never sends,
 /// and Send Anyway or Approve Anyway. Going ahead keeps their text where it is; Cancel takes the reader to
@@ -13,6 +14,7 @@ struct UnsavedCommentsPrompt {
     case sendAgain
     case approve
     case markReviewed
+    case close
   }
 
   let action: Action
@@ -28,6 +30,7 @@ struct UnsavedCommentsPrompt {
     case .send, .sendAgain: "Send Anyway"
     case .approve: "Approve Anyway"
     case .markReviewed: "Mark Anyway"
+    case .close: "Close Anyway"
     }
   }
 
@@ -35,11 +38,15 @@ struct UnsavedCommentsPrompt {
   /// ahead does.
   var message: String {
     let list = comments.map { "\u{2022} \($0.description.prefix(1).uppercased())\($0.description.dropFirst())" }
+    if action == .close {
+      return list.joined(separator: "\n") + "\n\nClosing the window discards \(comments.count == 1 ? "its" : "their") text."
+    }
     let doing =
       switch action {
       case .send, .sendAgain: "Sending"
       case .approve: "Approving"
       case .markReviewed: "Marking the code reviewed"
+      case .close: "Closing the window"
       }
     let leaves = comments.count == 1 ? "leaves it out, and keeps its text" : "leaves them out, and keeps their text"
     var after = ["\(doing) \(leaves) where it is."]

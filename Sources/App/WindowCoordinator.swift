@@ -273,6 +273,15 @@ final class ComparisonWindow: NSObject, NSWindowDelegate {
     window.makeKeyAndOrderFront(nil)
   }
 
+  /// Comments typed and not saved go with the window, so closing it asks first.
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    if model.canCloseWithoutAsking { return true }
+    Task {
+      if await model.mayClose() { window.close() }
+    }
+    return false
+  }
+
   func windowWillClose(_ notification: Notification) {
     closed(self)
   }

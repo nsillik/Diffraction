@@ -219,6 +219,61 @@ import Testing
     #expect(view.layout.top(of: 100) - scrollView.visibleTop == offset)
   }
 
+  /// A note adds a thread above the first file while the reader is anywhere in the diff (issue #76).
+  @Test(arguments: [0, 100]) func aReviewThreadAddedWhileReadingLeavesTheRowsWhereTheyAre(row: Int) {
+    let (model, scrollView, _, provider) = makeView(DiffViewTests.document(lines: 300))
+    defer { withExtendedLifetime(provider) {} }
+    let view = scrollView.diffView
+    scrollView.scroll(toVisibleTop: view.layout.top(of: row), forCommand: false)
+    let offset = view.layout.top(of: row) - scrollView.visibleTop
+
+    model.setAttachments([InlineAttachment(id: "t", placement: .top)], keepingPlace: true)
+    #expect(view.layout.top(of: 0) > 0)
+    #expect(view.layout.top(of: row) - scrollView.visibleTop == offset)
+
+    model.setAttachments([], keepingPlace: true)
+    #expect(view.layout.top(of: row) - scrollView.visibleTop == offset)
+  }
+
+  /// A diff that appears while the reader types, such as the changes since a round, leaves them the keys.
+  @Test(arguments: [true, false]) func aNewDiffTakesTheKeysUnlessTextIsBeingTyped(typing: Bool) async {
+    let (model, scrollView, window, _) = makeView()
+    defer { withExtendedLifetime(model) {} }
+    let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 20))
+    let content = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 500))
+    window.contentView = content
+    content.addSubview(field)
+    let added = DiffScrollView(model: scrollView.model)
+    field.isEditable = typing
+    window.makeFirstResponder(field)
+    content.addSubview(added)
+    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    #expect((window.firstResponder === field) == typing)
+  }
+
+  @Test func reviewThreadsThereFromTheStartShowAboveTheFirstFile() {
+    let (model, scrollView, _, provider) = makeView(DiffViewTests.document(lines: 300))
+    defer { withExtendedLifetime(provider) {} }
+    model.setAttachments([InlineAttachment(id: "t", placement: .top)])
+    #expect(scrollView.diffView.layout.top(of: 0) > 0)
+    #expect(scrollView.visibleTop == 0)
+  }
+
+  @Test func shiftCCommentsOnTheReviewAndCOnTheLine() {
+    let (model, scrollView, _, _) = makeView()
+    var requests: [CommentRequest] = []
+    model.commentRequested = { requests.append($0) }
+    model.click(row: 3, side: .new)
+    scrollView.diffView.insertText("C")
+    scrollView.diffView.insertText("c")
+    #expect(requests.map(\.target) == [.review, .lines(path: "a.swift", side: .new, lines: 6...6)])
+
+    // A commit's diff takes no comments, and says so at the cursor instead.
+    model.commentPolicy = .nothing(reason: "Not here")
+    #expect(model.commentOnReview())
+    #expect(requests.count == 2)
+  }
+
   @Test func commentRequestsFromTheCursorAndSelections() {
     let (model, _, _, _) = makeView()
     var requests: [CommentRequest] = []

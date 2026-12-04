@@ -33,7 +33,12 @@ final class ComparisonWindowModel {
   let sidebar = SidebarModel()
   /// The comparison's review, once the repository is known.
   private(set) var review: WindowReviewModel?
-  var isInspectorPresented = false
+  var isInspectorPresented = false {
+    didSet {
+      // Closed from the note field, the inspector would leave the keys with nothing.
+      if !isInspectorPresented { review?.note.leaveField() }
+    }
+  }
   /// What is wrong with live updates, if anything.
   private(set) var liveUpdatesProblem: LiveUpdatesProblem?
   /// "Changes since my review", while it is shown in place of the review's diff.
@@ -255,6 +260,15 @@ final class ComparisonWindowModel {
     isInspectorPresented.toggle()
   }
 
+  /// Why the review takes no comments now, or nil if it does, for the inspector's note field and Review › Comment
+  /// on Review. A review comment belongs to the review, so the changes since a round take one even as they load.
+  var noteRestriction: String? {
+    guard diff != nil else { return "You can comment once the diff has loaded." }
+    let policy = commitDiff == nil ? activeDiff?.commentPolicy : CommitDiffModel.commentPolicy
+    if case let .nothing(reason)? = policy { return reason }
+    return nil
+  }
+
   // MARK: Changes since my review
 
   /// Whether a round has been sent, so there is something to compare with.
@@ -431,13 +445,22 @@ final class ComparisonWindowModel {
   /// without it. Cancel takes the reader to the first unsaved comment.
   private func mayLeaveOutUnsavedComments(_ action: UnsavedCommentsPrompt.Action) async -> Bool {
     guard !isAskingAboutUnsavedComments else { return false }
-    let unsaved = unsavedComments
+    // Closing a window loses only its own text.
+    let unsaved = action == .close ? review?.unsavedComments ?? [] : unsavedComments
     guard !unsaved.isEmpty else { return true }
     isAskingAboutUnsavedComments = true
     defer { isAskingAboutUnsavedComments = false }
     let proceeds = await confirmUnsavedComments(UnsavedCommentsPrompt(action: action, comments: unsaved))
     if !proceeds { unsaved.first?.reveal() }
     return proceeds
+  }
+
+  /// Whether the window can close without asking: nothing typed in it would be lost.
+  var canCloseWithoutAsking: Bool { review?.unsavedComments.isEmpty ?? true }
+
+  /// Whether the window may close: the reader chose to lose the text it holds (issue #76).
+  func mayClose() async -> Bool {
+    await mayLeaveOutUnsavedComments(.close)
   }
 
   /// Whether Approve can be chosen: the review allows it, and its diff has loaded. With no review yet, the diff
@@ -547,6 +570,13 @@ final class ComparisonWindowModel {
           review.sessionLaunched(launchSession)
           self.launchSession = nil
         }
+        review.showNoteField = { [weak self] in
+          guard let self else { return }
+          // The field is off while a commit shows, so an unsaved note is reached by leaving the commit.
+          if commitDiff != nil { commitSelected(nil) }
+          isInspectorPresented = true
+        }
+        review.focusDiffOnScreen = { [weak self] in self?.activeDiff?.focusDiff() }
         review.baseChanged = { [weak self] base in
           guard let self else { return }
           Task { await self.pin(base) }

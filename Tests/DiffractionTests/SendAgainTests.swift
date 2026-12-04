@@ -37,10 +37,8 @@ extension WindowReviewModelTests {
     #expect(button(review).help.hasPrefix("Sent, and waiting for the agent."))
 
     // A new draft is something new.
-    review.commentOnReview()
-    let composer = try #require(review.composers.first)
-    composer.text = "Also update the docs."
-    await composer.submitTapped()
+    review.note.text = "Also update the docs."
+    await review.note.submitTapped()
     await waitUntil { review.threads.count == 2 }
     #expect(review.canSend)
     #expect(!review.isWaitingForAgent)
@@ -139,10 +137,8 @@ extension WindowReviewModelTests {
   @Test func answeredAndWaitingThreadsAreBothSaid() async throws {
     let (review, observer) = try await reviewWithADraft()
     defer { observer.cancel() }
-    review.commentOnReview()
-    let composer = try #require(review.composers.first)
-    composer.text = "Also update the docs."
-    await composer.submitTapped()
+    review.note.text = "Also update the docs."
+    await review.note.submitTapped()
     await waitUntil { review.threads.count == 2 }
     await review.sendToAgent { "abc" }
     await waitUntil { review.isWaitingForAgent }
@@ -234,10 +230,8 @@ extension WindowReviewModelTests {
     }
     var copied: [String] = []
     review.copyPrompt = { copied.append($0) }
-    review.commentOnReview()
-    let composer = try #require(review.composers.first)
-    composer.text = "Looks good, commit and open the PR."
-    await composer.submitTapped()
+    review.note.text = "Looks good, commit and open the PR."
+    await review.note.submitTapped()
     await waitUntil { review.threads.count == 1 && review.canApprove }
     await review.sendToAgent(.approval) { "abc" }
     await waitUntil { review.isWaitingForAgent }

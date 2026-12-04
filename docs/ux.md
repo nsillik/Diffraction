@@ -75,7 +75,7 @@ The user found the diff hard to read at its fixed size, so its font and size can
 - A change applies at once to every open window. The line being read stays where it was on screen: the cursor's line if it is on screen, and otherwise the line just below the sticky header. It stays there while comment threads take their new size, and an open composer stays below its line.
 - The space between lines grows with the size, so large text is as easy to read as the default.
 - Everything in the diff scales with the size: the text, line numbers, row heights, the gutter and its `+` and `−` marks, file headers and the sticky header, collapsed rows and their buttons, notices, and word and search highlights.
-- Comment threads and the composer follow the diff's size, inline and when a thread is opened in the inspector. Their buttons become regular-sized from 18 points.
+- Comment threads, the composer, and the inspector's note field follow the diff's size, inline and when a thread is opened in the inspector. Their buttons become regular-sized from 18 points.
 - The sidebar, the toolbar, the find bar, the banners, and the inspector's list follow the system's text size.
 - Only fixed-pitch fonts are offered, because the diff places ASCII text by the width of one character. A chosen font that is later uninstalled falls back to SF Mono, and Settings says it is not installed.
 
@@ -219,7 +219,7 @@ How milestone 2 builds them:
 - The `+` covers the change mark of the line under the pointer, on the side under it, while the window is key.
 - A click on a line number, or the change mark beside it, starts a comment on that line and moves the cursor there. A click on the text still places the cursor and selects.
 - `c` comments on the cursor's line, or on the lines of a `v` range or a selection. A range stays on one side and in one file.
-- **Review › Comment on Line** (⌥⌘C) does what `c` does. **Comment on File** (⇧⌥⌘C) comments on the file the cursor is in. **Comment on Review** opens a composer above the first file.
+- **Review › Comment on Line** (⌥⌘C) does what `c` does. **Comment on File** (⇧⌥⌘C) comments on the file the cursor is in. **Comment on Review** (⌃⌥⌘C), or `C` in the diff, puts the keys in the inspector's note field, and opens the inspector if it is closed (see [Inspector](#inspector), issue #76).
 - Each file header, including the sticky one, has a comment button for the whole file.
 - In a composer, Return adds a line, ⌘↩ saves, and Escape closes it and keeps the text for next time. Cancel discards the text. Saving returns the keys to the diff.
 - The comment field has no Writing Tools. The system floats a Writing Tools button beside a text field, and it stayed behind when a thread moved as rows above it grew.
@@ -231,7 +231,7 @@ The user decided that the changes since a round take comments on their new side 
 - **Changes since my review.** The new side is the code now, the same version as the review's new side. A comment there anchors to the review's diff, on the same file and line, and shows in both views. Threads on the new side, file threads, and review threads show in both too; threads on the old side show only in the review, whose old side is the base.
 - The old side there is the round's snapshot. The old side of an unchanged line is the same text as its new side, so `c` or a click there comments on the new side. A line removed since the round cannot take a comment. On hover the gutter shows a dimmed button whose tooltip says why, and `c`, a click on the line number, or that button says so in a popover at the line: "Removed since round 2, so it cannot be commented on. Comment on the lines that replaced it." VoiceOver hears it too.
 - A file the review's diff no longer shows, such as one the agent reverted to the base since the round, is still in the changes since, but the review has nowhere to put a comment on it. Its lines and the file itself refuse a comment the same way, with "B.swift now matches the review's base, so it is not in the review and cannot be commented on. Comment on the review instead.", and its header has no comment button.
-- File and review comments work there as in the review, and a review comment's composer opens in the view the reader is in.
+- File and review comments work there as in the review. A review comment belongs to the review, not the view, so the note field works the same.
 - **A commit's diff,** from per-commit stepping, takes no comments. A commit's new side is usually not the code now, so a comment there could not keep its place. The same hover, `c`, and click say: "Comments belong to the whole range, not one commit. Choose All Changes (⌃⌘0) to comment."
 
 The draft review's comment count shows in the toolbar or inspector. In milestone 2 it shows in the sidebar's footer, with any reason comments are unavailable, and at the top of the inspector.
@@ -239,13 +239,19 @@ The draft review's comment count shows in the toolbar or inspector. In milestone
 ## Inspector
 
 - The inspector lists the review's threads in sections by status: Open, Addressed, and Resolved, in the order they were written.
-- Its top says how many threads there are, how many are open, drafts, and outdated, whether the latest round approved the changes, and has a Comment on Review button.
+- Its top says how many threads there are, how many are open, drafts, and outdated, whether the latest round approved the changes, and has a Comment on Review button, which puts the keys in the note field.
 - Each row shows the thread's id, where it points now, its Draft and anchor badges, the first line of its text, and its reply count.
 - Clicking a row scrolls the diff to the thread and expands it.
 - An outdated thread has no place in the diff, so clicking it opens it in the inspector instead, with the lines it was written on.
 - A file comment is outdated while its file is not in the diff, such as after an untracked file is deleted or a change is reverted (issue #77). It returns below the file's header when the file comes back, and follows a rename that the diff shows.
 - A thread that re-anchoring ran out of time for shows Not Placed Yet, and opens in the inspector the same way, until the next refresh places it (issue #62).
 - With no threads, the inspector says how to start a comment.
+- The bottom of the inspector always has a field, "Note to agent…", which adds review comments (issue #76).
+  - It starts one line tall, grows with its text up to six lines, and then scrolls.
+  - ⌘↩ saves the text as a draft review comment and clears the field, which keeps the keys for the next note. Return adds a line. Escape gives the keys back to the diff and keeps the text.
+  - The draft shows in the Open section and above the first file. The rows on screen stay where they are, unless the whole diff fits in the window.
+  - Text in the field is an unsaved comment. It survives the inspector closing, and sending, approving, or closing the window warns about it.
+  - While the review takes no comments, such as while a commit shows, the field is disabled and says why.
 - Below the threads, the inspector lists the review's rounds, newest first: when each was sent, its new comments, how it reached the agent, who picked it up, and what its snapshot could not keep. An approval is labelled Approved.
 
 ## Keyboard
@@ -261,6 +267,7 @@ The draft review's comment count shows in the toolbar or inspector. In milestone
 | `j` / `k` | Move the current line down or up. |
 | `v` | Start a line range from the current line, for multi-line comments. |
 | `c` | Comment on the current line or range. |
+| `C` | Comment on the review, in the inspector's note field. |
 | `/` | Start a search: put the keys in the search field. |
 | `n` / `N` | Jump to the next or previous search match. |
 
@@ -289,6 +296,9 @@ Shift-arrow extends a range in standard mode.
 | Previous Change | ⌥⌘↑ |
 | Next File | ⌃⌘↓ |
 | Previous File | ⌃⌘↑ |
+| Comment on Line | ⌥⌘C |
+| Comment on File | ⇧⌥⌘C |
+| Comment on Review | ⌃⌥⌘C |
 
 - A change is a run of changed rows, or a notice, which stands for a whole file.
 - Previous Change and Previous File go to the start of the current change or file first.

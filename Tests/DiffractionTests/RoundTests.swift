@@ -51,10 +51,8 @@ extension WindowReviewModelTests {
     }
     defer { observer.cancel() }
     review.copyPrompt = { _ in }
-    review.commentOnReview()
-    let composer = try #require(review.composers.first)
-    composer.text = "Hi"
-    await composer.submitTapped()
+    review.note.text = "Hi"
+    await review.note.submitTapped()
     await waitUntil { review.canSend }
 
     await review.sendToAgent(headCommit: { nil })

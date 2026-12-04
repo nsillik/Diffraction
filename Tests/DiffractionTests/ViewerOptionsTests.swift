@@ -241,12 +241,12 @@ extension LiveRefreshTests {
   }
 
   /// A range's commits step one at a time, and All Changes goes back.
-  @Test func stepsThroughARangesCommits() async {
+  @Test func stepsThroughARangesCommits() async throws {
     let repository = repository
     let first = CommitSummary(id: ObjectID(String(repeating: "1", count: 40)), subject: "First", author: "A", date: .now)
     let second = CommitSummary(id: ObjectID(String(repeating: "2", count: 40)), subject: "Second", author: "B", date: .now)
     let loaded = LockIsolated<[Comparison]>([])
-    await withDependencies {
+    try await withDependencies {
       $0.git = GitClient(
         locateRepository: { _ in repository }, changedFiles: { _, _ in [] }, commits: { _, _ in [first, second] })
       $0.diff = DiffClient(
@@ -263,12 +263,16 @@ extension LiveRefreshTests {
       await model.load()
       await eventually("the commits are listed") { model.commits.count == 2 }
       #expect(!model.canGoToPreviousCommit)
+      #expect(model.noteRestriction == nil)
 
       model.nextCommit()
       #expect(model.commitDiff?.commit == first)
+      // The note field is off from the start, with the reason the diff gives (issue #76).
+      #expect(model.noteRestriction?.contains("Choose All Changes") == true)
       await eventually("the commit loads") { model.commitDiff?.diff != nil }
       #expect(model.activeDiff === model.commitDiff?.diff)
       #expect(model.activeDiff?.allowsComments == false)
+      #expect(model.noteRestriction?.contains("Choose All Changes") == true)
       #expect(loaded.value.last == .revision(first.id.rawValue))
       #expect(model.subtitle.hasPrefix("Commit 1111111"))
 
@@ -283,6 +287,17 @@ extension LiveRefreshTests {
       model.previousCommit()
       #expect(model.commitDiff == nil)
       #expect(model.activeDiff === model.diff)
+      #expect(model.noteRestriction == nil)
+
+      // Cancel in the warning about unsaved comments leaves the commit, where the note field is off.
+      model.nextCommit()
+      let review = try #require(model.review)
+      review.note.text = "Half a note"
+      try #require(review.unsavedComments.first).reveal()
+      #expect(model.commitDiff == nil)
+      #expect(model.noteRestriction == nil)
+      #expect(model.isInspectorPresented)
+      #expect(review.note.focusRequest == 1)
     }
   }
 

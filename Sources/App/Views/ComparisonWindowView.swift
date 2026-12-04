@@ -48,6 +48,7 @@ struct ComparisonWindowView: View {
             agentStatus: review.agentStatus, sessionName: review.review == nil ? nil : review.targetDescription,
             // A thread opened in the inspector follows the diff's text size; the list follows the system's.
             threadTextScale: DiffFont(size: CGFloat(diffTextSize)).scale,
+            note: review.note, noteRestriction: model.noteRestriction,
             select: { thread in
               // Threads sit in the review's diff, so reading one leaves the changes since the round.
               model.showWholeReview()

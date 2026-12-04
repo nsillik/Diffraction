@@ -5,9 +5,12 @@ import Git
 extension DiffViewModel {
   /// Shows these attachments among the rows. Views of attachments that remain are kept, so their focus and
   /// text survive.
-  public func setAttachments(_ attachments: [InlineAttachment]) {
+  ///
+  /// With `keepingPlace`, the rows on screen stay where they are when views above the first file come or go.
+  public func setAttachments(_ attachments: [InlineAttachment], keepingPlace: Bool = false) {
     guard attachments != self.attachments else { return }
     self.attachments = attachments
+    attachmentsKeepPlace = keepingPlace
     view?.modelDidChangeAttachments()
   }
 
@@ -79,6 +82,19 @@ extension DiffViewModel {
     case let .request(request): commentRequested?(request)
     case let .unavailable(reason): view?.modelExplainsNoComment(reason, row: cursor.row, side: cursor.side)
     }
+    return true
+  }
+
+  /// Asks to comment on the whole review, as `C` does. A diff that takes no comments says why at the cursor.
+  /// Returns false if nothing could be done.
+  func commentOnReview() -> Bool {
+    if case let .nothing(reason) = commentPolicy {
+      guard let cursor else { return false }
+      view?.modelExplainsNoComment(reason, row: cursor.row, side: cursor.side)
+      return true
+    }
+    guard let commentRequested else { return false }
+    commentRequested(CommentRequest(target: .review, fileIndex: nil))
     return true
   }
 

@@ -191,6 +191,25 @@ final class CommentTextView: NSTextView {
     return ceil(max(used, line) + Self.inset.height * 2)
   }
 
+  /// The height for a width, up to a number of lines. Text past them scrolls.
+  func height(forWidth width: CGFloat, maximumLines: Int) -> CGFloat {
+    let full = height(forWidth: width)
+    // Measuring sets the width the text wraps at, so it is put back to the view's own.
+    if bounds.width > 0, bounds.width != width { _ = height(forWidth: bounds.width) }
+    let line = layoutManager?.defaultLineHeight(for: font ?? .systemFont(ofSize: fontSize)) ?? fontSize
+    return min(full, ceil(line * CGFloat(maximumLines) + Self.inset.height * 2))
+  }
+
+  /// Replaces the text from outside, such as clearing a saved note. Undo would otherwise reach into text that is
+  /// gone.
+  func replaceText(_ text: String) {
+    string = text
+    undoManager?.removeAllActions(withTarget: self)
+    if let textStorage { undoManager?.removeAllActions(withTarget: textStorage) }
+    needsDisplay = true
+    enclosingScrollView?.invalidateIntrinsicContentSize()
+  }
+
   override var intrinsicContentSize: NSSize {
     NSSize(width: NSView.noIntrinsicMetric, height: height(forWidth: bounds.width))
   }

@@ -109,10 +109,8 @@ extension WindowReviewModelTests {
     }
     var copied: [String] = []
     review.copyPrompt = { copied.append($0) }
-    review.commentOnReview()
-    let composer = try #require(review.composers.first)
-    composer.text = "Looks good, commit and open the PR."
-    await composer.submitTapped()
+    review.note.text = "Looks good, commit and open the PR."
+    await review.note.submitTapped()
     await waitUntil { review.threads.count == 1 }
     // A review comment is feedback for Send, and can also go with an approval as its note.
     #expect(review.hasFeedback)

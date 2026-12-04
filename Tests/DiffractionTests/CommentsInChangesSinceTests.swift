@@ -44,7 +44,7 @@ extension WindowReviewModelTests {
     #expect(diff === review)
   }
 
-  @Test func aReviewCommentOpensInTheChangesSinceWhileTheyShow() async throws {
+  @Test func aNoteShowsInTheChangesSinceToo() async throws {
     sessions.live.setValue([])
     let (review, observer) = try await reviewWithADraft()
     defer { observer.cancel() }
@@ -54,10 +54,14 @@ extension WindowReviewModelTests {
     withTestDependencies { since.reload(review: review) }
     await waitUntil { since.diff != nil && !since.isLoading }
 
-    review.commentOnReview()
+    let changes = try #require(since.diff)
+    let before = review.threads.count
+    review.note.text = "Run the formatter."
+    await review.note.submitTapped()
+    await waitUntil { review.threads.count == before + 1 }
 
-    let composer = try #require(review.composers.first)
-    #expect(since.diff?.attachments.contains(InlineAttachment(id: WindowReviewModel.attachmentID(composer), placement: .top)) == true)
+    let thread = try #require(review.threads.last)
+    #expect(changes.attachments.contains(InlineAttachment(id: WindowReviewModel.attachmentID(thread), placement: .top)))
   }
 
   @Test func aCommitsDiffSaysWhyItTakesNoComments() {

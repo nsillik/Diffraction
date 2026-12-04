@@ -439,10 +439,11 @@ The comment store and CLI are the same for all three targets.
 - While a send is in flight the button is disabled, so a double press cannot make an empty second round.
 - Typed comments that are not saved are not drafts, so a send would leave them out. Every send and approval asks first: the toolbar's button, ⌥⌘S, Send Again, Approve With Note, and Approve Without Notifying (issue #61).
   - Mark as Reviewed asks too, with **Mark Anyway** (issue #63).
-  - Unsaved means a new comment's composer with text, a reply with text, an edit whose text differs from the comment, or text kept from a composer closed with Escape. Those of other windows on the same review count too.
+  - Unsaved means a new comment's composer with text, text in the inspector's note field, a reply with text, an edit whose text differs from the comment, or text kept from a composer closed with Escape. Those of other windows on the same review count too.
   - A sheet on the window says how many and where, one a line, such as "A reply in c4" and "A new comment on Foo.swift, line 12". It offers **Send Anyway** (or **Approve Anyway**) and **Cancel**, the default, so Return and Escape never send.
   - Going ahead keeps their text where it is. Cancel scrolls to the first and puts the keys in it, and a closed comment's composer opens again with its text.
   - Empty composers and unchanged edits do not count, so most sends ask nothing.
+  - Closing a window that holds unsaved comments asks too, with **Close Anyway**, which discards their text (issue #76).
 - The prompt above is then copied, with the review's id and its number of open sent comments. `AgentPrompt` in the review store builds it.
 - The sidebar's footer says which round was sent and that the prompt is on the clipboard.
 - In a real run, Haiku given the copied prompt read the review over MCP, made the change, and replied, with no further prompting.

@@ -27,6 +27,12 @@ final class WindowReviewModel {
   private(set) var threads: [ThreadModel] = []
   /// New comments being written, in the order they were started.
   private(set) var composers: [ComposerModel] = []
+  /// The note being written at the bottom of the inspector, which becomes a review comment (issue #76).
+  let note = ComposerModel(target: .review, actions: nil)
+  /// Opens the inspector, where the note field is, with the field on. The window provides it.
+  @ObservationIgnored var showNoteField: (() -> Void)?
+  /// Gives the keys to whichever diff is on screen, a commit's too. The window provides it.
+  @ObservationIgnored var focusDiffOnScreen: (() -> Void)?
   /// Why comments are unavailable, if the store could not be opened or read.
   private(set) var problem: String?
   /// What the last "Send to agent" did, or why it failed.
@@ -158,6 +164,7 @@ final class WindowReviewModel {
 
   init(key: ReviewKey) {
     self.key = key
+    note.actions = self
   }
 
   /// Shows this review's threads in a diff, and takes its comment requests.
@@ -280,6 +287,10 @@ final class WindowReviewModel {
   /// `source` is the diff the request came from: the review's, or the changes since a round. A line comment
   /// keeps the text it was started on, from that diff.
   func commentRequested(_ request: CommentRequest, from source: DiffViewModel? = nil) {
+    if request.target == .review {
+      commentOnReview()
+      return
+    }
     let source = source ?? diff
     let target: ComposerModel.Target =
       switch request.target {
@@ -1054,6 +1065,10 @@ final class WindowReviewModel {
           composer.requestFocus()
         })
     }
+    // A note being saved has left its field, and is not a draft yet.
+    if note.hasUnsavedText || note.isSaving {
+      unsaved.append(UnsavedComment(kind: .new, description: "a note in the inspector") { [weak self] in self?.commentOnReview() })
+    }
     for thread in threads {
       if thread.hasUnsavedEdit {
         unsaved.append(UnsavedComment(kind: .edit, description: "an edit of \(thread.id)") { [weak self, weak thread] in
@@ -1119,10 +1134,11 @@ final class WindowReviewModel {
     commentRequested(CommentRequest(target: request, fileIndex: fileIndex), from: source)
   }
 
-  /// Starts a comment on the whole review.
+  /// Starts a comment on the whole review: puts the keys in the inspector's note field, opening the inspector if
+  /// it is closed. The diff stays where it is (issue #76).
   func commentOnReview() {
-    // The changes since a round are attached only while they show, so the composer opens where the reader is.
-    commentRequested(CommentRequest(target: .review, fileIndex: nil), from: changesSinceDiff ?? diff)
+    showNoteField?()
+    note.requestFocus()
   }
 
   // MARK: Attachments
@@ -1140,7 +1156,9 @@ final class WindowReviewModel {
     for composer in composers {
       attachments.append(InlineAttachment(id: Self.attachmentID(composer), placement: placement(of: composer)))
     }
-    diff?.setAttachments(attachments)
+    // Threads already there when the window opens show above the first file. One added later, such as from the
+    // note field, leaves the diff where the reader has it.
+    diff?.setAttachments(attachments, keepingPlace: hasLoaded)
     let renamedPaths = Dictionary(
       uniqueKeysWithValues: threads.filter { $0.comment.scope == .file }.map { (Self.attachmentID($0), $0.anchor?.path) })
     // The changes since a round have the review's new side, but their old side is the round's, not the base.
@@ -1150,7 +1168,7 @@ final class WindowReviewModel {
         var attachment = attachment
         attachment.renamedPath = renamedPaths[attachment.id] ?? nil
         return attachment
-      })
+      }, keepingPlace: hasLoaded)
   }
 
   /// Works out whether each file comment's file is in the diff on screen, following a rename. One whose file is
@@ -1546,6 +1564,10 @@ extension WindowReviewModel: InlineAttachmentProvider {
 extension WindowReviewModel: ReviewActions {
   func submit(_ composer: ComposerModel) async throws {
     guard let diff else { return }
+    if composer === note {
+      try await submitNote(base: diff.document.comparison.base.id)
+      return
+    }
     let store = try await connection.store()
     let anchor: CommentAnchor
     switch composer.target {
@@ -1560,12 +1582,7 @@ extension WindowReviewModel: ReviewActions {
       }
       anchor = .lines(path: path, side: side, lines: lines, content: content)
     }
-    let review: Review
-    if let existing = self.review {
-      review = existing
-    } else {
-      review = try await store.startReview(for: key, base: diff.document.comparison.base.id, launchedBy: launchSession)
-    }
+    let review = try await openReview(in: store, base: diff.document.comparison.base.id)
     let comment = try await store.addComment(anchor, body: composer.text, to: review)
     composerContents[composer.id] = nil
     unsavedText[composer.target] = nil
@@ -1579,9 +1596,34 @@ extension WindowReviewModel: ReviewActions {
     focusDiffs()
   }
 
+  /// Saves the note as a review comment. Its text leaves the field at once, so the next note can be typed while this
+  /// one is saved, and comes back if it cannot be saved. The field keeps the keys.
+  private func submitNote(base: ObjectID) async throws {
+    let body = note.text
+    note.replaceText("")
+    do {
+      let store = try await connection.store()
+      _ = try await store.addComment(.review, body: body, to: openReview(in: store, base: base))
+    } catch {
+      note.replaceText(note.text.isEmpty ? body : body + "\n" + note.text)
+      throw error
+    }
+  }
+
+  /// The comparison's review, started if this is its first comment.
+  private func openReview(in store: ReviewStore, base: ObjectID) async throws -> Review {
+    if let review { return review }
+    return try await store.startReview(for: key, base: base, launchedBy: launchSession)
+  }
+
   /// Closes a composer. With `keepingText`, as after Escape, its text comes back when the same comment is
   /// started again.
   func close(_ composer: ComposerModel, keepingText: Bool) {
+    // The note field is always there, so Escape only leaves it.
+    if composer === note {
+      if let focusDiffOnScreen { focusDiffOnScreen() } else { focusDiffs() }
+      return
+    }
     composers.removeAll { $0.id == composer.id }
     composerContents[composer.id] = nil
     let text = composer.text

@@ -39,10 +39,10 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `next-commit`, `previous-commit` | Steps through a range's commits, as ⌃⌘] and ⌃⌘[ do. |
 /// | `search:text`, `find-next`, `find-previous` | Searches the diff, as typing in the search field does, and steps through the matches. |
 /// | `filter:text`, `filter-type:swift`, `viewed`, `tree:on`, `tree:off` | Filters the sidebar by name or type, marks the current file viewed, or switches the full-depth tree (which writes the preference). |
-/// | `inspector`, `comment-review`, `send`, `send-again`, `approve`, `approve:quiet`, `primary` | Toggles the inspector, starts a review comment, sends the review, sends the latest round's prompt again, approves it (without notifying, with `quiet`), or presses the toolbar's prominent button, without the menu, which needs a key window. |
+/// | `inspector`, `comment-review`, `send`, `send-again`, `approve`, `approve:quiet`, `primary` | Toggles the inspector, puts the keys in the note field, sends the review, sends the latest round's prompt again, approves it (without notifying, with `quiet`), or presses the toolbar's prominent button, without the menu, which needs a key window. |
 /// | `reply:c1:text` | Replies in a thread as the user, as its reply field does. |
 /// | `sessions` | Opens the session sheet, as the toolbar's session button does. |
-/// | `state:/path.txt` | Writes what the sidebar's footer and the session button say about sending. |
+/// | `state:/path.txt` | Writes what the sidebar's footer and the session button say about sending, and where the keys, the cursor, and the diff's scroll position are. |
 /// | `text:/path.txt` | Writes each file's text and highlighting state, one line per file. |
 /// | `since` | Shows the changes since the latest round, or the whole review again, as ⌥⌘R does. |
 /// | `unsaved:cancel:/path.png`, `unsaved:anyway:/path.png` | Answers the next warning about unsaved comments (issue #61) after rendering its sheet to the path, which may be left out. The warning shows as a real sheet. Put it before the step that sends. |
@@ -57,6 +57,7 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 /// | `ax:/path.txt` | Writes the window's accessibility tree, as assistive apps would read it. |
 /// | `run:command` | Runs a shell command and waits for it, such as an edit for live refresh to pick up. |
 /// | `stall:3` | Blocks the main thread for that many seconds, to see the watchdog's fault in the log. |
+/// | `close` | Closes the window, as its close button does. |
 /// | `quit` | Quits. |
 @MainActor
 enum DevelopmentDriver {
@@ -173,6 +174,7 @@ enum DevelopmentDriver {
       case "ax": writeAccessibilityTree(of: window, to: argument)
       case "run": runShell(argument)
       case "stall": blockMainThread(seconds: Double(argument) ?? 3)
+      case "close": window.performClose(nil)
       case "quit": NSApp.terminate(nil)
       default: logger.error("Unknown step \(step, privacy: .public)")
       }
@@ -226,7 +228,16 @@ enum DevelopmentDriver {
       "Agent status: \(review.agentStatus ?? "none")",
       "App active: \(NSApp.isActive), window key: \(NSApp.keyWindow != nil)",
       "Mouse in window, from the top left: \(mouseInWindow())",
+      "Cursor: \(model.activeDiff?.cursor.map { "row \($0.row), \($0.side)" } ?? "none")",
+      "Note: \(review.note.text.debugDescription)",
     ]
+    for window in NSApp.windows where window.isVisible {
+      guard let responder = window.firstResponder else { continue }
+      lines.append("Keys: \(type(of: responder))")
+      if let diff = (responder as? NSView)?.enclosingScrollView as? DiffScrollView {
+        lines.append("Diff scrolled to: \(diff.contentView.bounds.minY), document height \(diff.documentView?.frame.height ?? 0)")
+      }
+    }
     for other in NSApp.windows where other.isVisible {
       lines.append("Window: \(other.className) \(Int(other.frame.minX)),\(Int(other.frame.minY)) \(Int(other.frame.width))x\(Int(other.frame.height)) level \(other.level.rawValue)")
     }
@@ -529,7 +540,8 @@ enum DevelopmentDriver {
       rootView: ReviewInspector(
         threads: review.threads, rounds: review.roundSummaries, problem: review.problem,
         agentStatus: review.agentStatus, sessionName: review.review == nil ? nil : review.targetDescription,
-        threadTextScale: DiffFont.current.scale, select: { _ in }, commentOnReview: {}
+        threadTextScale: DiffFont.current.scale, note: review.note, noteRestriction: model.noteRestriction,
+        select: { _ in }, commentOnReview: {}
       )
       .frame(width: 300, height: 700))
     let window = NSWindow(

@@ -937,6 +937,7 @@ extension DiffDocumentView: NSMenuItemValidation {
     case "l": model.switchSide(to: .new)
     case "v": model.toggleLineRange()
     case "c": if !model.commentAtCursor() { NSSound.beep() }
+    case "C": if !model.commentOnReview() { NSSound.beep() }
     case "/": if let searchRequested = model.searchRequested { searchRequested() } else { NSSound.beep() }
     case "n": if model.canStepThroughMatches { model.nextMatch() } else { NSSound.beep() }
     case "N": if model.canStepThroughMatches { model.previousMatch() } else { NSSound.beep() }
