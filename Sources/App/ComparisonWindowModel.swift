@@ -68,7 +68,11 @@ final class ComparisonWindowModel {
   private(set) var ignoresWhitespace = false
   /// The search field's text. The active diff searches for it (see docs/ux.md, "Search").
   var searchText = "" {
-    didSet { activeDiff?.search(searchText) }
+    didSet {
+      // The changes since may have no diff yet, while they are compared.
+      changesSince?.searchText = searchText
+      activeDiff?.search(searchText)
+    }
   }
   /// Whether the search field has the keys, or has been asked to take them.
   var isSearchFieldFocused = false
@@ -204,7 +208,7 @@ final class ComparisonWindowModel {
       return "Commit \(commitDiff.commit.id.short) of \(comparison.title)"
     }
     if let changesSince {
-      return "Changes since round \(changesSince.round.number)"
+      return "Changes since \(changesSince.point.name)"
     }
     switch comparison {
     case .workingTree:
@@ -335,6 +339,10 @@ final class ComparisonWindowModel {
     // An image opened from the changes since follows each comparison, as one from the review's diff follows
     // each refresh.
     model.documentReplaced = { [weak self] in self?.imageDiffMayHaveChanged() }
+    model.pointReplaced = { [weak self] in
+      // An image of a commit step is not from the changes since.
+      if self?.commitDiff == nil { self?.imageDiff = nil }
+    }
     if restoring {
       model.firstLoadProblem = { [weak self, weak model] problem in
         guard let self, let model, self.changesSince === model else { return }
@@ -344,6 +352,7 @@ final class ComparisonWindowModel {
     }
     changesSince = model
     model.reload(review: review)
+    listChangesSinceCommits()
     return true
   }
 
@@ -375,6 +384,7 @@ final class ComparisonWindowModel {
   private func changesSinceMayHaveChanged() {
     guard let changesSince, let review else { return }
     changesSince.reload(review: review)
+    listChangesSinceCommits()
   }
 
   /// The Claude Code session that ran `diffraction` for this window, from a redeemed handoff token. The
@@ -587,6 +597,7 @@ final class ComparisonWindowModel {
         }
         review.snapshotApplied = { [weak self] in
           self?.restoreChangesSinceIfRemembered()
+          self?.changesSinceRoundsMayHaveChanged()
           // The review's base is known once the store answers, so the check waits for it too (issue #60).
           self?.checkBaseMoved()
         }

@@ -280,11 +280,16 @@ struct DiffractionCommands: Commands {
       .keyboardShortcut("v", modifiers: [.command, .option])
       .disabled(viewed == nil || model?.review == nil)
       Divider()
-      Button(model?.changesSince == nil ? "Show Changes Since Last Round" : "Show Whole Review") {
+      Button(model?.changesSince == nil ? "Show Changes Since \(model?.changesSinceName ?? "Last Round")" : "Show Whole Review") {
         model?.changesSinceToggled()
       }
       .keyboardShortcut("r", modifiers: [.command, .option])
       .disabled(model?.canShowChangesSince != true)
+      // The banner's menu, where the keyboard always reaches it (issue #74).
+      Menu("Count Changes From") {
+        if let model { ChangesSinceMenuItems(model: model) }
+      }
+      .disabled(model?.changesSince == nil)
       Divider()
       // ⌥⌘S does what the toolbar's prominent button does, and decides when chosen, since this menu can be
       // stale between key presses.

@@ -3,16 +3,43 @@ import Foundation
 import Git
 import IssueReporting
 
-/// What "changes since my review" compares: a sent round's snapshot, and the diff on screen now.
+/// What the changes since are counted from: a round's snapshot, or a commit (issue #74).
+public enum ChangesSincePoint: Sendable, Hashable, Identifiable {
+  /// The round must have a snapshot.
+  case round(Round)
+  case commit(CommitSummary)
+
+  public enum ID: Sendable, Hashable {
+    case round(RoundID)
+    case commit(ObjectID)
+  }
+
+  /// Which point it is, whatever else about the round has changed, such as its delivery.
+  public var id: ID {
+    switch self {
+    case let .round(round): .round(round.id)
+    case let .commit(commit): .commit(commit.id)
+    }
+  }
+
+  public var round: Round? {
+    if case let .round(round) = self { round } else { nil }
+  }
+
+  public var commit: CommitSummary? {
+    if case let .commit(commit) = self { commit } else { nil }
+  }
+}
+
+/// What "changes since my review" compares: a round's snapshot or a commit, and the diff on screen now.
 public struct ChangesSinceRequest: Sendable {
-  /// The round to compare from. It must have a snapshot.
-  public var round: Round
+  public var point: ChangesSincePoint
   /// The diff on screen now, with its new sides, to snapshot the same way a send does.
   public var current: SnapshotRequest
   /// The changes-since document shown before, so the new one continues its row ids.
   public var previous: DiffDocument?
   /// The base the round's snapshot was built on, and the review's base now. When they differ, the upstream
-  /// changes between them are left out, unless `showsUpstream` (issue #60).
+  /// changes between them are left out, unless `showsUpstream` (issue #60). A commit's are found from git.
   public var roundBase: ObjectID?
   public var currentBase: ObjectID?
   public var showsUpstream: Bool
@@ -21,7 +48,16 @@ public struct ChangesSinceRequest: Sendable {
     round: Round, current: SnapshotRequest, previous: DiffDocument? = nil, roundBase: ObjectID? = nil,
     currentBase: ObjectID? = nil, showsUpstream: Bool = false
   ) {
-    self.round = round
+    self.init(
+      point: .round(round), current: current, previous: previous, roundBase: roundBase, currentBase: currentBase,
+      showsUpstream: showsUpstream)
+  }
+
+  public init(
+    point: ChangesSincePoint, current: SnapshotRequest, previous: DiffDocument? = nil, roundBase: ObjectID? = nil,
+    currentBase: ObjectID? = nil, showsUpstream: Bool = false
+  ) {
+    self.point = point
     self.current = current
     self.previous = previous
     self.roundBase = roundBase
@@ -76,12 +112,15 @@ public struct ChangesSince: Sendable {
   public var scratch: ScratchObjects?
   /// The upstream changes since the round's base, when the review's base moved (issue #60).
   public var upstream: UpstreamChanges?
+  /// Where the commit compared from stands on the branch, when the point is a commit (issue #74).
+  public var standing: CommitStanding?
 
   public init(
     document: DiffDocument, repository: Repository, notCompared: [String], currentTree: ObjectID,
-    scratch: ScratchObjects? = nil, upstream: UpstreamChanges? = nil
+    scratch: ScratchObjects? = nil, upstream: UpstreamChanges? = nil, standing: CommitStanding? = nil
   ) {
     self.upstream = upstream
+    self.standing = standing
     self.document = document
     self.repository = repository
     self.notCompared = notCompared
@@ -153,10 +192,13 @@ public final class ScratchObjects: Sendable {
 public enum ChangesSinceError: Error, Equatable, Sendable, LocalizedError {
   /// The round has no snapshot, because it was sent before snapshots, or its snapshot failed.
   case noSnapshot(round: Int)
+  /// The review has gone, as after undoing the checkpoint that started it.
+  case noReview
 
   public var errorDescription: String? {
     switch self {
     case let .noSnapshot(round): "Round \(round) did not record the diff you sent, so there is nothing to compare."
+    case .noReview: "This review has not started, so there is nothing to compare."
     }
   }
 }
@@ -183,7 +225,7 @@ extension ChangesSinceClient: DependencyKey {
   public static var testValue: ChangesSinceClient {
     ChangesSinceClient { request in
       reportIssue("ChangesSinceClient.load is not set in this test.")
-      throw ChangesSinceError.noSnapshot(round: request.round.number)
+      throw ChangesSinceError.noSnapshot(round: request.point.round?.number ?? 0)
     }
   }
 }
@@ -196,14 +238,34 @@ extension DependencyValues {
 }
 
 extension ChangesSince {
-  /// Snapshots the diff on screen as a send would, then diffs the round's tree against it with git.
+  /// Snapshots the diff on screen as a send would, then diffs the round's or commit's tree against it with git.
   ///
   /// Both trees live in the review's object folder, with what they share with the base borrowed from the
   /// repository, so git reads the folder first and the repository's objects as alternates. Nothing is written
   /// into the repository.
   public static func load(_ request: ChangesSinceRequest, git: Git, cache: ContentCache) async throws -> ChangesSince {
-    guard let roundTree = request.round.snapshotTree.flatMap({ ObjectID(validating: $0) }) else {
-      throw ChangesSinceError.noSnapshot(round: request.round.number)
+    var request = request
+    let pointTree: ObjectID
+    var contentNotKept: [String] = []
+    var standing: CommitStanding?
+    switch request.point {
+    case let .round(round):
+      guard let tree = round.snapshotTree.flatMap({ ObjectID(validating: $0) }) else {
+        throw ChangesSinceError.noSnapshot(round: round.number)
+      }
+      pointTree = tree
+      contentNotKept = round.contentNotKept
+    case let .commit(commit):
+      // git has the commit, so there is no snapshot. One without the upstream commits the branch has since moved
+      // onto is replayed onto them, as a round's snapshot is. A rewritten commit is compared from as it was when
+      // the reader chose it, so what the rewrite changed shows.
+      let source = request.current.repository
+      let comparison = request.current.document.comparison
+      standing = try await git.standing(of: commit, in: comparison, repository: source)
+      pointTree = try await git.treeID(of: commit.id, in: source)
+      let missing = try await git.upstreamMissing(from: commit.id, in: comparison, repository: source)
+      request.roundBase = missing?.from
+      request.currentBase = missing?.to
     }
     let reviewFolder = request.current.objectDirectory
     // The snapshot of the code now, and anything derived from it, go in a scratch folder, never the review's.
@@ -220,9 +282,9 @@ extension ChangesSince {
     // A path either side could not keep has no content to compare. The round's tree takes the current entry
     // there, so git never reads the missing object, and the paths are listed instead. A collapsed folder is
     // in neither tree, so it is only listed.
-    let notCompared = Set(request.round.contentNotKept + current.contentNotKept).sorted()
+    let notCompared = Set(contentNotKept + current.contentNotKept).sorted()
     let files = notCompared.filter { !$0.hasSuffix("/") }
-    var from = roundTree
+    var from = pointTree
     // After a rebase onto newer upstream commits, the round's snapshot is replayed onto the review's base now,
     // so the diff holds the agent's changes and not the upstream's (issue #60).
     var upstream: UpstreamChanges?
@@ -233,7 +295,7 @@ extension ChangesSince {
       } else {
         do {
           let replay = try await TreeReplay.replay(
-            roundTree, from: roundBase, onto: currentBase, git: git, repository: repository, folder: scratch.directory,
+            pointTree, from: roundBase, onto: currentBase, git: git, repository: repository, folder: scratch.directory,
             format: request.current.format)
           from = replay.tree
           upstream = UpstreamChanges(
@@ -259,7 +321,7 @@ extension ChangesSince {
         let writer = SnapshotWriter(
           objects: ObjectStore(root: scratch.directory), directory: scratch.directory, format: request.current.format
         ) { ids in try await reader.contents(of: ids) }
-        from = try await writer.write(base: roundTree, changes: changes).tree
+        from = try await writer.write(base: from, changes: changes).tree
         await reader.close()
       } catch {
         await reader.close()
@@ -269,13 +331,13 @@ extension ChangesSince {
 
     try Task.checkCancellation()
     let resolved = ResolvedComparison(
-      comparison: .revision("\(roundTree.rawValue)..\(current.tree.rawValue)"), base: .commit(from),
+      comparison: .revision("\(pointTree.rawValue)..\(current.tree.rawValue)"), base: .commit(from),
       head: .commit(current.tree))
     let document = try await git.loadDocument(
       resolved: resolved, in: repository, following: request.previous, cache: cache)
     return ChangesSince(
       document: document, repository: repository, notCompared: notCompared, currentTree: current.tree, scratch: scratch,
-      upstream: upstream)
+      upstream: upstream, standing: standing)
   }
 
   /// The entry at a path in a tree, or nil if the path is not there.

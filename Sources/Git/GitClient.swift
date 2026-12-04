@@ -11,17 +11,29 @@ public struct GitClient: Sendable {
   /// The commits a resolved range spans, oldest first, for stepping through them. Empty for anything that is
   /// not a range of commits.
   public var commits: @Sendable (_ repository: Repository, _ comparison: ResolvedComparison) async throws -> [CommitSummary]
+  /// The branch's recent commits since a comparison's base, newest first, to count changes from (issue #74).
+  public var recentCommits:
+    @Sendable (_ repository: Repository, _ comparison: ResolvedComparison) async throws -> [CommitSummary]
+  /// The commit a revision names, as the user typed it.
+  public var commit: @Sendable (_ repository: Repository, _ revision: String) async throws -> CommitSummary
 
   public init(
     locateRepository: @escaping @Sendable (_ path: String) async throws -> Repository,
     changedFiles: @escaping @Sendable (_ repository: Repository, _ comparison: Comparison) async throws -> [ChangedFile],
     commits: @escaping @Sendable (_ repository: Repository, _ comparison: ResolvedComparison) async throws -> [CommitSummary] = {
       _, _ in []
+    },
+    recentCommits: @escaping @Sendable (_ repository: Repository, _ comparison: ResolvedComparison) async throws ->
+      [CommitSummary] = { _, _ in [] },
+    commit: @escaping @Sendable (_ repository: Repository, _ revision: String) async throws -> CommitSummary = {
+      throw GitError.unknownRevision($1)
     }
   ) {
     self.locateRepository = locateRepository
     self.changedFiles = changedFiles
     self.commits = commits
+    self.recentCommits = recentCommits
+    self.commit = commit
   }
 }
 
@@ -39,6 +51,14 @@ extension GitClient: DependencyKey {
       commits: { repository, comparison in
         @Dependency(\.tools) var tools
         return try await Git(tools: tools.environment()).commits(in: comparison, repository: repository)
+      },
+      recentCommits: { repository, comparison in
+        @Dependency(\.tools) var tools
+        return try await Git(tools: tools.environment()).recentCommits(in: comparison, repository: repository)
+      },
+      commit: { repository, revision in
+        @Dependency(\.tools) var tools
+        return try await Git(tools: tools.environment()).commitSummary(of: revision, in: repository)
       }
     )
   }

@@ -291,7 +291,7 @@ Shift-arrow extends a range in standard mode.
 
 | Command | Shortcut |
 |---|---|
-| Show Changes Since Last Round, and Show Whole Review | ⌥⌘R |
+| Show Changes Since Last Round, or the point chosen in the window, and Show Whole Review | ⌥⌘R |
 | Next Change | ⌥⌘↓ |
 | Previous Change | ⌥⌘↑ |
 | Next File | ⌃⌘↓ |

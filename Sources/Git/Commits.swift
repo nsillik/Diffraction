@@ -37,16 +37,24 @@ extension Git {
     let output = try await self.output(
       [
         "-c", "log.showSignature=false", "log", "--topo-order", "--no-color", "-z",
-        "--max-count=\(Git.maximumListedCommits)", "--format=%H%x1f%P%x1f%at%x1f%an%x1f%s",
+        "--max-count=\(Git.maximumListedCommits)", Git.commitFormat,
         "\(base.rawValue)..\(head.rawValue)", "--",
       ], in: repository)
-    return Git.nullSeparated(output).compactMap { record -> CommitSummary? in
+    return Git.commitSummaries(output).reversed()
+  }
+
+  /// The fields ``commitSummaries(_:)`` reads.
+  static let commitFormat = "--format=%H%x1f%P%x1f%at%x1f%an%x1f%s"
+
+  /// Parses `git log -z` output in ``commitFormat``, in its order.
+  static func commitSummaries(_ output: Data) -> [CommitSummary] {
+    Git.nullSeparated(output).compactMap { record -> CommitSummary? in
       let fields = record.split(separator: "\u{1F}", omittingEmptySubsequences: false).map(String.init)
       guard fields.count == 5, let id = ObjectID(validating: fields[0]) else { return nil }
       return CommitSummary(
         id: id, subject: fields[4], author: fields[3],
         date: Date(timeIntervalSince1970: TimeInterval(fields[2]) ?? 0),
         isMerge: fields[1].split(separator: " ").count > 1)
-    }.reversed()
+    }
   }
 }

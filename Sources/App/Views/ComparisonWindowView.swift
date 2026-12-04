@@ -70,13 +70,11 @@ struct ComparisonWindowView: View {
         Toggle(
           isOn: Binding(get: { model.changesSince != nil }, set: { _ in model.changesSinceToggled() })
         ) {
-          Label("Changes Since Last Round", systemImage: "clock.arrow.circlepath")
+          Label("Changes Since \(model.changesSinceName)", systemImage: "clock.arrow.circlepath")
         }
         .toggleStyle(.button)
         .disabled(!model.canShowChangesSince)
-        .help(
-          model.changesSince == nil
-            ? "Show only what changed since you last sent the review" : "Show the whole review again")
+        .help(model.changesSinceHelp)
         Picker(
           "Layout",
           selection: Binding(
@@ -173,6 +171,15 @@ struct ComparisonWindowView: View {
           automatic: { Task { await review.automaticSessionChosen() } },
           cancel: { review.sessionChoiceCancelled() })
       }
+    }
+    .sheet(
+      isPresented: Binding(
+        get: { model.changesSince?.isEnteringRevision == true },
+        set: { model.changesSince?.isEnteringRevision = $0 })
+    ) {
+      ChangesSinceRevisionView(
+        choose: { await model.changesSinceRevisionEntered($0) },
+        close: { model.changesSince?.isEnteringRevision = false })
     }
     .task { await model.task() }
   }
@@ -663,7 +670,7 @@ struct DiffDetailView: View {
       CommitView(model: commit, showAllChanges: { model.commitSelected(nil) })
     } else if let since = model.changesSince {
       ChangesSinceView(
-        model: since, showWholeReview: { model.showWholeReview() }, tryAgain: { model.changesSinceTryAgain() },
+        model: since, window: model, showWholeReview: { model.showWholeReview() }, tryAgain: { model.changesSinceTryAgain() },
         toggleUpstream: { model.changesSinceUpstreamToggled() })
     } else if let fallback = model.changesSinceFallback {
       // The review last showed the changes since a round, which cannot be shown now (issue #56).
@@ -789,6 +796,8 @@ struct CommitView: View {
 /// round and what to keep in mind (see docs/agentic-features.md, "Changes since my review").
 struct ChangesSinceView: View {
   let model: ChangesSinceModel
+  /// The window, for the title's menu.
+  let window: ComparisonWindowModel
   let showWholeReview: () -> Void
   let tryAgain: () -> Void
   var toggleUpstream: () -> Void = {}
@@ -805,8 +814,26 @@ struct ChangesSinceView: View {
   private var banner: some View {
     HStack(alignment: .top, spacing: 12) {
       VStack(alignment: .leading, spacing: 4) {
-        Text(title)
-          .font(.headline)
+        Menu {
+          ChangesSinceMenuItems(model: window)
+          Divider()
+          Button("Mark as Reviewed") { Task { await window.markAsReviewedTapped() } }
+            .disabled(window.review?.canMarkReviewed != true)
+        } label: {
+          HStack(spacing: 4) {
+            Text(model.point.bannerTitle())
+              .font(.headline)
+              .lineLimit(1)
+            Image(systemName: "chevron.down")
+              .imageScale(.small)
+              .foregroundStyle(.secondary)
+              .accessibilityHidden(true)
+          }
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .help("Choose the round or commit to show changes since")
         ForEach(model.notes, id: \.self) { note in
           Text(note)
             .font(.callout)
@@ -824,12 +851,12 @@ struct ChangesSinceView: View {
         Button(model.showsUpstream ? "Hide Upstream Changes" : "Show Upstream Changes", action: toggleUpstream)
           .help(
             upstream.leftOut
-              ? "Show the \(upstream.paths.count) files the upstream changed since round \(model.round.number)"
+              ? "Show the \(upstream.paths.count) files the upstream changed since \(model.point.name)"
               : "Leave out what the upstream changed, and show only the agent's changes")
       }
       if model.timedOut {
         Button("Try Again", action: tryAgain)
-          .help("Compare with round \(model.round.number) again")
+          .help("Compare with \(model.point.name) again")
       }
       Button("Show Whole Review", action: showWholeReview)
         .help("Go back to the review's whole diff")
@@ -843,12 +870,11 @@ struct ChangesSinceView: View {
     .accessibilityElement(children: .contain)
   }
 
-  private var title: String {
-    let time = model.round.sentAt.formatted(.dateTime.hour().minute())
-    // A checkpoint was not sent: the user marked the code reviewed (issue #63).
-    return model.round.checkpoint
-      ? "Changes since round \(model.round.number), marked reviewed at \(time)"
-      : "Changes since round \(model.round.number), sent at \(time)"
+  /// What an empty diff means.
+  private var unchangedDescription: String {
+    guard let round = model.point.round else { return "The code is as it was in that commit." }
+    return round.checkpoint
+      ? "The code is as it was when you marked it reviewed." : "The code is as it was when you sent the review."
   }
 
   @ViewBuilder private var content: some View {
@@ -861,10 +887,8 @@ struct ChangesSinceView: View {
     } else if let diff = model.diff {
       if diff.document.files.isEmpty {
         ContentUnavailableView(
-          "No Changes Since Round \(model.round.number)", systemImage: "checkmark.circle",
-          description: Text(
-            model.round.checkpoint
-              ? "The code is as it was when you marked it reviewed." : "The code is as it was when you sent the review."))
+          "No Changes Since \(model.point.titleName)", systemImage: "checkmark.circle",
+          description: Text(unchangedDescription))
       } else {
         DiffView(model: diff)
       }
@@ -872,7 +896,7 @@ struct ChangesSinceView: View {
       // The banner says why, and offers Try Again and Show Whole Review.
       ContentUnavailableView(
         "Comparison Stopped", systemImage: "clock.badge.exclamationmark",
-        description: Text("Comparing with round \(model.round.number) took too long."))
+        description: Text("Comparing with \(model.point.name) took too long."))
     } else {
       ProgressView("Comparing…")
         .controlSize(.small)

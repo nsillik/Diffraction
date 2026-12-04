@@ -20,6 +20,15 @@ import Testing
   /// Set to make comparisons fail.
   let comparisonFailure = LockIsolated<(any Error)?>(nil)
   let comparisons = LockIsolated(0)
+  /// What each comparison was counted from.
+  let points = LockIsolated<[ChangesSincePoint]>([])
+  /// The branch's recent commits, newest first.
+  let commits = LockIsolated<[CommitSummary]>([])
+  /// Where each commit compared from stands, by the id asked for. Any other is on the branch.
+  let standings = LockIsolated<[ObjectID: CommitStanding]>([:])
+  /// Holds comparisons, when set.
+  let gate = LockIsolated<ComparisonGate?>(nil)
+  let clock = TestClock()
 
   init() throws {
     folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("RememberChangesSinceTests-\(UUID().uuidString)")
@@ -48,22 +57,37 @@ import Testing
     let store = store
     let failure = comparisonFailure
     let comparisons = comparisons
+    let points = points
+    let commits = commits
+    let standings = standings
+    let gate = gate
     try await withDependencies {
-      $0.git = GitClient(locateRepository: { _ in repository }, changedFiles: { _, _ in [] })
+      $0.git = GitClient(
+        locateRepository: { _ in repository }, changedFiles: { _, _ in [] },
+        recentCommits: { _, _ in commits.value },
+        commit: { _, revision in
+          guard let commit = commits.value.first(where: { $0.id.rawValue.hasPrefix(revision) }) else {
+            throw GitError.unknownRevision(revision)
+          }
+          return commit
+        })
       $0.diff = DiffClient(
         document: { _, _, following in SampleDiff.document(following: following) },
         content: { _, _ in throw CancellationError() })
       $0.highlighter = .preview
       $0.refresh = RefreshClient { _, _ in ScriptedRefresher([]) }
-      $0.continuousClock = TestClock()
+      $0.continuousClock = clock
       $0.reviewStore = ReviewStoreConnection(store: store)
       $0.date.now = Date(timeIntervalSince1970: 1_800_000_000)
       $0.changesSince = ChangesSinceClient { request in
         comparisons.withValue { $0 += 1 }
+        points.withValue { $0.append(request.point) }
+        await gate.value?.hold()
         if let error = failure.value { throw error }
         return ChangesSince(
           document: request.current.document, repository: request.current.repository, notCompared: [],
-          currentTree: Self.tree)
+          currentTree: Self.tree,
+          standing: request.point.commit.map { standings.value[$0.id] ?? .onBranch })
       }
     } operation: {
       let model = ComparisonWindowModel(repositoryPath: "/work/project", comparison: .workingTree)
@@ -79,7 +103,7 @@ import Testing
     _ = try await review()
     try await withWindow { model in
       await waitUntil { model.changesSince?.diff != nil }
-      #expect(model.changesSince?.round.number == 1)
+      #expect(model.changesSince?.point.round?.number == 1)
       #expect(model.changesSinceFallback == nil)
 
       // Turning them off is remembered too.

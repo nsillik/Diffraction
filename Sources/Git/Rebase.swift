@@ -114,7 +114,7 @@ extension Git {
   /// A reflog entry that made a commit here says so: `commit`, `commit (amend)`, `commit (merge)`,
   /// `cherry-pick`, or `revert`. Commits received by a fetch, pull, merge, or the end of a rebase are someone
   /// else's, and a branch's reflog never has the upstream commits made on another branch here.
-  private func ownCommits(
+  func ownCommits(
     in repository: Repository, reviewedHeads: [ObjectID], excluding fork: ObjectID
   ) async throws(GitError) -> Set<ObjectID> {
     let ref: String =
@@ -151,7 +151,7 @@ extension Git {
   }
 
   /// The commits reachable from `tips` but not from `excluded`. A tip that is not a commit here is skipped.
-  private func revisions(from tips: [ObjectID], excluding excluded: ObjectID, in repository: Repository)
+  func revisions(from tips: [ObjectID], excluding excluded: ObjectID, in repository: Repository)
     async throws(GitError) -> [ObjectID]
   {
     var known: [ObjectID] = []
@@ -161,18 +161,18 @@ extension Git {
     return Git.lines(output).compactMap { ObjectID(validating: $0) }
   }
 
-  private func verifiedCommit(_ revision: String, in repository: Repository) async throws(GitError) -> ObjectID? {
+  func verifiedCommit(_ revision: String, in repository: Repository) async throws(GitError) -> ObjectID? {
     let result = try await reading(repository).run(
       ["rev-parse", "--verify", "-q", "--end-of-options", "\(revision)^{commit}"], in: repository.topLevel)
     return result.status == 0 ? Git.objectID(result.standardOutput) : nil
   }
 
-  private func mergeBase(_ a: ObjectID, _ b: ObjectID, in repository: Repository) async throws(GitError) -> ObjectID? {
+  func mergeBase(_ a: ObjectID, _ b: ObjectID, in repository: Repository) async throws(GitError) -> ObjectID? {
     let result = try await reading(repository).run(["merge-base", a.rawValue, b.rawValue], in: repository.topLevel)
     return result.status == 0 ? Git.objectID(result.standardOutput) : nil
   }
 
-  private func isAncestor(_ a: ObjectID, of b: ObjectID, in repository: Repository) async throws(GitError) -> Bool {
+  func isAncestor(_ a: ObjectID, of b: ObjectID, in repository: Repository) async throws(GitError) -> Bool {
     let result = try await reading(repository).run(
       ["merge-base", "--is-ancestor", a.rawValue, b.rawValue], in: repository.topLevel)
     return result.status == 0

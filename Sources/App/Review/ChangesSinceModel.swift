@@ -8,8 +8,8 @@ import ReviewStore
 
 private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: "changes-since")
 
-/// "Changes since my review": the diff from the latest round's snapshot to the code now, shown in place of the
-/// review's diff (see docs/agentic-features.md, "Changes since my review").
+/// "Changes since my review": the diff from the latest round's snapshot, or the point the reader chose, to the
+/// code now, shown in place of the review's diff (see docs/agentic-features.md, "Changes since my review").
 ///
 /// It follows the window's diff: each time the review's diff refreshes, or a round is sent, it compares again.
 /// One comparison runs at a time, and changes that arrive meanwhile run one more when it finishes.
@@ -19,19 +19,28 @@ private let logger = Logger(subsystem: "dev.diffraction.Diffraction", category: 
 @MainActor
 @Observable
 final class ChangesSinceModel {
-  /// The round compared from: the latest one sent.
-  private(set) var round: Round
-  /// The diff since the round, once it has loaded.
+  /// What is compared from: the latest round, or the round or commit the reader chose (issue #74).
+  private(set) var point: ChangesSincePoint
+  /// Where the commit compared from stands on the branch. Nil for a round, and until it has been compared.
+  private(set) var standing: CommitStanding?
+  /// The branch's recent commits, newest first, for the banner's menu.
+  private(set) var commits: [CommitSummary] = []
+  @ObservationIgnored private var commitListing: Task<Void, Never>?
+  /// Whether the sheet that takes a revision shows.
+  var isEnteringRevision = false
+  /// The diff since the point, once it has loaded.
   private(set) var diff: DiffViewModel?
   /// The window's layout, for the first diff. Later documents follow the one on screen.
   @ObservationIgnored var layout = DiffDocument.Layout.sideBySide
-  /// The window's search, for the first diff.
+  /// The window's search, for the next diff made here. The window keeps it current.
   @ObservationIgnored var searchText = ""
   @ObservationIgnored var searchRequested: (() -> Void)?
   @ObservationIgnored var generatedFileShowRequested: ((String) -> Void)?
   @ObservationIgnored var imageShowRequested: ((String) -> Void)?
   /// Called each time a comparison lands with a new document, so an image shown from it follows.
   @ObservationIgnored var documentReplaced: (() -> Void)?
+  /// Called when another point replaces this one, so an image shown from the old one closes.
+  @ObservationIgnored var pointReplaced: (() -> Void)?
   /// The changed files, for the sidebar.
   let sidebar = SidebarModel()
   /// Paths that could not be compared, because one side's content was not kept.
@@ -75,14 +84,19 @@ final class ChangesSinceModel {
   @ObservationIgnored private var previousScratch: ScratchObjects?
 
   init(round: Round, repositoryName: String) {
-    self.round = round
+    point = .round(round)
     sidebar.repositoryName = repositoryName
   }
 
-  /// Compares again, against the latest round, unless a comparison is running, in which case one more follows it.
+  /// Compares again, against the review's point, unless a comparison is running, in which case one more follows it.
   /// After a comparison was given up on, only ``tryAgain(review:)`` compares again. With `timeLimited` false,
   /// as after Try Again, the comparison runs for as long as it takes.
   func reload(review: WindowReviewModel, timeLimited: Bool = true) {
+    // Another point, such as a new round, starts over, even if the last one ran out of time.
+    if let current = review.changesSincePoint, current.id != point.id {
+      stop()
+      follow(current)
+    }
     guard !timedOut else { return }
     guard loadTask == nil else {
       needsAnotherLoad = true
@@ -94,12 +108,13 @@ final class ChangesSinceModel {
     loadGeneration += 1
     let generation = loadGeneration
     loadTask = Task {
-      let activity = ActivityLog.shared.begin("comparing changes since round \(round.number) in \(sidebar.repositoryName)")
+      let activity = ActivityLog.shared.begin("comparing changes since \(point.name) in \(sidebar.repositoryName)")
       defer { ActivityLog.shared.end(activity) }
       repeat {
         needsAnotherLoad = false
         await loadWithinTimeLimit(review: review, generation: generation, clock: timeLimited ? clock : nil)
-      } while needsAnotherLoad && !timedOut && !Task.isCancelled
+        // A run given up on can finish late, after another has started.
+      } while needsAnotherLoad && generation == loadGeneration && !timedOut && !Task.isCancelled
       guard generation == loadGeneration else { return }
       isLoading = false
       loadTask = nil
@@ -110,6 +125,45 @@ final class ChangesSinceModel {
   func upstreamToggled(review: WindowReviewModel) {
     showsUpstream.toggle()
     reload(review: review)
+  }
+
+  /// Moves to the review's point. Another point's diff and files go at once, so they never show under its name.
+  private func follow(_ current: ChangesSincePoint) {
+    defer { point = current }
+    guard current.id != point.id else { return }
+    // A failure now is the new point's, not the restored round's.
+    firstLoadProblem = nil
+    pointReplaced?()
+    timedOut = false
+    showsUpstream = false
+    diff = nil
+    sidebar.files = []
+    problem = nil
+    upstream = nil
+    notCompared = []
+    standing = nil
+  }
+
+  /// Lists the branch's recent commits again, off the main actor, since the agent may have committed.
+  func listCommits(_ git: GitClient, in repository: Repository, comparison: ResolvedComparison) {
+    commitListing?.cancel()
+    commitListing = Task { [weak self] in
+      do {
+        let commits = try await Self.recentCommits(git, repository, comparison)
+        guard !Task.isCancelled, let self, self.commits != commits else { return }
+        self.commits = commits
+      } catch {
+        guard !Task.isCancelled else { return }
+        logger.error("Could not list recent commits: \(error.localizedDescription, privacy: .public)")
+      }
+    }
+  }
+
+  @concurrent
+  nonisolated private static func recentCommits(
+    _ git: GitClient, _ repository: Repository, _ comparison: ResolvedComparison
+  ) async throws -> [CommitSummary] {
+    try await git.recentCommits(repository, comparison)
   }
 
   /// Compares again after a comparison was given up on, this time with no time limit, since the reader asked
@@ -138,9 +192,10 @@ final class ChangesSinceModel {
       guard let clock, (try? await clock.sleep(for: Self.timeLimit)) != nil else { return }
       attempt.cancel()
       guard generation == loadGeneration else { return }
-      logger.error("Comparing with round \(self.round.number) took longer than \(Self.timeLimit), so it stopped")
+      logger.error("Comparing with \(self.point.name, privacy: .public) took longer than \(Self.timeLimit), so it stopped")
       timedOut = true
       isLoading = false
+      loadTask?.cancel()
       loadTask = nil
     }
     await withTaskCancellationHandler {
@@ -152,25 +207,27 @@ final class ChangesSinceModel {
   }
 
   private func load(review: WindowReviewModel) async {
-    guard let latest = review.rounds.last else {
+    guard !Task.isCancelled else { return }
+    guard let current = review.changesSincePoint else {
       problem = "No round has been sent yet."
       return
     }
-    round = latest
+    follow(current)
     do {
-      let since = try await review.changesSince(round: latest, previous: diff?.document, showsUpstream: showsUpstream)
+      let since = try await review.changesSince(current, previous: diff?.document, showsUpstream: showsUpstream)
       // A comparison given up on shows nothing it found.
       guard !Task.isCancelled else { return }
       notCompared = since.notCompared
       upstream = since.upstream
+      standing = since.standing
       problem = nil
       if let diff, diff.repository.topLevel == since.repository.topLevel {
-        diff.commentPolicy = Self.commentPolicy(round: latest, document: since.document, reviewedPaths: review.reviewedPaths)
+        diff.commentPolicy = Self.commentPolicy(point: point, document: since.document, reviewedPaths: review.reviewedPaths)
         diff.replaceDocument(since.document, repository: since.repository)
       } else {
         let model = DiffViewModel(document: since.document.laidOut(layout).document, repository: since.repository)
         model.commentPolicy = Self.commentPolicy(
-          round: latest, document: since.document, reviewedPaths: review.reviewedPaths)
+          point: point, document: since.document, reviewedPaths: review.reviewedPaths)
         // The new side is the review's, so its threads show here and comments started here join it.
         review.attachChangesSince(model)
         model.search(searchText)
@@ -187,7 +244,7 @@ final class ChangesSinceModel {
       scratch = since.scratch
     } catch {
       guard !Task.isCancelled, !(error is CancellationError) else { return }
-      logger.error("Could not compare with round \(latest.number): \(WindowReviewModel.message(error), privacy: .public)")
+      logger.error("Could not compare with \(current.name, privacy: .public): \(WindowReviewModel.message(error), privacy: .public)")
       problem = WindowReviewModel.message(error)
       if let failed = firstLoadProblem {
         firstLoadProblem = nil
@@ -209,7 +266,7 @@ final class ChangesSinceModel {
   /// Comments here go on the new side, the code now, which the review's diff shows too (issue #38). A line
   /// removed since the round is only in the round's snapshot, so it cannot take one. A file the review's diff
   /// no longer shows, such as one the agent reverted to the base, has nowhere in the review for a comment.
-  static func commentPolicy(round: Round, document: DiffDocument, reviewedPaths: Set<String>) -> CommentPolicy {
+  static func commentPolicy(point: ChangesSincePoint, document: DiffDocument, reviewedPaths: Set<String>) -> CommentPolicy {
     var unavailable: [String: String] = [:]
     for file in document.files where !reviewedPaths.contains(file.path) {
       unavailable[file.path] =
@@ -217,32 +274,26 @@ final class ChangesSinceModel {
     }
     return .newSide(
       removedLineReason:
-        "Removed since round \(round.number), so it cannot be commented on. Comment on the lines that replaced it.",
+        "Removed since \(point.name), so it cannot be commented on. Comment on the lines that replaced it.",
       unavailableFiles: unavailable)
   }
 
-  /// What the banner says about the round: when it was sent, and what to keep in mind when reading the changes.
+  /// What the banner says to keep in mind when reading the changes.
   var notes: [String] {
-    var notes: [String] = []
-    if round.agentBusy == true {
-      notes.append("The agent was still working when you sent this, so some of these edits were under way.")
-    }
-    let unseen = round.changedAfterViewing.count
-    if round.changedAfterViewingUnknown {
-      notes.append(
-        unseen > 0
-          ? "\(unseen) or more files changed after you last looked, before you sent. Their edits appear here."
-          : "Files may have changed after you last looked, before you sent. Their edits appear here.")
-    } else if unseen > 0 {
-      notes.append(
-        "\(unseen == 1 ? "1 file" : "\(unseen) files") changed after you last looked, before you sent. Their edits appear here.")
+    var notes = point.round.map(Self.notes(for:)) ?? []
+    if case let .commit(commit) = point {
+      switch standing {
+      case let .rewritten(new)?: notes.append("\(commit.id.short) was rewritten as \(new.id.short).")
+      case .notOnBranch?: notes.append("\(commit.id.short) is not on the branch now.")
+      case .onBranch?, nil: break
+      }
     }
     if !notCompared.isEmpty {
       notes.append("Not compared, because their content was not kept: \(notCompared.joined(separator: ", ")).")
     }
     if let upstream {
       let files = upstream.paths.count == 1 ? "1 file" : "\(upstream.paths.count) files"
-      let moved = "The branch moved onto newer upstream commits since round \(round.number), and the review's base moved from \(upstream.from.short) to \(upstream.to.short)."
+      let moved = movedNote(upstream)
       if let problem = upstream.problem {
         notes.append("\(moved) The upstream's changes are shown, because they could not be left out: \(problem)")
       } else if upstream.leftOut {
@@ -261,6 +312,35 @@ final class ChangesSinceModel {
     if timedOut {
       notes.append(
         "Comparing took longer than \(Self.timeLimitText) seconds, so it stopped. Try again, or show the whole review.")
+    }
+    return notes
+  }
+
+  /// Why there are upstream changes to leave out.
+  private func movedNote(_ upstream: UpstreamChanges) -> String {
+    switch point {
+    case let .round(round):
+      "The branch moved onto newer upstream commits since round \(round.number), and the review's base moved from \(upstream.from.short) to \(upstream.to.short)."
+    case let .commit(commit):
+      "The branch has newer upstream commits than \(commit.id.short), from \(upstream.from.short) to \(upstream.to.short)."
+    }
+  }
+
+  /// What to keep in mind about a round: whether the agent was working, and what changed unseen.
+  private static func notes(for round: Round) -> [String] {
+    var notes: [String] = []
+    if round.agentBusy == true {
+      notes.append("The agent was still working when you sent this, so some of these edits were under way.")
+    }
+    let unseen = round.changedAfterViewing.count
+    if round.changedAfterViewingUnknown {
+      notes.append(
+        unseen > 0
+          ? "\(unseen) or more files changed after you last looked, before you sent. Their edits appear here."
+          : "Files may have changed after you last looked, before you sent. Their edits appear here.")
+    } else if unseen > 0 {
+      notes.append(
+        "\(unseen == 1 ? "1 file" : "\(unseen) files") changed after you last looked, before you sent. Their edits appear here.")
     }
     return notes
   }

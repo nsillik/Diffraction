@@ -115,7 +115,7 @@ extension WindowReviewModelTests {
     await waitUntil { since.diff != nil && !since.isLoading }
 
     let request = try #require(changesSinceRequests.value.first)
-    #expect(request.round == review.rounds[0])
+    #expect(request.point == .round(review.rounds[0]))
     #expect(request.current.document.files.map(\.path) == ["a.swift"])
     #expect(request.current.texts["a.swift"] == Self.newText)
     #expect(request.previous == nil)
@@ -125,7 +125,7 @@ extension WindowReviewModelTests {
     // Comments go on the new side, which is the review's (issue #38).
     #expect(
       since.diff?.commentPolicy
-        == ChangesSinceModel.commentPolicy(round: review.rounds[0], document: request.current.document, reviewedPaths: ["a.swift"]))
+        == ChangesSinceModel.commentPolicy(point: .round(review.rounds[0]), document: request.current.document, reviewedPaths: ["a.swift"]))
     #expect(since.diff?.repository.objectDirectories == [store.objects.directory(for: saved).path])
     #expect(since.sidebar.files.map(\.path) == ["a.swift"])
     #expect(since.problem == nil)
@@ -155,6 +155,16 @@ extension WindowReviewModelTests {
     await waitUntil { since.problem != nil && !since.isLoading }
     #expect(since.problem == "Round 1 did not record the diff you sent, so there is nothing to compare.")
     #expect(since.diff == nil)
+  }
+
+  /// With no review, as after undoing the checkpoint that started it, a commit has nothing to be compared with.
+  @Test func aCommitWithNoReviewSaysThereIsNothingToCompare() async throws {
+    let (review, diff) = make()
+    let commit = CommitSummary(id: Self.snapshotTree, subject: "Commit", author: "Agent", date: .now)
+    await #expect(throws: ChangesSinceError.noReview) {
+      _ = try await review.changesSince(.commit(commit), previous: nil)
+    }
+    _ = diff
   }
 
   /// Rounds sent before milestone 3 have no snapshot, and say so.
