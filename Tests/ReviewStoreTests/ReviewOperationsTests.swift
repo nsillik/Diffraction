@@ -281,6 +281,42 @@ struct ReviewOperationsTests {
     #expect(after.updatedAt == comment.updatedAt)
   }
 
+  /// The inspector lists the thread with the latest activity first (issue #73).
+  @Test func repliesEditsAndStatusChangesAreActivity() async throws {
+    let (review, comment) = try await sentComment()
+    func activity(
+      at seconds: TimeInterval, _ change: () async throws -> Void
+    ) async throws -> (expected: Date, actual: Date) {
+      let date = Date(timeIntervalSince1970: 1_800_000_000 + seconds)
+      try await withDependencies { $0.date.now = date } operation: { try await change() }
+      return (date, try await store.thread(comment.id).lastActivityAt)
+    }
+    #expect(try await store.thread(comment.id).lastActivityAt == comment.createdAt)
+
+    let reply = try await activity(at: 100) {
+      _ = try await store.reply(to: comment.id, body: "Why?", by: .agent(session: nil))
+    }
+    #expect(reply.actual == reply.expected)
+    let edit = try await activity(at: 200) { try await store.editComment(comment.id, body: "Rename it") }
+    #expect(edit.actual == edit.expected)
+    let addressed = try await activity(at: 300) {
+      _ = try await store.setStatus(.addressed, of: [comment.id], by: .agent(session: nil))
+    }
+    #expect(addressed.actual == addressed.expected)
+    // Setting the status it already has changes nothing.
+    let again = try await activity(at: 400) {
+      _ = try await store.setStatus(.addressed, of: [comment.id], by: .agent(session: nil))
+    }
+    #expect(again.actual == addressed.expected)
+    // Approving resolves addressed threads.
+    let approved = try await activity(at: 500) { _ = try await store.approve(review.id, headCommit: nil) }
+    #expect(approved.actual == approved.expected)
+    let reopened = try await activity(at: 600) {
+      _ = try await store.setStatus(.open, of: [comment.id], by: .user)
+    }
+    #expect(reopened.actual == reopened.expected)
+  }
+
   @Test func settingStatusIsAllOrNothing() async throws {
     let (review, comment) = try await sentComment()
     let other = try await store.addComment(.review, body: "Second", to: review)
