@@ -407,7 +407,8 @@ The code is in `Sources/AgentInterface`, which only the CLI links.
 - A mistake the agent can fix, such as an unknown or draft comment id, a malformed id, or an empty body, is a tool error that names the next step.
 - If the database cannot be opened for writing, the error says to use the MCP tools, which run outside Claude Code's sandbox, or to allow the folder in the sandbox settings. This message was not tested under a real Claude Code sandbox.
 - Under Codex's sandbox the database opens but refuses writes, and the handoff file cannot be written. Both errors say to use the MCP tools or run `diffraction setup codex`. This was run with `codex sandbox -P :workspace` on Codex 0.174.0 on 2026-12-06.
-- Codex gives its MCP servers no `CODEX_*` variables. The server's parent is the Codex session's process, so the server finds its session when a tool runs: the one CLI session file the parent holds open. A parent that holds none, or several, gives no session, and the reply is recorded without one.
+- Codex gives its MCP servers no `CODEX_*` variables, and its `initialize` names no thread. Each `tools/call` names the thread in its `_meta`, as `threadId`, next to `x-codex-turn-metadata`, so the server records that thread as the reader and the replies' author. A call with `threadId` but no `x-codex-turn-metadata` is not trusted as Codex's. Verified on Codex 0.174.0 on 2026-12-06.
+- Without a thread in the call, the server falls back to its parent process: the one CLI session file the parent holds open. A server started by the background server has the server as its parent, which holds no CLI session file, so it finds none rather than guessing, and the reply is recorded without a session.
 - `show_review` and `show_thread` declare `anthropic/maxResultSizeChars` of 200,000, so Claude Code passes a large review to the model rather than saving it to a file.
 - The CLI's replies are written as the agent, with its session id when one is set. People reply in the app.
 
@@ -441,6 +442,7 @@ If the diffraction tools are not available, use the CLI: `diffraction review sho
 
 - The first send after **Mark as Reviewed** adds a paragraph after the first sentence: "The user had already reviewed the code as it was at round 3, and marked it reviewed without sending anything, so new comments are about what changed after it." It names the latest checkpoint since the last send, and Send Again repeats it with its round (issue #63).
 - The first sentence counters Claude Code's framing of a pushed message as coming from another session.
+- A prompt pushed to Codex leaves out "It is not from another Claude session.", because Codex shows a queued message as the user's own. A copied prompt keeps it, since the agent it is pasted into is not known, and the Claude Code wording is the one verified (issue #87).
 - In three live runs on Haiku, the agent handled all six test comments with no further prompting.
 - On a comment that asked a question, every run left the code alone and replied without marking it addressed.
 
@@ -451,7 +453,7 @@ The spike ran one session per variant, on Haiku only, and did not test a second 
 | Order | Target | How it works | Status |
 |---|---|---|---|
 | 1 | Copy as prompt | "Send" copies a short prompt that points the agent at the review. | v1, and the fallback for every other target |
-| 2 | Live push | The app writes the prompt to a running Claude Code session's inbox socket, or puts it on a Codex CLI session's queue. | v1, verified by spike on Claude Code v2.1.325, and on Codex 0.174.0 (issue #87) |
+| 2 | Live push | The app writes the prompt to a running Claude Code session's inbox socket, or puts it on a Codex TUI session's queue. | v1, verified by spike on Claude Code v2.1.325, and on Codex 0.174.0 (issue #87) |
 | 3 | Embedded agent | The app hosts an agent session through Agent Client Protocol. | Future |
 
 The comment store and CLI are the same for all three targets.
@@ -583,7 +585,7 @@ The app picks the target in this order.
 
 1. **The launching session.** When an agent runs `diffraction`, the CLI hands the session id and socket path to the app with the comparison. The window's review is tied to that session.
 2. **The first reader.** When no session is tied, the session that first reads the review, through MCP or the CLI, becomes its target for later rounds.
-3. **Matching by directory.** Otherwise the app lists Claude Code's sessions with `claude agents --json` and Codex's CLI sessions (see [Codex sessions](#codex-sessions)), and keeps those whose directory is inside the diff's worktree, and not inside a nested worktree or repository. With one match it pushes, with several it shows a picker, and with none it copies the prompt. The picker shows enough to tell sessions apart, such as the session's name, directory, and last activity.
+3. **Matching by directory.** Otherwise the app lists Claude Code's sessions with `claude agents --json` and Codex's TUI sessions (see [Codex sessions](#codex-sessions)), and keeps those whose directory is inside the diff's worktree, and not inside a nested worktree or repository. With one match it pushes, with several it shows a picker, and with none it copies the prompt. The picker shows enough to tell sessions apart, such as the session's name, directory, and last activity.
 
 - The toolbar shows the tied session and lets the user change it. Its help names the session's agent, and the picker labels each session with its agent.
 - Both agents are listed at once. One agent failing to list hides none of the other's sessions; the picker says which agent could not be listed. If the tied session's agent cannot be listed, the prompt is copied, because whether that session is still live cannot be told.
@@ -603,7 +605,7 @@ Sending works as follows.
 Delivery state works as follows.
 
 - The socket returns nothing, so "sent" does not prove the session read the message.
-- "Waiting on a permission prompt" comes from `waitingFor` in `claude agents --json`.
+- "Waiting on a permission prompt" comes from `waitingFor` in `claude agents --json`, or from a Codex thread's `waitingOnApproval` flag on the background server.
 - "Picked up" means the agent has read the review through the CLI or MCP tools.
 - A session's `busy` status is not used, because a session can be busy before the push.
 
@@ -647,33 +649,53 @@ Real Claude Code 2.1.326 sessions on Haiku, in throwaway repositories, ran each 
 
 #### Codex sessions
 
-Issue #87 adds Codex CLI sessions, verified on Codex 0.174.0 on 2026-12-06.
+Issue #87 adds Codex sessions, verified on Codex 0.174.0 on 2026-12-06. A Codex TUI session runs in one of two places.
 
-- Codex has no list of its live CLI sessions. The background server's `thread/loaded/list` does not include them.
-- A live CLI session is a `codex` process that holds its session file open: `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl`. The app reads each `codex` process's open files with libproc, and the home is taken from the file's path, so sessions under any `CODEX_HOME` are found.
-- The file's first line, `session_meta`, gives the thread id, directory, `source`, version, and start time. Only `source` `cli` is offered. Subagents, `codex exec`, and the desktop app's threads have other sources. A process that holds several files offers each CLI session once.
-- Names come from `$CODEX_HOME/session_index.jsonl`, where the last line for a thread wins. Last activity is the session file's modification time.
-- A push runs `codex queue --thread <thread id> --message <prompt>`, under the session's `CODEX_HOME`, with the variables that name the app's own session or sandbox removed. It has a 20-second limit.
-- The launch tie comes from `CODEX_THREAD_ID` and `CODEX_HOME`. Codex has no inbox socket. When both agents' variables are set, as when one agent runs inside the other's shell, the nearer agent process among the CLI's ancestors decides, and Claude Code wins a tie.
-- Codex has no "waiting on a permission prompt" state, so the footer says the round was sent, then picked up.
+- **On the shared background server.** A plain `codex` starts its thread on `codex app-server --managed-daemon`, starting the server if it is not running. This is the usual case. The TUI's own process holds no session file; the server holds it, and records the thread's `source` as `vscode` and its `originator` as `codex-tui`.
+- **In its own process.** Codex runs the TUI with an embedded server instead when it is given `--no-daemon`, `--remote`, or an option the shared server cannot honour, such as `-c`, `--enable`, `--disable`, `--search`, `--strict-config`, or `--oss`. That process holds the session file, with `source` `cli`. The reasons are from the strings in Codex's binary, and running the TUI with and without `-c` confirmed the main one.
 
-Real Codex 0.174.0 sessions on GPT-6-Astra with low reasoning, in throwaway repositories, with a development build and store, ran each path on 2026-12-06.
+Sessions on the background server:
+
+- The server answers JSON-RPC over a WebSocket on the Unix socket `$CODEX_HOME/app-server-control/app-server-control.sock`, a link to a socket in a private temporary folder. The app connects only if the link and the socket are this user's, and the connected server runs as this user.
+- `initialize`, then `thread/loaded/list`, then `thread/read` for each thread, give each thread's id, directory, name, status, and times. The server's version comes from its user agent.
+- Only top-level threads with `originator` `codex-tui` are offered. The desktop app runs its own app server, not the shared one, and its threads' originator is `codex_desktop`, so they are not offered even if they appear. The IDE extension's and `codex exec`'s threads, and subagents, are not offered either.
+- The whole exchange has a two-second limit. A missing, foreign, or silent server means no sessions from it, never a listing failure, so it hides nothing else.
+- The default home's server is listed, and the tied session's own `CODEX_HOME` server if it has one.
+- The thread's status is kept. `active` with `waitingOnApproval` is shown as "waiting on a permission prompt", as for Claude Code.
+
+Sessions in their own process:
+
+- A live session is a `codex` process that holds its session file open: `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl`. The app reads each `codex` process's open files with libproc, and the home is taken from the file's path, so sessions under any `CODEX_HOME` are found.
+- The file's first line, `session_meta`, gives the thread id, directory, `source`, version, and start time. Only `source` `cli` is offered, which leaves out the background server's own threads, subagents, and `codex exec`. A process that holds several files offers each CLI session once.
+- Names come from `$CODEX_HOME/session_index.jsonl`, where the last line for a thread wins. Last activity is the session file's modification time. Codex does not say what such a session is doing.
+
+Both:
+
+- A thread found both ways is listed once, with the server's status.
+- A push runs `codex queue --thread <thread id> --message <prompt>`, under the session's `CODEX_HOME`, with the variables that name the app's own session or sandbox removed. It has a 20-second limit. `codex queue` writes to Codex's queue database through the shared server, and whichever process runs the thread takes it.
+- The launch tie comes from `CODEX_THREAD_ID` and `CODEX_HOME`, which Codex exports to shell commands on the background server too. Codex has no inbox socket. When both agents' variables are set, as when one agent runs inside the other's shell, the nearer agent process among the CLI's ancestors decides, and Claude Code wins a tie.
+
+Real Codex 0.174.0 sessions on GPT-6-Astra, in throwaway repositories, with a development build and store, ran each path on 2026-12-06. The first four ran in their own process, started with `-c` and low reasoning. The rest were plain `codex` sessions on the background server, at the configured high reasoning, with the development MCP server from the repository's `.codex/config.toml`.
 
 | Case | Result |
 |---|---|
-| A session ran `diffraction .`, allowed by a rule, then the user commented and sent | Pushed to the idle session, which read the review over MCP, made the change, and replied; the footer said picked up |
-| No session at the first send, then a session read the pasted prompt over MCP | Round 1 was copied with "No agent session is working in this worktree"; the reader was tied, with its agent |
-| Round 2 sent while that session ran a 45-second command | Pushed with no picker; the session took the prompt after its turn ended, made the change, and replied |
-| The session picker | Listed the session with a Codex label |
+| Own process: a session ran `diffraction .`, allowed by a rule, then the user commented and sent | Pushed to the idle session, which read the review over MCP, made the change, and replied; the footer said picked up |
+| Own process: no session at the first send, then a session read the pasted prompt over MCP | Round 1 was copied with "No agent session is working in this worktree"; the reader was tied, with its agent |
+| Own process: round 2 sent while that session ran a 45-second command | Pushed with no picker; the session took the prompt after its turn ended, made the change, and replied |
+| Own process: the session picker | Listed the session with a Codex label |
+| Server: the session picker | Listed the session, Idle, with a Codex label |
+| Server: one idle session in the worktree, nothing tied | Pushed; the TUI showed the prompt as the user's message and ran it as a normal turn |
+| Server: round 2 sent while the session ran a 45-second command | Pushed; the footer noted the agent was still working; the TUI ran the prompt after the turn ended; the MCP reader tie and the reply recorded the thread id from `_meta` |
+| Server: round 3 sent while the session waited on an approval | The footer said the session was waiting on a permission prompt. Declining with Esc interrupted the turn, and the prompt stayed queued until the session's next turn ended, then ran |
 
-- Replies over MCP recorded the thread id, found from the server's parent process.
-- A session waiting on an approval prompt was not tested.
+- `CODEX_THREAD_ID` was set in a shell command the background server ran.
 
 Limits:
 
-- Some Codex TUI sessions run their thread on the shared background server, `codex app-server --managed-daemon`, which then holds the session file, with source `vscode`. These are not found, and the prompt is copied. Every session started for testing ran in its own process, so what decides this is not known.
-- Desktop-app sessions are out of scope.
-- The session file, its index, and `codex queue` are not formal public contracts.
+- When a TUI quits, the server keeps its thread loaded until the thread has had no client and been idle for a while, about a minute here (`thread_unload_delay_secs`). A push in that window would run in a thread nobody watches. Nothing the server reports tells such a thread from one a TUI shows.
+- After the user declines an approval with Esc, the queued prompt waits for the session's next turn.
+- The desktop app's sessions are out of scope.
+- The session file, its index, the background server's protocol, and `codex queue` are not formal public contracts.
 
 Claude Code channels also work, but they need a development flag on every launch and cannot attach to a running session.
 Channels are set aside unless custom channels leave that gate.
@@ -688,7 +710,7 @@ A plugin monitor is a possible backup path if the inbox format changes, but it i
 
 - **Session matching**: decide how to pre-select "the session that wrote the code" when several sessions share a worktree, and which session receives a review of a PR that has no local worktree.
 - **Version range**: decide how each agent's tested range widens as Claude Code and Codex release.
-- **Codex sessions on the background server**: find what puts a TUI session's thread on `codex app-server --managed-daemon`, and whether `codex queue` reaches it.
+- **Codex threads without a TUI**: find a way to tell a thread a TUI shows from one the background server keeps loaded after its TUI quit.
 - **Bypass-permissions sessions**: confirm the documented hold-for-approval behaviour by running it.
 - **Relinking**: decide how a review finds its repo after the repo directory moves, for example by root commit and remote URL.
 - **Large rounds**: the Swift writer was measured at 23 changed files; measure a round of hundreds of files, and decide whether to pack a long review's loose objects.

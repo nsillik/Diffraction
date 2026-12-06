@@ -120,7 +120,7 @@ Only the app creates and migrates the database, so launch the app once with the 
 
 ## Develop live push safely
 
-Send to Agent writes into running Claude Code and Codex sessions. `claude agents --json` lists every Claude Code session you have open, and the app finds every Codex CLI session too.
+Send to Agent writes into running Claude Code and Codex sessions. `claude agents --json` lists every Claude Code session you have open, and the app finds every Codex TUI session too.
 While developing, open the app only on a throwaway repository, and set `DIFFRACTION_PUSH_ROOT` to the folder that holds it.
 The app then refuses to push to any session working outside that folder, and copies the prompt instead:
 
@@ -133,16 +133,16 @@ Launch the app this way before running `diffraction`, so the URL reaches this in
 If another copy of the app is running, such as one you use every day, a URL can reach that copy instead. Add `-DiffractionOpen <path>` to open a repository at launch without a URL, and `-DiffractionRevision <rev>` to open a commit or range there.
 Run the CLI with `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_MESSAGING_SOCKET`, and `CODEX_THREAD_ID` unset, unless it runs inside a throwaway session, or the review is tied to the session you run it from.
 
-To try Codex, start it in the throwaway repository with the development CLI and store, using `-c` overrides rather than editing `~/.codex/config.toml`:
+To try Codex the way it usually runs, on its shared background server, start a plain `codex` in the throwaway repository, and point the repository's own `.codex/config.toml` at the development CLI and store, rather than editing `~/.codex/config.toml`:
 
 ```sh
 S="$PWD/nsillik-tmp/store" CLI="$PWD/build/DerivedData/Build/Products/Debug/Diffraction.app/Contents/Helpers/diffraction"
-cd nsillik-tmp/push/repo && DIFFRACTION_STORE="$S" codex \
-  -c "mcp_servers.diffraction.command=\"$CLI\"" -c 'mcp_servers.diffraction.args=["mcp"]' \
-  -c "mcp_servers.diffraction.env={DIFFRACTION_STORE=\"$S\"}"
+mkdir -p nsillik-tmp/push/repo/.codex && printf '[mcp_servers.diffraction]\ncommand = "%s"\nargs = ["mcp"]\nenv = { DIFFRACTION_STORE = "%s" }\n' "$CLI" "$S" \
+  > nsillik-tmp/push/repo/.codex/config.toml
+cd nsillik-tmp/push/repo && codex
 ```
 
-Use absolute paths: Codex runs commands with the `PATH` of your login shell, so `diffraction` alone may find your installed copy. Codex asks you to trust a new folder once, which adds it to `~/.codex/config.toml`.
+Codex reads a repository's `.codex/config.toml` once you trust the folder, which adds it to `~/.codex/config.toml`. Any `-c` option makes Codex run the session in its own process instead of on the background server. Shell commands on the background server get the server's environment, not your shell's, so give them absolute paths and `DIFFRACTION_STORE` explicitly.
 
 ## Run against a sample document
 
