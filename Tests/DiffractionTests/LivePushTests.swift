@@ -193,7 +193,7 @@ extension WindowReviewModelTests {
   }
 
   @Test func sessionsThatCannotBeListedCopyThePrompt() async throws {
-    sessions.listErrors.setValue([.claudeCode: AgentSessionsError.listFailed("claude was not found.")])
+    sessions.listErrors.setValue([.claudeCode: AgentSessionsError.listFailed(.claudeCode, "claude was not found.")])
     let (review, diff) = make()
     let observer = observing(review)
     defer { observer.cancel() }
@@ -220,11 +220,19 @@ extension WindowReviewModelTests {
     await review.sendToAgent { nil }
     let saved = try #require(review.review)
     #expect(sessions.pushes.value.map(\.route) == [.codexQueue(thread: "t1", codexHome: "/work/codex-home")])
-    #expect(sessions.pushes.value.first?.text == AgentPrompt.text(review: saved.id, openComments: 1))
+    // Codex shows the prompt as the user's own message, so it does not say it is not from another session.
+    let pushed = try #require(sessions.pushes.value.first?.text)
+    #expect(pushed == AgentPrompt.text(review: saved.id, openComments: 1, agent: .codex))
+    #expect(pushed.hasPrefix("This is the user's code review from Diffraction, their diff review app.\n\nReview "))
     #expect(review.lastSend == .pushed(round: 1, session: "fix auth"))
     #expect(try await store.rounds(of: saved.id).first?.deliveredTo == "t1")
-    // Codex has no waiting state, so a push stays sent until the agent reads the review.
     await waitUntil { review.deliveryState == .sent }
+    // The background server says when the session waits on an approval.
+    sessions.live.setValue([
+      FakeSessions.codex("t1", name: "fix auth", status: "waiting", waitingFor: "permission prompt", codexHome: "/work/codex-home")
+    ])
+    await clock.advance(by: WindowReviewModel.deliveryPollInterval)
+    await waitUntil { review.deliveryState == .waitingOnPermission }
     try await store.markPickedUp(saved.id, by: SessionEnvironment(agent: .codex, id: "t1"))
     await waitUntil { review.deliveryState == .pickedUp }
   }
@@ -253,7 +261,7 @@ extension WindowReviewModelTests {
 
   /// Claude Code failing to list hides no Codex session.
   @Test func oneAgentFailingStillPushesToTheOther() async throws {
-    sessions.listErrors.setValue([.claudeCode: AgentSessionsError.listFailed("broken")])
+    sessions.listErrors.setValue([.claudeCode: AgentSessionsError.listFailed(.claudeCode, "broken")])
     sessions.live.setValue([FakeSessions.codex("t1")])
     let (review, observer) = try await reviewWithADraft()
     defer { observer.cancel() }
@@ -272,7 +280,7 @@ extension WindowReviewModelTests {
     await review.sessionChosen(try #require(review.sessionChoice?.sessions.first { $0.id == "t1" }))
     await waitUntil { review.review?.agentSession == "t1" }
 
-    sessions.listErrors.setValue([.codex: AgentSessionsError.listFailed("broken")])
+    sessions.listErrors.setValue([.codex: AgentSessionsError.listFailed(.codex, "broken")])
     var copied: [String] = []
     review.copyPrompt = { copied.append($0) }
     await review.sendToAgent { nil }
@@ -281,7 +289,7 @@ extension WindowReviewModelTests {
       review.lastSend
         == .copied(
           round: 1, prompt: copied[0],
-          reason: .sessionsUnavailable("Codex's sessions could not be listed. claude agents failed: broken")))
+          reason: .sessionsUnavailable("Codex's sessions could not be listed. Reading Codex's sessions failed: broken")))
   }
 
   /// The picker lists both agents' sessions, and says when an agent could not be listed.
@@ -297,7 +305,7 @@ extension WindowReviewModelTests {
     #expect(choice.unlisted == nil)
     review.sessionChoiceCancelled()
 
-    sessions.listErrors.setValue([.claudeCode: AgentSessionsError.listFailed("broken")])
+    sessions.listErrors.setValue([.claudeCode: AgentSessionsError.listFailed(.claudeCode, "broken")])
     await review.chooseSessionTapped()
     let partial = try #require(review.sessionChoice)
     #expect(partial.sessions.map(\.id) == ["codex"])

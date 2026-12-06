@@ -645,18 +645,21 @@ final class WindowReviewModel {
         return
       }
       let sent = try await store.threads(in: review.id, includingDrafts: false)
+      // A pushed prompt is worded for the session's agent.
+      let agent: AgentKind? = if case let .push(session)? = target { session.agent } else { nil }
       let prompt: String
       if approval {
         // Review comments sent with the approval are its notes.
         let notes = sent.filter { $0.comment.roundID == round.id && $0.comment.scope == .review }.map(\.id)
         prompt = AgentPrompt.approval(
           review: review.id, headCommit: round.headCommit, includesUncommitted: key.comparison.includesUncommitted,
-          notes: notes)
+          notes: notes, agent: agent)
       } else {
         // The first send after a checkpoint says the code up to it was already reviewed.
         let checkpoint = AgentPrompt.checkpoint(before: round, in: try await store.rounds(of: review.id))
         prompt = AgentPrompt.text(
-          review: review.id, openComments: sent.count { $0.comment.status == .open }, checkpoint: checkpoint)
+          review: review.id, openComments: sent.count { $0.comment.status == .open }, checkpoint: checkpoint,
+          agent: agent)
       }
       guard let target else {
         logger.info("Approved round \(round.number) of \(review.id, privacy: .public) without notifying the agent")

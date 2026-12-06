@@ -275,7 +275,7 @@ import Testing
   static func client(failing: Set<AgentKind> = [], sessions: [LiveSession]) -> AgentSessionsClient {
     AgentSessionsClient(
       list: { agent, _ in
-        if failing.contains(agent) { throw AgentSessionsError.listFailed("broken") }
+        if failing.contains(agent) { throw AgentSessionsError.listFailed(agent, "broken") }
         return sessions.filter { $0.agent == agent }
       },
       installedVersion: { _ in nil }, push: { _, _ in })

@@ -98,7 +98,7 @@ public struct SessionEnvironment: Codable, Hashable, Sendable {
   }
 
   /// An absolute path with no control characters.
-  static func isPlausiblePath(_ path: String) -> Bool {
+  public static func isPlausiblePath(_ path: String) -> Bool {
     path.hasPrefix("/") && path.utf8.count < 4096
       && !path.unicodeScalars.contains { $0.properties.generalCategory == .control }
   }

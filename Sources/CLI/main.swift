@@ -80,7 +80,7 @@ func runAgentCommand(_ arguments: [String]) async -> Never {
   // socket, which a first reader records so later rounds can be pushed. Codex tells its shell commands only.
   let session = SessionEnvironment(environment: environment)
   let findSession: (@Sendable () -> SessionEnvironment?)? =
-    command == .mcp ? { @Sendable in codexSessionThatStartedThisServer(environment) } : nil
+    command == .mcp ? { @Sendable in codexSessionOfThisToolCall(environment) ?? codexSessionThatStartedThisServer(environment) } : nil
   let reviews = AgentReviews(
     connection: ReviewStoreConnection(location: .standard, role: .client), git: try? Git(tools: tools),
     workingDirectory: FileManager.default.currentDirectoryPath, participant: .agent(session: session?.id),
@@ -106,10 +106,21 @@ func runAgentCommand(_ arguments: [String]) async -> Never {
   exit(result.exitCode)
 }
 
-/// The Codex CLI session whose process started this MCP server, if it holds exactly one session file open.
+/// The Codex session a tool call comes from, as Codex names it in the call. This is the only way to tell
+/// sessions on Codex's background server apart, since the server hosts them all and starts this one.
+nonisolated func codexSessionOfThisToolCall(_ environment: [String: String]) -> SessionEnvironment? {
+  guard let thread = ToolCall.codexThread(ToolCall.meta) else { return nil }
+  let home = environment["CODEX_HOME"].flatMap { SessionEnvironment.isPlausiblePath($0) ? $0 : nil }
+  return SessionEnvironment(agent: .codex, id: thread, configDirectory: home)
+}
+
+/// The Codex CLI session whose process started this MCP server, if it holds exactly one session file open: the
+/// fallback when a tool call does not name its thread.
 ///
 /// Codex passes its MCP servers none of its variables, and starts them as children of the session's process. The
-/// session file appears with the first message, after the server starts, so it is looked for at each call.
+/// session file appears with the first message, after the server starts, so it is looked for at each call. A
+/// server started by the background server has it as parent, which holds no CLI session file, so this finds
+/// nothing rather than guessing.
 nonisolated func codexSessionThatStartedThisServer(_ environment: [String: String]) -> SessionEnvironment? {
   let defaultHome = CodexSessions.home(environment["CODEX_HOME"], home: NSHomeDirectory())
   guard let session = CodexSessions.session(heldBy: getppid(), defaultHome: defaultHome) else { return nil }

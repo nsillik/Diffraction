@@ -259,3 +259,13 @@ public enum AgentError: Error, Equatable, Sendable, LocalizedError {
   static let sandboxHint =
     "Diffraction cannot write its review store from this sandbox. Use the diffraction MCP tools instead, which run outside it. For Codex, run diffraction setup codex, which lets these commands run outside its sandbox, then restart the session."
 }
+
+extension ToolCall {
+  /// The Codex thread a tool call comes from. Codex names it in each tool call's `_meta`, as `threadId`, next
+  /// to its `x-codex-turn-metadata`; other clients send neither. Verified on Codex 0.174.0.
+  public static func codexThread(_ meta: JSON?) -> String? {
+    guard let meta, meta["x-codex-turn-metadata"]?.object != nil else { return nil }
+    let id = meta["threadId"]?.string ?? meta["x-codex-turn-metadata"]?["thread_id"]?.string
+    return id.flatMap { SessionEnvironment.isPlausibleID($0) ? $0 : nil }
+  }
+}

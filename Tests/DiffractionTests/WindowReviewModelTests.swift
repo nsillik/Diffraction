@@ -559,11 +559,11 @@ nonisolated final class FakeSessions: Sendable {
   /// A Codex CLI session working in `cwd`, on a tested version.
   static func codex(
     _ id: String, cwd: String = "/project", name: String? = nil, version: AgentVersion? = AgentVersion([0, 174, 0]),
-    active: TimeInterval = 0, codexHome: String? = nil
+    status: String? = nil, waitingFor: String? = nil, active: TimeInterval = 0, codexHome: String? = nil
   ) -> LiveSession {
     LiveSession(
-      agent: .codex, id: id, pid: 5151, cwd: cwd, name: name, version: version,
-      updatedAt: Date(timeIntervalSince1970: active), configDirectory: codexHome)
+      agent: .codex, id: id, pid: 5151, cwd: cwd, name: name, status: status, waitingFor: waitingFor,
+      version: version, updatedAt: Date(timeIntervalSince1970: active), configDirectory: codexHome)
   }
 }
 

@@ -138,7 +138,7 @@ private struct SessionRow: View {
     case "busy": return "Working"
     case "waiting": return "Waiting for input"
     case "idle": return "Idle"
-    // Codex does not say what its session is doing.
+    // A Codex session in its own process does not say what it is doing.
     default: return "Running"
     }
   }

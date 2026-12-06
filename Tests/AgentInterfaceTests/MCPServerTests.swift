@@ -25,12 +25,16 @@ struct MCPServerTests {
       ToolDefinition(
         name: "fail", title: "Fail", description: "Returns a tool error.", inputSchema: ["type": "object"],
         readOnly: true, idempotent: true),
+      ToolDefinition(
+        name: "thread", title: "Thread", description: "Returns the Codex thread the call names.",
+        inputSchema: ["type": "object"], readOnly: true, idempotent: true),
     ]
 
     func call(_ name: String, arguments: [String: JSON]) async -> ToolResult {
       switch name {
       case "echo": return ToolResult(text: arguments["text"]?.string ?? "")
       case "fail": return ToolResult(text: "No comment c99.", isError: true)
+      case "thread": return ToolResult(text: ToolCall.codexThread(ToolCall.meta) ?? "none")
       default:
         started.continuation.yield(name)
         for await _ in gate.stream { break }
@@ -130,7 +134,7 @@ struct MCPServerTests {
     wire.send(["jsonrpc": "2.0", "id": "list", "method": "tools/list"])
     let list = try #require(await wire.next())
     #expect(list["id"] == "list")
-    #expect(list["result"]?["tools"]?.array?.compactMap { $0["name"]?.string } == ["echo", "wait", "fail"])
+    #expect(list["result"]?["tools"]?.array?.compactMap { $0["name"]?.string } == ["echo", "wait", "fail", "thread"])
 
     wire.send(Self.call(2, "echo", ["text": "hello\nworld"]))
     let echo = try #require(await wire.next())
@@ -142,6 +146,26 @@ struct MCPServerTests {
     wire.send(Self.call(3, "fail"))
     let failure = try #require(await wire.next())
     #expect(failure["result"]?["isError"] == true)
+    await wire.shutDown()
+  }
+
+  /// A tool sees the call's `_meta`, where Codex names the thread it calls from (issue #87).
+  @Test func aToolSeesTheCallsMeta() async throws {
+    let wire = Wire(tools: Tools())
+    // As Codex 0.174.0 sends it, shortened.
+    let meta: JSON = [
+      "callId": "exec-1", "threadId": "01a24d60-eeb1-7a60-a81a-147eebae62be",
+      "x-codex-turn-metadata": ["thread_id": "01a24d60-eeb1-7a60-a81a-147eebae62be", "turn_trigger": "queue"],
+    ]
+    wire.send(["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "thread", "arguments": [:], "_meta": meta]])
+    #expect(try #require(await wire.next())["result"]?["content"] == [["type": "text", "text": "01a24d60-eeb1-7a60-a81a-147eebae62be"]])
+    // Without Codex's turn metadata, a thread id is not trusted to be Codex's.
+    wire.send(["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "thread", "_meta": ["threadId": "t1"]]])
+    #expect(try #require(await wire.next())["result"]?["content"] == [["type": "text", "text": "none"]])
+    wire.send(Self.call(3, "thread"))
+    #expect(try #require(await wire.next())["result"]?["content"] == [["type": "text", "text": "none"]])
+    #expect(ToolCall.codexThread(["x-codex-turn-metadata": ["thread_id": "t2"]]) == "t2")
+    #expect(ToolCall.codexThread(["x-codex-turn-metadata": [:], "threadId": "bad id"]) == nil)
     await wire.shutDown()
   }
 

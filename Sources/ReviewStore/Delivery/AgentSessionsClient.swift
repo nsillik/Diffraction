@@ -92,10 +92,7 @@ extension AgentSessionsClient: DependencyKey {
       list: { agent, configDirectory in
         switch agent {
         case .claudeCode: try await listClaudeCode(configDirectory: configDirectory)
-        case .codex:
-          // Every Codex home's sessions are found, so the configuration folder is not needed to list them.
-          CodexSessions.live(
-            defaultHome: CodexSessions.home(ProcessInfo.processInfo.environment["CODEX_HOME"], home: NSHomeDirectory()))
+        case .codex: listCodex(configDirectory: configDirectory)
         }
       },
       installedVersion: { agent in
@@ -136,9 +133,9 @@ extension AgentSessionsClient: DependencyKey {
   /// Fails loudly, so a test that forgets to replace it never lists or messages a real session.
   public static var testValue: AgentSessionsClient {
     AgentSessionsClient(
-      list: { _, _ in
+      list: { agent, _ in
         reportIssue("AgentSessionsClient.list is not set in this test.")
-        throw AgentSessionsError.listFailed("Not available in tests.")
+        throw AgentSessionsError.listFailed(agent, "Not available in tests.")
       },
       installedVersion: { _ in
         reportIssue("AgentSessionsClient.installedVersion is not set in this test.")
@@ -146,7 +143,7 @@ extension AgentSessionsClient: DependencyKey {
       },
       push: { _, _ in
         reportIssue("AgentSessionsClient.push is not set in this test.")
-        throw AgentSessionsError.listFailed("Not available in tests.")
+        throw AgentSessionsError.queueFailed("Not available in tests.")
       }
     )
   }
@@ -160,7 +157,7 @@ extension AgentSessionsClient: DependencyKey {
     let output = try await Subprocess.run(
       executable: claude.path, arguments: ["agents", "--json"], environment: environment, timeout: .seconds(10))
     guard output.status == 0 else {
-      throw AgentSessionsError.listFailed(output.standardErrorText.isEmpty ? "status \(output.status)" : output.standardErrorText)
+      throw AgentSessionsError.listFailed(.claudeCode, output.standardErrorText.isEmpty ? "status \(output.status)" : output.standardErrorText)
     }
     let config = ClaudeSessions.configDirectory(environment["CLAUDE_CONFIG_DIR"], home: NSHomeDirectory())
     return try ClaudeSessions.parseAgents(output.standardOutput).map { session in
@@ -174,6 +171,33 @@ extension AgentSessionsClient: DependencyKey {
       }
       return session
     }
+  }
+
+  /// Codex's sessions: those on the background server of the default home, and of the session's own home if
+  /// it has one, then those running in their own process, under any home. A thread is listed once, with the
+  /// server's status when the server hosts it. A server that is missing or silent hides nothing else.
+  private static func listCodex(configDirectory: String?) -> [LiveSession] {
+    let defaultHome = CodexSessions.canonical(
+      CodexSessions.home(ProcessInfo.processInfo.environment["CODEX_HOME"], home: NSHomeDirectory()))
+    var homes = [defaultHome]
+    if let configDirectory, SessionEnvironment.isPlausiblePath(configDirectory) {
+      let home = CodexSessions.canonical(configDirectory)
+      if home != defaultHome { homes.append(home) }
+    }
+    return merged(
+      hosted: homes.flatMap { CodexDaemon.sessions(home: $0, defaultHome: defaultHome) },
+      inProcess: CodexSessions.live(defaultHome: defaultHome))
+  }
+
+  /// Sessions from the background server first, then those running in their own process, each thread once.
+  /// Working directories have symlinks resolved.
+  static func merged(hosted: [LiveSession], inProcess: [LiveSession]) -> [LiveSession] {
+    var seen = Set<String>()
+    return (hosted.map { session in
+      var session = session
+      session.cwd = CodexSessions.canonical(session.cwd)
+      return session
+    } + inProcess).filter { seen.insert($0.id).inserted }
   }
 
   /// This process's environment for `claude`, with the session's configuration folder when it has its own.
@@ -200,12 +224,14 @@ extension AgentSessionsClient: DependencyKey {
 }
 
 public enum AgentSessionsError: Error, Equatable, Sendable, LocalizedError {
-  case listFailed(String)
+  /// Listing an agent's sessions failed.
+  case listFailed(AgentKind, String)
   case queueFailed(String)
 
   public var errorDescription: String? {
     switch self {
-    case let .listFailed(detail): "claude agents failed: \(detail)"
+    case let .listFailed(.claudeCode, detail): "claude agents failed: \(detail)"
+    case let .listFailed(.codex, detail): "Reading Codex's sessions failed: \(detail)"
     case let .queueFailed(detail): "codex queue failed: \(detail)"
     }
   }
