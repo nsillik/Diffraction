@@ -56,16 +56,43 @@ public struct SessionEnvironment: Codable, Hashable, Sendable {
       agent: .codex, id: id, configDirectory: environment["CODEX_HOME"].flatMap { isPlausiblePath($0) ? $0 : nil })
   }
 
-  /// The agent whose process is the nearest ancestor of `pid`, or nil if neither is found.
+  /// The agent whose process is the nearest ancestor of `pid`, or nil if neither is found with confidence.
+  public static func innermostAgent(of pid: Int32) -> AgentKind? {
+    let found = Processes.nearestAncestor(of: pid) { process -> Ancestor? in
+      ancestor(name: Processes.name(process), executable: Processes.executable(process)) {
+        Processes.arguments(process)
+      }
+    }
+    guard case let .agent(agent)? = found else { return nil }
+    return agent
+  }
+
+  /// What an ancestor process says about the agent a command runs in.
+  enum Ancestor: Equatable {
+    case agent(AgentKind)
+    /// A `node` process that runs something else, which may be an agent this does not recognize. It stops the
+    /// walk, so an outer agent is not taken for the inner one.
+    case unknownNode
+  }
+
+  /// What a process is, from its name, its executable, and, only when needed, its arguments; nil for a process
+  /// that is no agent, such as a shell.
   ///
   /// Codex's process is named `codex`. Claude Code's executable is named after its version, such as
-  /// `~/.local/share/claude/versions/2.1.334`, or `claude`.
-  public static func innermostAgent(of pid: Int32) -> AgentKind? {
-    Processes.nearestAncestor(of: pid) { ancestor -> AgentKind? in
-      if Processes.name(ancestor) == "codex" { return .codex }
-      guard let path = Processes.executable(ancestor) else { return nil }
-      return (path as NSString).lastPathComponent == "claude" || path.contains("/claude/versions/") ? .claudeCode : nil
-    }
+  /// `~/.local/share/claude/versions/2.1.334`, or `claude`. Installed with npm, Claude Code runs as `node` with
+  /// its `cli.js` from `@anthropic-ai/claude-code`, or a `claude` link to it, as its script.
+  static func ancestor(name: String?, executable: String?, arguments: () -> [String]) -> Ancestor? {
+    if name == "codex" { return .agent(.codex) }
+    if let executable, isClaudeCode(executable) { return .agent(.claudeCode) }
+    guard name == "node" || executable.map({ ($0 as NSString).lastPathComponent == "node" }) == true else { return nil }
+    // The script is the first argument after node's own options.
+    let script = arguments().dropFirst().first { !$0.hasPrefix("-") }
+    return script.map(isClaudeCode) == true ? .agent(.claudeCode) : .unknownNode
+  }
+
+  private static func isClaudeCode(_ path: String) -> Bool {
+    (path as NSString).lastPathComponent == "claude" || path.contains("/claude/versions/")
+      || path.contains("/@anthropic-ai/claude-code/")
   }
 
   /// The session with every value that could not be real dropped, or nil if its id could not be real. A

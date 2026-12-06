@@ -355,6 +355,17 @@ extension WindowReviewModelTests {
     #expect(sessions.pushes.value.map(\.socket) == ["/fake/here.sock"])
   }
 
+  /// An agent that cannot be listed keeps its earlier sessions, so the tied session keeps its name.
+  @Test func aFailedAgentKeepsItsEarlierSessions() {
+    let claude = FakeSessions.session("claude", name: "fix auth")
+    let codex = FakeSessions.codex("codex", name: "old name")
+    let renamed = FakeSessions.codex("codex", name: "new name")
+    let failed = AgentSessionsClient.Listing(sessions: [renamed], failures: [.claudeCode: "broken"])
+    #expect(WindowReviewModel.updated([claude, codex], with: failed).map(\.name) == ["new name", "fix auth"])
+    let complete = AgentSessionsClient.Listing(sessions: [renamed])
+    #expect(WindowReviewModel.updated([claude, codex], with: complete).map(\.id) == ["codex"])
+  }
+
   /// Settings names each agent's tested versions, which the one setting covers.
   @Test func theSettingsFooterNamesEachAgent() {
     #expect(AgentSettingsView.footer.contains("Claude Code 2.1.325 to 2.1.327 and Codex 0.174.0"))

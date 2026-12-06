@@ -50,6 +50,19 @@ public enum CodexSessions {
     return home.isEmpty ? nil : home
   }
 
+  /// The `CODEX_HOME` of a thread whose session file is among `files`, a process's open files: the file named
+  /// `rollout-<time>-<thread id>.jsonl` under a home's `sessions` folder, where the time is
+  /// `YYYY-MM-DDTHH-MM-SS`.
+  public static func home(ofThread id: String, in files: [String]) -> String? {
+    let suffix = "-\(id).jsonl"
+    let timed = "rollout-".count + "2026-12-06T16-30-06".count
+    return files.lazy.filter { path in
+      let name = (path as NSString).lastPathComponent
+      return name.hasSuffix(suffix) && name.count - suffix.count == timed
+    }
+    .compactMap(home(ofSessionFile:)).first
+  }
+
   /// Parses a session file's first line. A line that is not session metadata, or lacks an id or an absolute
   /// directory, gives nil.
   public static func parseMeta(_ line: Data) -> Meta? {
@@ -150,7 +163,7 @@ public enum CodexSessions {
     (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
   }
 
-  static func canonical(_ path: String) -> String {
+  public static func canonical(_ path: String) -> String {
     guard let resolved = realpath(path, nil) else { return path }
     defer { free(resolved) }
     return String(cString: resolved)

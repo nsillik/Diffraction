@@ -108,10 +108,15 @@ func runAgentCommand(_ arguments: [String]) async -> Never {
 
 /// The Codex session a tool call comes from, as Codex names it in the call. This is the only way to tell
 /// sessions on Codex's background server apart, since the server hosts them all and starts this one.
+///
+/// Codex passes its MCP servers only a few basic variables, not `CODEX_HOME`. The process that started this
+/// server, the background server or the session's own process, holds the thread's session file open, and
+/// its path gives the home. A home that is the default is not recorded.
 nonisolated func codexSessionOfThisToolCall(_ environment: [String: String]) -> SessionEnvironment? {
   guard let thread = ToolCall.codexThread(ToolCall.meta) else { return nil }
-  let home = environment["CODEX_HOME"].flatMap { SessionEnvironment.isPlausiblePath($0) ? $0 : nil }
-  return SessionEnvironment(agent: .codex, id: thread, configDirectory: home)
+  let defaultHome = CodexSessions.canonical(CodexSessions.home(environment["CODEX_HOME"], home: NSHomeDirectory()))
+  let home = CodexSessions.home(ofThread: thread, in: Processes.openFiles(getppid())).map(CodexSessions.canonical)
+  return SessionEnvironment(agent: .codex, id: thread, configDirectory: home == defaultHome ? nil : home)
 }
 
 /// The Codex CLI session whose process started this MCP server, if it holds exactly one session file open: the

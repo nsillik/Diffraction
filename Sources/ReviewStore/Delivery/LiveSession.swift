@@ -14,7 +14,8 @@ public struct LiveSession: Hashable, Sendable, Identifiable {
   public var cwd: String
   /// The session's display name, if it has one.
   public var name: String?
-  /// `busy`, `waiting`, or `idle`. Codex does not say, so it is nil for Codex.
+  /// `busy`, `waiting`, or `idle`, from Claude Code or from Codex's background server. A Codex session in its own
+  /// process does not say, so it is nil for one.
   public var status: String?
   /// What a waiting session waits for, such as `permission prompt`.
   public var waitingFor: String?

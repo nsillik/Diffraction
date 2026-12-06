@@ -30,7 +30,8 @@ public struct AgentReviews: Sendable {
     self.git = git
     self.workingDirectory = workingDirectory
     self.participant = participant
-    if let known = session ?? participant.session.map({ SessionEnvironment(id: $0) }) {
+    // An id alone is Claude Code's by default; the store never changes the agent it recorded first.
+    if let known = session ?? participant.session.flatMap({ SessionEnvironment(id: $0).validated }) {
       self.findSession = { known }
     } else {
       self.findSession = findSession ?? { nil }

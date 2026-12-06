@@ -57,6 +57,37 @@ import Testing
         == SessionEnvironment(agent: .codex, id: "t1", configDirectory: "/c"))
   }
 
+  /// The nearest agent process decides. Claude Code installed with npm runs as `node`, and a `node` that is no
+  /// known agent stops the walk, so an outer Codex is not taken for it.
+  @Test func ancestorsAreRecognized() {
+    #expect(SessionEnvironment.ancestor(name: "codex", executable: "/x/codex") { [] } == .agent(.codex))
+    #expect(
+      SessionEnvironment.ancestor(name: "2.1.334", executable: "/Users/me/.local/share/claude/versions/2.1.334") { [] }
+        == .agent(.claudeCode))
+    #expect(
+      SessionEnvironment.ancestor(name: "node", executable: "/opt/homebrew/bin/node") {
+        ["node", "--no-warnings", "/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js"]
+      } == .agent(.claudeCode))
+    #expect(
+      SessionEnvironment.ancestor(name: "node", executable: "/opt/homebrew/bin/node") { ["node", "/opt/homebrew/bin/claude"] }
+        == .agent(.claudeCode))
+    #expect(
+      SessionEnvironment.ancestor(name: "node", executable: "/opt/homebrew/bin/node") { ["node", "/x/server.js"] }
+        == .unknownNode)
+    #expect(SessionEnvironment.ancestor(name: "zsh", executable: "/bin/zsh") { [] } == nil)
+  }
+
+  @Test func processArgumentsAreRead() {
+    // KERN_PROCARGS2: a count of 2, the executable path and its padding, then the arguments.
+    var bytes: [UInt8] = [2, 0, 0, 0]
+    for (text, padding) in [("/bin/node", 3), ("node", 1), ("cli.js", 1), ("PATH=/bin", 1)] {
+      bytes += Array(text.utf8)
+      bytes += [UInt8](repeating: 0, count: padding)
+    }
+    #expect(Processes.parseArguments(bytes) == ["node", "cli.js"])
+    #expect(!Processes.arguments(getpid()).isEmpty)
+  }
+
   @Test func outsideClaudeCodeThereIsNoSession() {
     #expect(SessionEnvironment(environment: [:]) == nil)
     #expect(SessionEnvironment(environment: ["CLAUDE_CODE_SESSION_ID": ""]) == nil)
@@ -174,6 +205,10 @@ import Testing
     #expect(AgentVersion("two") == nil)
     #expect(AgentVersion("2..1") == nil)
     #expect(AgentVersion("codex-cli 0.174.0") == AgentVersion([0, 174, 0]))
+    // A prerelease or build compares as its release, so it can be pushed to when untested versions are allowed.
+    #expect(AgentVersion("codex-cli 0.175.0-alpha.2") == AgentVersion([0, 175, 0]))
+    #expect(AgentVersion("2.1.326+abc (Claude Code)") == AgentVersion([2, 1, 326]))
+    #expect(!AgentKind.codex.testedVersions.contains(AgentVersion("0.175.0-alpha.2")!))
     #expect(AgentKind.claudeCode.testedVersions.contains(AgentVersion([2, 1, 325])))
     #expect(AgentKind.claudeCode.testedVersions.contains(AgentVersion([2, 1, 326])))
     #expect(AgentKind.claudeCode.testedVersions.contains(AgentVersion([2, 1, 327])))
@@ -222,6 +257,19 @@ import Testing
     #expect(CodexSessions.parseIndex(Data(index.utf8)) == ["t1": "Renamed", "t2": "Other"])
   }
 
+  /// An MCP server gets no `CODEX_HOME`, so a tool call's thread finds its home by the session file its
+  /// server's parent holds.
+  @Test func aThreadsHomeComesFromItsHeldFile() {
+    let files = [
+      "/Users/me/.codex/sessions/2026/12/06/rollout-2026-12-06T16-30-06-01a24d43-9e16.jsonl",
+      "/work/codex/sessions/2026/12/06/rollout-2026-12-06T17-02-07-01a24d60-eeb1.jsonl",
+    ]
+    #expect(CodexSessions.home(ofThread: "01a24d60-eeb1", in: files) == "/work/codex")
+    #expect(CodexSessions.home(ofThread: "01a24d43-9e16", in: files) == "/Users/me/.codex")
+    #expect(CodexSessions.home(ofThread: "9e16", in: files) == nil)
+    #expect(CodexSessions.home(ofThread: "other", in: files) == nil)
+  }
+
   @Test func theHomeComesFromTheSessionFilesPath() {
     #expect(
       CodexSessions.home(ofSessionFile: "/Users/me/.codex/sessions/2026/12/06/rollout-2026-12-06T16-15-24-t1.jsonl")
@@ -267,6 +315,19 @@ import Testing
     try Data("\(long)\nsecond line\n".utf8).write(to: file)
     #expect(CodexSessions.readFirstLine(file.path) == Data(long.utf8))
     #expect(CodexSessions.readFirstLine(folder.appendingPathComponent("missing").path) == nil)
+  }
+}
+
+/// The environment agent commands run in.
+@Suite struct AgentCommandEnvironmentTests {
+  /// An app opened from Finder has launchd's minimal PATH, which misses `node` for an npm-installed agent.
+  @Test func agentCommandsGetTheToolsPath() {
+    let base = ["PATH": "/usr/bin:/bin", "CODEX_THREAD_ID": "t", "CODEX_SANDBOX": "seatbelt", "CLAUDE_CODE_SESSION_ID": "s", "HOME": "/h"]
+    let codex = AgentSessionsClient.codexEnvironment(codexHome: "/work/codex", path: "/opt/homebrew/bin:/usr/bin", base: base)
+    #expect(codex == ["PATH": "/opt/homebrew/bin:/usr/bin", "CODEX_HOME": "/work/codex", "CLAUDE_CODE_SESSION_ID": "s", "HOME": "/h"])
+    let claude = AgentSessionsClient.claudeEnvironment(configDirectory: nil, path: "/opt/homebrew/bin:/usr/bin", base: base)
+    #expect(claude == ["PATH": "/opt/homebrew/bin:/usr/bin", "CODEX_THREAD_ID": "t", "CODEX_SANDBOX": "seatbelt", "HOME": "/h"])
+    #expect(AgentSessionsClient.codexEnvironment(codexHome: nil, path: nil, base: base)["PATH"] == "/usr/bin:/bin")
   }
 }
 

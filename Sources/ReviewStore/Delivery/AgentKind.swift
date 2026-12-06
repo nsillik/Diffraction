@@ -40,10 +40,13 @@ public struct AgentVersion: Hashable, Sendable, Comparable, CustomStringConverti
     self.components = components
   }
 
-  /// Parses `2.1.326`, `2.1.326 (Claude Code)`, or `codex-cli 0.174.0`: the first word that is a version.
+  /// Parses `2.1.326`, `2.1.326 (Claude Code)`, or `codex-cli 0.174.0`: the first word that is a version. A
+  /// prerelease or build suffix, as in `0.175.0-alpha.2` or `2.1.326+abc`, is ignored, so it compares as its
+  /// release does.
   public init?(_ text: String) {
     for word in text.split(whereSeparator: \.isWhitespace) {
-      let parts = word.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
+      let release = word.prefix { $0 != "-" && $0 != "+" }
+      let parts = release.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
       guard parts.count >= 2, parts.count <= 4, parts.allSatisfy({ $0 != nil && $0! >= 0 }) else { continue }
       components = parts.map { $0! }
       return

@@ -64,6 +64,35 @@ public enum Processes {
     return String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
   }
 
+  /// A process's arguments, its executable's name first, or none if they cannot be read. Only this user's
+  /// processes can be read.
+  public static func arguments(_ pid: Int32) -> [String] {
+    var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+    var size = 0
+    guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return [] }
+    var buffer = [UInt8](repeating: 0, count: size)
+    guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return [] }
+    return parseArguments(Array(buffer.prefix(size)))
+  }
+
+  /// Parses `KERN_PROCARGS2`: the argument count, the executable path, padding, then the arguments, each
+  /// ending in a zero byte.
+  static func parseArguments(_ bytes: [UInt8]) -> [String] {
+    guard bytes.count > 4 else { return [] }
+    let count = Int(bytes[0]) | Int(bytes[1]) << 8 | Int(bytes[2]) << 16 | Int(bytes[3]) << 24
+    var index = 4
+    // The executable path, then the zero bytes that pad it.
+    while index < bytes.count, bytes[index] != 0 { index += 1 }
+    while index < bytes.count, bytes[index] == 0 { index += 1 }
+    var arguments: [String] = []
+    while arguments.count < count, index < bytes.count {
+      let end = bytes[index...].firstIndex(of: 0) ?? bytes.count
+      arguments.append(String(decoding: bytes[index..<end], as: UTF8.self))
+      index = end + 1
+    }
+    return arguments
+  }
+
   /// The nearest of a process's ancestors, from its parent up, that `matches` picks, with what it said.
   public static func nearestAncestor<Match>(of pid: Int32, matching matches: (Int32) -> Match?) -> Match? {
     var current = pid

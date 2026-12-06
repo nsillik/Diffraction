@@ -98,7 +98,7 @@ struct CodexDaemonTests {
       }
     }
     defer { server.stop() }
-    let sessions = CodexDaemon.sessions(home: server.home, defaultHome: "/elsewhere")
+    let sessions = try CodexDaemon.sessions(home: server.home, defaultHome: "/elsewhere")
     #expect(sessions.map(\.id) == ["t1"])
     #expect(sessions.first?.pid == getpid())
     #expect(sessions.first?.version == AgentVersion([0, 174, 0]))
@@ -108,12 +108,28 @@ struct CodexDaemonTests {
 
   /// A missing or silent server means no sessions, soon.
   @Test func noServerMeansNoSessions() throws {
-    #expect(CodexDaemon.sessions(home: "/nonexistent-codex-home", defaultHome: "/x").isEmpty)
-    let silent = try FakeServer(silent: true) { _, _ in nil }
+    #expect(try CodexDaemon.sessions(home: "/nonexistent-codex-home", defaultHome: "/x").isEmpty)
+    let silent = try FakeServer(silentFor: ["initialize"]) { _, _ in nil }
     defer { silent.stop() }
     let start = ContinuousClock.now
-    #expect(CodexDaemon.sessions(home: silent.home, defaultHome: "/x", timeout: .milliseconds(300)).isEmpty)
+    #expect(try CodexDaemon.sessions(home: silent.home, defaultHome: "/x", timeout: .milliseconds(300)).isEmpty)
     #expect(ContinuousClock.now - start < .seconds(2))
+  }
+
+  /// A server that stops answering after listing its threads fails the listing, since the threads it did not
+  /// describe, such as the tied session, would otherwise look gone.
+  @Test func aServerThatStopsAnsweringFails() throws {
+    let server = try FakeServer(silentFor: ["thread/read"]) { method, _ in
+      switch method {
+      case "initialize": ["userAgent": "codex-tui/0.174.0"]
+      case "thread/loaded/list": ["data": ["t1"], "nextCursor": NSNull()]
+      default: nil
+      }
+    }
+    defer { server.stop() }
+    #expect(throws: CodexDaemon.Failure.timedOut) {
+      try CodexDaemon.sessions(home: server.home, defaultHome: "/x", timeout: .milliseconds(300))
+    }
   }
 
   /// A thread on the server is listed once, with the server's status.
@@ -129,8 +145,8 @@ struct CodexDaemonTests {
 }
 
 /// A Codex background server stand-in: a Unix socket in a temporary Codex home that upgrades to a WebSocket
-/// and answers each JSON-RPC request with `answer`, or with an error when it returns nil. A silent server
-/// answers nothing.
+/// and answers each JSON-RPC request with `answer`, or with an error when it returns nil. It never answers
+/// the methods in `silentFor`.
 final class FakeServer: @unchecked Sendable {
   let home: String
   private let socketPath: String
@@ -141,7 +157,7 @@ final class FakeServer: @unchecked Sendable {
 
   var methods: [String] { lock.withLock { received } }
 
-  init(silent: Bool = false, answer: @escaping @Sendable (String, [String: Any]) -> [String: Any]?) throws {
+  init(silentFor: Set<String> = [], answer: @escaping @Sendable (String, [String: Any]) -> [String: Any]?) throws {
     let folder = temporaryFolder("CodexDaemonTests")
     home = folder.path
     try FileManager.default.createDirectory(
@@ -163,7 +179,7 @@ final class FakeServer: @unchecked Sendable {
     }
     guard bound == 0, listen(listener, 4) == 0 else { throw CocoaError(.fileWriteUnknown) }
     let listener = listener
-    Thread { [self] in serve(listener, silent: silent, answer) }.start()
+    Thread { [self] in serve(listener, silentFor: silentFor, answer) }.start()
   }
 
   func stop() {
@@ -176,7 +192,7 @@ final class FakeServer: @unchecked Sendable {
     try? FileManager.default.removeItem(atPath: home)
   }
 
-  private func serve(_ listener: Int32, silent: Bool, _ answer: (String, [String: Any]) -> [String: Any]?) {
+  private func serve(_ listener: Int32, silentFor: Set<String>, _ answer: (String, [String: Any]) -> [String: Any]?) {
     let fd = accept(listener, nil, nil)
     guard fd >= 0 else { return }
     lock.withLock { connection = fd }
@@ -202,7 +218,7 @@ final class FakeServer: @unchecked Sendable {
         let method = message["method"] as? String
       else { continue }
       lock.withLock { received.append(method) }
-      guard let id = message["id"], !silent else { continue }
+      guard let id = message["id"], !silentFor.contains(method) else { continue }
       // A notification first, which the client skips.
       reply(fd, ["method": "remoteControl/status/changed", "params": [:]])
       if let result = answer(method, message["params"] as? [String: Any] ?? [:]) {

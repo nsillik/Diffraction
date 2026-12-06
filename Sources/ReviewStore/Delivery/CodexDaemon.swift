@@ -17,40 +17,62 @@ public enum CodexDaemon {
     (home as NSString).appendingPathComponent("app-server-control/app-server-control.sock")
   }
 
-  /// The TUI sessions the background server of `home` hosts, or none if there is no server or it does not
-  /// answer within `timeout`. A home other than `defaultHome` is recorded as the sessions' configuration
-  /// folder, so a push uses the same one.
-  public static func sessions(home: String, defaultHome: String, timeout: Duration = .seconds(2)) -> [LiveSession] {
-    let deadline = ContinuousClock.now + timeout
-    guard let connection = try? Connection(path: socketPath(home: home), deadline: deadline) else { return [] }
+  /// The TUI sessions the background server of `home` hosts. A home other than `defaultHome` is recorded as the
+  /// sessions' configuration folder, so a push uses the same one.
+  ///
+  /// No server, or one that does not connect and answer `initialize` within `timeout`, means no sessions. Once
+  /// it has answered, each request has `timeout` of its own, and a server that stops answering or closes
+  /// partway throws, since the list would look complete without the threads it did not describe. A thread
+  /// that unloads between the list and its read is left out.
+  public static func sessions(
+    home: String, defaultHome: String, timeout: Duration = .seconds(2)
+  ) throws(Failure) -> [LiveSession] {
+    guard let connection = try? Connection(path: socketPath(home: home), deadline: ContinuousClock.now + timeout)
+    else { return [] }
     defer { connection.close() }
+    let server: [String: Any]
     do {
-      let server = try connection.request(
+      server = try connection.request(
         "initialize", params: ["clientInfo": ["name": "diffraction", "title": "Diffraction", "version": "1"]])
       try connection.notify("initialized")
-      let version = (server["userAgent"] as? String).flatMap(serverVersion)
-      var ids: [String] = []
-      var cursor: String?
-      // A page limit keeps a misbehaving server from looping forever.
-      for _ in 0..<20 {
-        var params: [String: Any] = [:]
-        if let cursor { params["cursor"] = cursor }
-        let page = try connection.request("thread/loaded/list", params: params)
-        ids += (page["data"] as? [String]) ?? []
-        cursor = page["nextCursor"] as? String
-        if cursor == nil { break }
-      }
-      let configDirectory = home == defaultHome ? nil : home
-      return ids.compactMap { id in
-        // A thread that unloads between the two calls is an error for that thread alone.
-        guard let read = try? connection.request("thread/read", params: ["threadId": id]),
-          let thread = read["thread"] as? [String: Any]
-        else { return nil }
-        return session(thread, pid: connection.peerPID, serverVersion: version, configDirectory: configDirectory)
-      }
     } catch {
       return []
     }
+    let version = (server["userAgent"] as? String).flatMap(serverVersion)
+    var ids: [String] = []
+    var cursor: String?
+    // A page limit keeps a misbehaving server from looping forever.
+    for _ in 0..<20 {
+      var params: [String: Any] = [:]
+      if let cursor { params["cursor"] = cursor }
+      connection.deadline = ContinuousClock.now + timeout
+      let page: [String: Any]
+      do {
+        page = try connection.request("thread/loaded/list", params: params)
+      } catch .rpcError {
+        // A server that cannot list its threads has none to offer.
+        return []
+      }
+      ids += (page["data"] as? [String]) ?? []
+      cursor = page["nextCursor"] as? String
+      if cursor == nil { break }
+    }
+    let configDirectory = home == defaultHome ? nil : home
+    var sessions: [LiveSession] = []
+    for id in ids {
+      connection.deadline = ContinuousClock.now + timeout
+      let read: [String: Any]
+      do {
+        read = try connection.request("thread/read", params: ["threadId": id])
+      } catch .rpcError {
+        continue
+      }
+      guard let thread = read["thread"] as? [String: Any],
+        let session = session(thread, pid: connection.peerPID, serverVersion: version, configDirectory: configDirectory)
+      else { continue }
+      sessions.append(session)
+    }
+    return sessions
   }
 
   /// A live session for a thread `thread/read` describes, or nil if Diffraction does not offer it.
@@ -104,7 +126,7 @@ public enum CodexDaemon {
     (value as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
   }
 
-  enum Failure: Error, Equatable {
+  public enum Failure: Error, Equatable {
     case unsafeSocket
     case unreachable
     case timedOut
@@ -119,7 +141,8 @@ public enum CodexDaemon {
     let fd: Int32
     /// The server's process.
     let peerPID: Int32
-    private let deadline: ContinuousClock.Instant
+    /// When the current request gives up.
+    var deadline: ContinuousClock.Instant
     private var buffer: [UInt8] = []
     private var nextID = 1
 
@@ -196,7 +219,8 @@ public enum CodexDaemon {
       nextID += 1
       try sendText(try Self.json(["id": id, "method": method, "params": params]))
       while true {
-        guard let message = (try? JSONSerialization.jsonObject(with: Data(try receiveText()))) as? [String: Any]
+        let text = try receiveText()
+        guard let message = (try? JSONSerialization.jsonObject(with: Data(text))) as? [String: Any]
         else { throw .protocolError }
         guard message["method"] == nil, (message["id"] as? NSNumber)?.intValue == id else { continue }
         if let error = message["error"] as? [String: Any] { throw .rpcError(error["message"] as? String ?? "error") }

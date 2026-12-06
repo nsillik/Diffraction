@@ -482,7 +482,7 @@ final class WindowReviewModel {
     }
     let listing = await Self.plan(
       agentSessions, review: review, known: tiedSession, worktree: key.worktree)
-    if let live = listing.live { liveSessions = live }
+    if let live = listing.live { liveSessions = Self.updated(liveSessions, with: live) }
     switch listing.plan {
     case let .choose(sessions):
       pendingSend = context
@@ -589,7 +589,7 @@ final class WindowReviewModel {
     defer { isSending = false }
     let context = SendContext(kind: round.approved ? .approval : .feedback, repeating: round)
     let listing = await Self.plan(agentSessions, review: review, known: tiedSession, worktree: key.worktree)
-    if let live = listing.live { liveSessions = live }
+    if let live = listing.live { liveSessions = Self.updated(liveSessions, with: live) }
     switch listing.plan {
     case let .choose(sessions):
       pendingSend = context
@@ -894,7 +894,7 @@ final class WindowReviewModel {
         }
         guard let self, let state = self.deliveryState, state != .pickedUp else { return }
         let listing = await Self.list(client, configDirectories: directories)
-        if listing.failures[session.agent] == nil { self.liveSessions = listing.sessions }
+        if listing.failures[session.agent] == nil { self.liveSessions = Self.updated(self.liveSessions, with: listing) }
       }
     }
   }
@@ -946,7 +946,7 @@ final class WindowReviewModel {
   func chooseSessionTapped() async {
     guard review != nil else { return }
     let listing = await Self.list(agentSessions, configDirectories: Self.directories(of: tiedSession))
-    liveSessions = listing.sessions
+    liveSessions = Self.updated(liveSessions, with: listing)
     let sessions = await Self.candidates(listing.sessions, worktree: key.worktree)
     if sessions.isEmpty, let problem = listing.problem {
       sessionChoice = SessionChoice(sessions: [], purpose: .change, problem: problem)
@@ -1008,7 +1008,16 @@ final class WindowReviewModel {
 
   private func refreshLiveSessions() async {
     let listing = await Self.list(agentSessions, configDirectories: Self.directories(of: tiedSession))
-    if listing.failures.isEmpty || !listing.sessions.isEmpty { liveSessions = listing.sessions }
+    liveSessions = Self.updated(liveSessions, with: listing)
+  }
+
+  /// The live sessions after a listing. An agent that could not be listed keeps the sessions listed for it
+  /// before, so the tied session keeps its name; every other agent's are replaced.
+  nonisolated static func updated(
+    _ earlier: [LiveSession], with listing: AgentSessionsClient.Listing
+  ) -> [LiveSession] {
+    let listed = Set(listing.sessions.map(\.id))
+    return listing.sessions + earlier.filter { listing.failures[$0.agent] != nil && !listed.contains($0.id) }
   }
 
   // With approachable concurrency, a client's nonisolated async closure runs on its caller's actor. These keep
@@ -1041,7 +1050,7 @@ final class WindowReviewModel {
   @concurrent
   private static func plan(
     _ client: AgentSessionsClient, review: Review, known: AgentSession?, worktree: String
-  ) async -> (plan: DeliveryPlan, live: [LiveSession]?, unlisted: String?) {
+  ) async -> (plan: DeliveryPlan, live: AgentSessionsClient.Listing?, unlisted: String?) {
     if review.agentTie == .user && review.agentSession == nil { return (.copy(.userChoseCopy), nil, nil) }
     let worktree = canonicalPath(worktree)
     let directories = directories(of: known)
@@ -1059,7 +1068,7 @@ final class WindowReviewModel {
       tiedSession: review.agentSession, tie: review.agentTie, live: listing.sessions, worktree: worktree)
     // An agent that could not be listed may have a session here, so the footer says so.
     if plan == .copy(.noSession), let problem = listing.problem { plan = .copy(.sessionsUnavailable(problem)) }
-    return (plan, listing.sessions, listing.problem)
+    return (plan, listing, listing.problem)
   }
 
   /// Pushes a prompt to a session, the agent's way, or says why it was not pushed.

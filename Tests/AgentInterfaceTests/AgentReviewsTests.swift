@@ -139,6 +139,14 @@ final class AgentReviewsTests {
     #expect(finds.value >= 2)
   }
 
+  /// A session id that could not be real is never recorded or tied.
+  @Test func anImplausibleSessionIDIsNotRecorded() async throws {
+    let (review, _, _, _) = try await sentReview()
+    _ = try await reviews(session: "bad id").showReview(review.id)
+    #expect(try await store.review(review.id).agentSession == nil)
+    #expect(try await store.agentSession("bad id") == nil)
+  }
+
   /// A session the server was started with wins over finding one.
   @Test func aKnownSessionIsNotLookedFor() async throws {
     let (review, _, _, _) = try await sentReview()

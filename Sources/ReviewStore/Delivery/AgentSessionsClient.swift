@@ -92,15 +92,25 @@ extension AgentSessionsClient: DependencyKey {
       list: { agent, configDirectory in
         switch agent {
         case .claudeCode: try await listClaudeCode(configDirectory: configDirectory)
-        case .codex: listCodex(configDirectory: configDirectory)
+        case .codex:
+          // Reading processes and waiting on the background server block, so they get their own thread.
+          try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[LiveSession], any Error>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+              continuation.resume(with: Result { try listCodex(configDirectory: configDirectory) })
+            }
+          }
         }
       },
       installedVersion: { agent in
         @Dependency(\.tools) var tools
         let tool: Tool = agent == .claudeCode ? .claude : .codex
-        let environment = agent == .claudeCode ? claudeEnvironment(configDirectory: nil) : codexEnvironment(codexHome: nil)
-        guard let executable = try? await tools.environment().require(tool),
-          let output = try? await Subprocess.run(
+        let found = await tools.environment()
+        guard let executable = try? found.require(tool) else { return nil }
+        let environment =
+          agent == .claudeCode
+          ? claudeEnvironment(configDirectory: nil, path: found.pathVariable)
+          : codexEnvironment(codexHome: nil, path: found.pathVariable)
+        guard let output = try? await Subprocess.run(
             executable: executable.path, arguments: ["--version"], environment: environment, timeout: .seconds(10)),
           output.status == 0
         else { return nil }
@@ -117,10 +127,11 @@ extension AgentSessionsClient: DependencyKey {
           }
         case let .codexQueue(thread, codexHome):
           @Dependency(\.tools) var tools
-          let codex = try await tools.environment().require(.codex)
+          let found = await tools.environment()
+          let codex = try found.require(.codex)
           let output = try await Subprocess.run(
             executable: codex.path, arguments: ["queue", "--thread", thread, "--message", text],
-            environment: codexEnvironment(codexHome: codexHome), timeout: .seconds(20))
+            environment: codexEnvironment(codexHome: codexHome, path: found.pathVariable), timeout: .seconds(20))
           guard output.status == 0 else {
             throw AgentSessionsError.queueFailed(
               output.standardErrorText.isEmpty ? "status \(output.status)" : output.standardErrorText)
@@ -152,8 +163,9 @@ extension AgentSessionsClient: DependencyKey {
   /// `claude` there are none.
   private static func listClaudeCode(configDirectory: String?) async throws -> [LiveSession] {
     @Dependency(\.tools) var tools
-    guard let claude = try? await tools.environment().require(.claude) else { return [] }
-    let environment = claudeEnvironment(configDirectory: configDirectory)
+    let found = await tools.environment()
+    guard let claude = try? found.require(.claude) else { return [] }
+    let environment = claudeEnvironment(configDirectory: configDirectory, path: found.pathVariable)
     let output = try await Subprocess.run(
       executable: claude.path, arguments: ["agents", "--json"], environment: environment, timeout: .seconds(10))
     guard output.status == 0 else {
@@ -176,7 +188,7 @@ extension AgentSessionsClient: DependencyKey {
   /// Codex's sessions: those on the background server of the default home, and of the session's own home if
   /// it has one, then those running in their own process, under any home. A thread is listed once, with the
   /// server's status when the server hosts it. A server that is missing or silent hides nothing else.
-  private static func listCodex(configDirectory: String?) -> [LiveSession] {
+  private static func listCodex(configDirectory: String?) throws -> [LiveSession] {
     let defaultHome = CodexSessions.canonical(
       CodexSessions.home(ProcessInfo.processInfo.environment["CODEX_HOME"], home: NSHomeDirectory()))
     var homes = [defaultHome]
@@ -184,9 +196,16 @@ extension AgentSessionsClient: DependencyKey {
       let home = CodexSessions.canonical(configDirectory)
       if home != defaultHome { homes.append(home) }
     }
-    return merged(
-      hosted: homes.flatMap { CodexDaemon.sessions(home: $0, defaultHome: defaultHome) },
-      inProcess: CodexSessions.live(defaultHome: defaultHome))
+    var hosted: [LiveSession] = []
+    for home in homes {
+      do {
+        hosted += try CodexDaemon.sessions(home: home, defaultHome: defaultHome)
+      } catch {
+        // A server that stops answering partway may hide the tied session, so nothing is listed as complete.
+        throw AgentSessionsError.listFailed(.codex, "The background server in \(home) stopped answering.")
+      }
+    }
+    return merged(hosted: hosted, inProcess: CodexSessions.live(defaultHome: defaultHome))
   }
 
   /// Sessions from the background server first, then those running in their own process, each thread once.
@@ -201,9 +220,14 @@ extension AgentSessionsClient: DependencyKey {
   }
 
   /// This process's environment for `claude`, with the session's configuration folder when it has its own.
-  /// The variables that name the session `claude` would otherwise think it runs in are removed.
-  static func claudeEnvironment(configDirectory: String?) -> [String: String] {
-    var environment = ProcessInfo.processInfo.environment
+  /// The variables that name the session `claude` would otherwise think it runs in are removed. `path` is the
+  /// `PATH` the tools were found with: an app opened from Finder has launchd's minimal one, which misses
+  /// `node` for an npm-installed `claude`.
+  static func claudeEnvironment(
+    configDirectory: String?, path: String?, base: [String: String] = ProcessInfo.processInfo.environment
+  ) -> [String: String] {
+    var environment = base
+    if let path { environment["PATH"] = path }
     for name in ["CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDECODE"] {
       environment[name] = nil
     }
@@ -212,9 +236,13 @@ extension AgentSessionsClient: DependencyKey {
   }
 
   /// This process's environment for `codex`, with the session's `CODEX_HOME` when it has its own. The variables
-  /// that name the session or sandbox `codex` would otherwise think it runs in are removed.
-  static func codexEnvironment(codexHome: String?) -> [String: String] {
-    var environment = ProcessInfo.processInfo.environment
+  /// that name the session or sandbox `codex` would otherwise think it runs in are removed. `path` is the `PATH`
+  /// the tools were found with, as for `claude`: an npm-installed `codex` is a `node` script.
+  static func codexEnvironment(
+    codexHome: String?, path: String?, base: [String: String] = ProcessInfo.processInfo.environment
+  ) -> [String: String] {
+    var environment = base
+    if let path { environment["PATH"] = path }
     for name in ["CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED"] {
       environment[name] = nil
     }

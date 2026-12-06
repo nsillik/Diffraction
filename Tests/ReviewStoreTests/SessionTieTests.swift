@@ -213,5 +213,9 @@ struct SessionTieTests {
     try await store.markPickedUp(other.id, by: reader)
     #expect(try await store.review(other.id).agentTie == .reader)
     #expect(try await store.agentSession("01a24d36-reader")?.agent == .codex)
+
+    // A later report that names only the id, which defaults to Claude Code, keeps the recorded agent.
+    try await store.tie(other.id, to: SessionEnvironment(id: "01a24d36-reader"), by: .user)
+    #expect(try await store.agentSession("01a24d36-reader")?.agent == .codex)
   }
 }
