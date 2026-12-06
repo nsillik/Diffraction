@@ -220,22 +220,26 @@ struct GeneralSettingsView: View {
   }
 }
 
-/// How Send to Agent reaches Claude Code (see docs/agentic-features.md, "Live push").
+/// How Send to Agent reaches agent sessions (see docs/agentic-features.md, "Live push").
 struct AgentSettingsView: View {
-  @AppStorage(SettingsModel.allowsUntestedClaudeCodeKey) private var allowsUntestedVersions = false
+  @AppStorage(SettingsModel.allowsUntestedAgentVersionsKey) private var allowsUntestedVersions = false
 
   var body: some View {
     Form {
       Section {
-        Toggle("Push to untested Claude Code versions", isOn: $allowsUntestedVersions)
+        Toggle("Push to untested agent versions", isOn: $allowsUntestedVersions)
       } footer: {
-        Text(
-          "Send to Agent writes the review's prompt into the Claude Code session. Diffraction has tested this with Claude Code \(ClaudeVersion.tested.lowerBound.description) to \(ClaudeVersion.tested.upperBound.description). With other versions it copies the prompt instead, unless this is on."
-        )
-        .font(.caption)
-        .foregroundStyle(.secondary)
+        Text(Self.footer)
+          .font(.caption)
+          .foregroundStyle(.secondary)
       }
     }
     .formStyle(.grouped)
+  }
+
+  /// What the setting covers, with each agent's tested versions.
+  static var footer: String {
+    let tested = AgentKind.allCases.map { "\($0.displayName) \($0.testedVersionsDescription)" }
+    return "Send to Agent writes the review's prompt into the agent's session. Diffraction has tested this with \(tested.joined(separator: " and ")). With other versions it copies the prompt instead, unless this is on."
   }
 }

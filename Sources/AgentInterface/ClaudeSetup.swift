@@ -252,6 +252,10 @@ public enum SetupError: Error, Equatable, Sendable, LocalizedError {
   case unwritable(String, String)
   case claudeFailed(String, String)
   case claudeNotFound
+  case codexFailed(String, String)
+  case codexNotFound
+  /// A command printed something setup does not understand, so it changes nothing.
+  case unexpectedOutput(String, String)
 
   public var errorDescription: String? {
     switch self {
@@ -264,6 +268,12 @@ public enum SetupError: Error, Equatable, Sendable, LocalizedError {
       "claude \(command) failed\(output.isEmpty ? "." : ": \(output.trimmingCharacters(in: .whitespacesAndNewlines))")"
     case .claudeNotFound:
       "Claude Code's claude command was not found on your PATH. Install Claude Code, then run this again."
+    case let .codexFailed(command, output):
+      "codex \(command) failed\(output.isEmpty ? "." : ": \(output.trimmingCharacters(in: .whitespacesAndNewlines))")"
+    case .codexNotFound:
+      "Codex's codex command was not found on your PATH. Install Codex, then run this again."
+    case let .unexpectedOutput(command, output):
+      "\(command) printed something Diffraction does not understand, so nothing was changed: \(output.trimmingCharacters(in: .whitespacesAndNewlines))"
     }
   }
 }

@@ -8,7 +8,7 @@ import SQLiteData
 /// in one statement. Migrations that may have reached a user's database are never edited.
 enum Schema {
   /// The schema this build reads and writes.
-  static let version = 11
+  static let version = 12
 
   static func migrator() -> DatabaseMigrator {
     var migrator = DatabaseMigrator()
@@ -223,6 +223,15 @@ enum Schema {
     migrator.registerMigration("11: status changes") { db in
       try #sql(#"ALTER TABLE "comments" ADD COLUMN "statusChangedAt" TEXT"#).execute(db)
       try #sql("PRAGMA user_version = 11").execute(db)
+    }
+    // The agent each session runs, now that Codex sessions are reached too (issue #87). Every session recorded
+    // before was Claude Code's.
+    migrator.registerMigration("12: session agents") { db in
+      try #sql(
+        #"ALTER TABLE "agentSessions" ADD COLUMN "agent" TEXT NOT NULL DEFAULT 'claude' CHECK ("agent" IN ('claude', 'codex'))"#
+      )
+      .execute(db)
+      try #sql("PRAGMA user_version = 12").execute(db)
     }
     return migrator
   }

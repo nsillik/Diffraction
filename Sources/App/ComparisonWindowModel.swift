@@ -393,7 +393,7 @@ final class ComparisonWindowModel {
     listChangesSinceCommits()
   }
 
-  /// The Claude Code session that ran `diffraction` for this window, from a redeemed handoff token. The
+  /// The agent session that ran `diffraction` for this window, from a redeemed handoff token. The
   /// review is tied to it, so Send reaches that session (see docs/agentic-features.md, "Choosing the session").
   func sessionLaunched(_ session: SessionEnvironment) {
     if let review {

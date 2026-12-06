@@ -1,6 +1,7 @@
 import Dependencies
 import DependenciesTestSupport
 import Foundation
+import Synchronization
 import Testing
 
 @testable import AgentInterface
@@ -113,6 +114,42 @@ final class AgentReviewsTests {
 
     // A later reader does not take it over.
     _ = try await reviews(session: "session-2").showReview(review.id)
+    #expect(try await store.review(review.id).agentSession == "session-1")
+  }
+
+  /// The MCP server started by a Codex session finds the session when it is used, since Codex gives the server
+  /// no variables. The first read ties the review to it, and replies name it.
+  @Test func aServerFindsTheCodexSessionThatStartedIt() async throws {
+    let (review, line, _, _) = try await sentReview()
+    let codex = SessionEnvironment(agent: .codex, id: "01a24d36-2633", configDirectory: "/work/codex-home")
+    let finds = LockIsolatedCount()
+    let reader = AgentReviews(
+      connection: ReviewStoreConnection(store: store), git: git, workingDirectory: repositoryPath,
+      participant: .agent(session: nil), findSession: { finds.increment(); return codex })
+    _ = try await reader.showReview(nil)
+    let tied = try await store.review(review.id)
+    #expect(tied.agentSession == "01a24d36-2633")
+    #expect(tied.agentTie == .reader)
+    #expect(try await store.agentSession("01a24d36-2633")?.agent == .codex)
+    #expect(try await store.rounds(of: review.id).first?.pickedUpBy == "01a24d36-2633")
+
+    _ = try await reader.reply(to: line.id, body: "Done.", addressed: true)
+    let thread = try await store.thread(line.id)
+    #expect(thread.replies.last?.authorSession == "01a24d36-2633")
+    #expect(finds.value >= 2)
+  }
+
+  /// A session the server was started with wins over finding one.
+  @Test func aKnownSessionIsNotLookedFor() async throws {
+    let (review, _, _, _) = try await sentReview()
+    let reader = AgentReviews(
+      connection: ReviewStoreConnection(store: store), git: git, workingDirectory: repositoryPath,
+      participant: .agent(session: "session-1"), session: SessionEnvironment(id: "session-1"),
+      findSession: {
+        Issue.record("A known session was looked for.")
+        return nil
+      })
+    _ = try await reader.showReview(nil)
     #expect(try await store.review(review.id).agentSession == "session-1")
   }
 
@@ -284,4 +321,11 @@ final class AgentReviewsTests {
     #expect(missing.exitCode == 1)
     #expect(missing.error?.contains("c99") == true)
   }
+}
+
+/// Counts calls from any thread.
+final class LockIsolatedCount: Sendable {
+  private let count = Mutex(0)
+  func increment() { count.withLock { $0 += 1 } }
+  var value: Int { count.withLock { $0 } }
 }

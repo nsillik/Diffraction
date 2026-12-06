@@ -9,15 +9,16 @@ import Foundation
 ///    repository: one is pushed to, several are offered in a picker, and none means the prompt is copied. If the
 ///    user chose a session that has gone, they are asked again.
 ///
-/// A push also needs a tested Claude Code version and a socket. Any failure copies the prompt.
+/// Claude Code and Codex sessions are listed together, and the same rules apply to both. A push also needs a
+/// tested version of the session's agent, and for Claude Code, a socket. Any failure copies the prompt.
 public enum DeliveryPlan: Equatable, Sendable {
-  case push(ClaudeSession)
-  case choose([ClaudeSession])
+  case push(LiveSession)
+  case choose([LiveSession])
   case copy(CopyReason)
 
   /// Picks the target. Paths must be canonical, with symlinks resolved.
   public static func plan(
-    tiedSession: String?, tie: AgentTie?, live: [ClaudeSession], worktree: String,
+    tiedSession: String?, tie: AgentTie?, live: [LiveSession], worktree: String,
     hasGitEntry: (String) -> Bool = DeliveryPlan.hasGitEntry
   ) -> DeliveryPlan {
     if tie == .user && tiedSession == nil { return .copy(.userChoseCopy) }
@@ -38,8 +39,8 @@ public enum DeliveryPlan: Equatable, Sendable {
   /// other changes, so it does not count. `hasGitEntry` says whether a folder holds a `.git` file or folder;
   /// it reads the disk unless a test replaces it.
   public static func candidates(
-    live: [ClaudeSession], worktree: String, hasGitEntry: (String) -> Bool = DeliveryPlan.hasGitEntry
-  ) -> [ClaudeSession] {
+    live: [LiveSession], worktree: String, hasGitEntry: (String) -> Bool = DeliveryPlan.hasGitEntry
+  ) -> [LiveSession] {
     live.filter { isInside($0.cwd, worktree) && !isNested($0.cwd, below: worktree, hasGitEntry: hasGitEntry) }
       .sorted { ($0.updatedAt ?? $0.startedAt ?? .distantPast) > ($1.updatedAt ?? $1.startedAt ?? .distantPast) }
   }
@@ -69,23 +70,31 @@ public enum DeliveryPlan: Equatable, Sendable {
     return path == root || path.hasPrefix(root == "/" ? "/" : root + "/")
   }
 
-  /// The socket to push to, once a session is chosen, or why the prompt is copied instead.
+  /// How to reach a session once it is chosen, or why the prompt is copied instead.
   ///
-  /// - The version comes from the session's registry entry, or else the installed `claude`. Outside the
-  ///   tested range, the prompt is copied, unless the user allowed untested versions.
-  /// - The socket comes from the registry entry, or else from what the session reported to Diffraction.
+  /// - The version comes from the session (Claude Code's registry entry, or Codex's session file), or else the
+  ///   installed agent. Outside the agent's tested range, the prompt is copied, unless the user allowed untested
+  ///   versions.
+  /// - Claude Code's socket comes from the registry entry, or else from what the session reported to
+  ///   Diffraction. Codex takes the message on its queue, by thread id, under the `CODEX_HOME` that holds the
+  ///   session's file.
   /// - `pushRoot`, set in development, refuses any session working outside it.
-  public static func socket(
-    for session: ClaudeSession, known: AgentSession?, installedVersion: ClaudeVersion?,
-    allowsUntestedVersions: Bool, pushRoot: String?
-  ) -> Result<String, CopyReason> {
+  public static func route(
+    for session: LiveSession, known: AgentSession?, installedVersion: AgentVersion?, allowsUntestedVersions: Bool,
+    pushRoot: String?
+  ) -> Result<PushRoute, CopyReason> {
     if let pushRoot, !isInside(session.cwd, pushRoot) { return .failure(.outsidePushRoot(session.cwd)) }
-    guard let version = session.version ?? installedVersion else { return .failure(.unknownVersion) }
-    if !ClaudeVersion.tested.contains(version) && !allowsUntestedVersions {
-      return .failure(.untestedVersion(version))
+    guard let version = session.version ?? installedVersion else { return .failure(.unknownVersion(session.agent)) }
+    if !session.agent.testedVersions.contains(version) && !allowsUntestedVersions {
+      return .failure(.untestedVersion(session.agent, version))
     }
-    guard let socket = session.socketPath ?? known?.socketPath else { return .failure(.noSocket) }
-    return .success(socket)
+    switch session.agent {
+    case .claudeCode:
+      guard let socket = session.socketPath ?? known?.socketPath else { return .failure(.noSocket) }
+      return .success(.inbox(socketPath: socket, pid: session.pid))
+    case .codex:
+      return .success(.codexQueue(thread: session.id, codexHome: session.configDirectory))
+    }
   }
 }
 
@@ -93,14 +102,15 @@ public enum DeliveryPlan: Equatable, Sendable {
 public enum CopyReason: Error, Equatable, Sendable {
   /// The user chose to copy the prompt for this review.
   case userChoseCopy
-  /// No live Claude Code session works in the worktree.
+  /// No live agent session works in the worktree.
   case noSession
   /// The user closed the session picker without choosing.
   case noChoice
-  /// Sessions could not be listed, such as when `claude` is missing.
+  /// No agent's sessions could be listed, such as when `claude agents` fails.
   case sessionsUnavailable(String)
-  case untestedVersion(ClaudeVersion)
-  case unknownVersion
+  case untestedVersion(AgentKind, AgentVersion)
+  case unknownVersion(AgentKind)
+  /// The Claude Code session has no inbox socket.
   case noSocket
   /// `DIFFRACTION_PUSH_ROOT` is set and the session works outside it.
   case outsidePushRoot(String)
@@ -110,13 +120,13 @@ public enum CopyReason: Error, Equatable, Sendable {
   public var explanation: String {
     switch self {
     case .userChoseCopy: "You chose to copy the prompt for this review."
-    case .noSession: "No Claude Code session is working in this worktree."
+    case .noSession: "No agent session is working in this worktree."
     case .noChoice: "No session was chosen."
-    case let .sessionsUnavailable(detail): "Claude Code's sessions could not be listed. \(detail)"
-    case let .untestedVersion(version):
-      "Claude Code \(version) is outside the versions Diffraction has tested for live push (\(ClaudeVersion.tested.lowerBound) to \(ClaudeVersion.tested.upperBound))."
-    case .unknownVersion: "The session's Claude Code version is unknown."
-    case .noSocket: "The session has no inbox socket."
+    case let .sessionsUnavailable(detail): detail
+    case let .untestedVersion(agent, version):
+      "\(agent.displayName) \(version) is outside the versions Diffraction has tested for live push (\(agent.testedVersionsDescription))."
+    case let .unknownVersion(agent): "The session's \(agent.displayName) version is unknown."
+    case .noSocket: "The Claude Code session has no inbox socket."
     case let .outsidePushRoot(cwd): "The session works in \(cwd), outside DIFFRACTION_PUSH_ROOT."
     case let .pushFailed(detail): "The push failed. \(detail)"
     }

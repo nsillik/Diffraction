@@ -6,6 +6,7 @@ public enum Tool: String, CaseIterable, Sendable, Codable {
   case git
   case gh
   case claude
+  case codex
 
   public var displayName: String { rawValue }
 }
@@ -99,7 +100,7 @@ public struct ToolEnvironment: Sendable, Equatable {
   public var pathVariable: String { path.joined(separator: ":") }
 }
 
-/// Finds `git`, `gh`, and `claude` (see docs/tech-stack.md, "Finding tools").
+/// Finds `git`, `gh`, `claude`, and `codex` (see docs/tech-stack.md, "Finding tools").
 ///
 /// An app launched from Finder or the Dock gets a minimal `PATH`, so the app reads `PATH` from a login
 /// shell once and then probes known install locations. The CLI uses its own `PATH` the same way.

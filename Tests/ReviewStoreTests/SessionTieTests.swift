@@ -172,4 +172,46 @@ struct SessionTieTests {
     #expect(rounds.map(\.pickedUpBy) == ["old"])
     #expect(rounds.map(\.delivery) == [nil])
   }
+
+  /// Every session recorded before Codex was known is Claude Code's (issue #87).
+  @Test func migrationTwelveKeepsSessionsAsClaudeCodes() async throws {
+    let location = StoreLocation(directory: temporaryFolder("SessionAgentMigration"))
+    defer { try? FileManager.default.removeItem(at: location.directory) }
+    try FileManager.default.createDirectory(at: location.directory, withIntermediateDirectories: true)
+    let pool = try DatabasePool(path: location.databaseURL.path)
+    try Schema.migrator().migrate(pool, upTo: "11: status changes")
+    try await pool.write { db in
+      try db.execute(
+        sql: """
+          INSERT INTO agentSessions (id, socketPath, configDirectory, seenAt)
+          VALUES ('old', '/tmp/cc-socks/1.sock', NULL, '2026-11-16 00:00:00.000');
+          """)
+    }
+    try pool.close()
+
+    let migrated = try ReviewStore.open(at: location, role: .app)
+    let old = try #require(try await migrated.agentSession("old"))
+    #expect(old.agent == .claudeCode)
+    #expect(old.socketPath == "/tmp/cc-socks/1.sock")
+  }
+
+  /// A Codex session is recorded with its agent, and a later report from it keeps it.
+  @Test func aCodexSessionIsRecordedWithItsAgent() async throws {
+    let codex = SessionEnvironment(agent: .codex, id: "01a24d36-2633", configDirectory: "/codex-home")
+    let review = try await store.startReview(for: .sample, base: sampleBase, launchedBy: codex)
+    #expect(review.agentSession == "01a24d36-2633")
+    let known = try #require(try await store.agentSession("01a24d36-2633"))
+    #expect(known.agent == .codex)
+    #expect(known.environment == codex)
+
+    // The first reader of an untied review is tied with its agent too.
+    let otherKey = ReviewKey(commonDirectory: "/Users/me/other/.git", worktree: "/Users/me/other", comparison: .workingTree)
+    let other = try await store.startReview(for: otherKey, base: sampleBase)
+    _ = try await store.addComment(.review, body: "First", to: other)
+    _ = try await store.send(other.id, headCommit: nil)
+    let reader = SessionEnvironment(agent: .codex, id: "01a24d36-reader")
+    try await store.markPickedUp(other.id, by: reader)
+    #expect(try await store.review(other.id).agentTie == .reader)
+    #expect(try await store.agentSession("01a24d36-reader")?.agent == .codex)
+  }
 }

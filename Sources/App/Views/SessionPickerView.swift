@@ -1,18 +1,18 @@
 import ReviewStore
 import SwiftUI
 
-/// Offers the Claude Code sessions working in a review's worktree: when Send finds several, or when the user
-/// changes the review's session (see docs/agentic-features.md, "Choosing the session").
+/// Offers the agent sessions working in a review's worktree, Claude Code's and Codex's: when Send finds several,
+/// or when the user changes the review's session (see docs/agentic-features.md, "Choosing the session").
 ///
-/// Each row shows enough to tell sessions apart: the name, the directory, what it is doing, and when it was
-/// last active.
+/// Each row shows enough to tell sessions apart: the name, the agent, the directory, what it is doing, and when
+/// it was last active.
 struct SessionPickerView: View {
   let choice: WindowReviewModel.SessionChoice
   let worktree: String
   /// The session the review is tied to now, which starts selected.
   let tiedSession: String?
   /// A session, or nil to copy the prompt.
-  let choose: (ClaudeSession?) -> Void
+  let choose: (LiveSession?) -> Void
   let automatic: () -> Void
   let cancel: () -> Void
 
@@ -35,8 +35,10 @@ struct SessionPickerView: View {
           .frame(maxWidth: .infinity, minHeight: 120)
       } else if choice.sessions.isEmpty {
         ContentUnavailableView(
-          "No Claude Code Sessions Here", systemImage: "terminal",
-          description: Text("Start Claude Code in this worktree, or copy the prompt."))
+          "No Agent Sessions Here", systemImage: "terminal",
+          description: Text(
+            [choice.unlisted, "Start Claude Code or Codex in this worktree, or copy the prompt."]
+              .compactMap(\.self).joined(separator: " ")))
           .frame(minHeight: 160)
       } else {
         List(choice.sessions, selection: $selection) { session in
@@ -44,6 +46,12 @@ struct SessionPickerView: View {
             .tag(session.id)
         }
         .frame(minHeight: 160)
+        if let unlisted = choice.unlisted {
+          Label(unlisted, systemImage: "exclamationmark.triangle")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
       }
 
       HStack {
@@ -73,7 +81,7 @@ struct SessionPickerView: View {
   private var explanation: String {
     switch choice.purpose {
     case .send:
-      "Several Claude Code sessions are working in this worktree. The review goes to the one you choose, and so do its later rounds."
+      "Several agent sessions are working in this worktree. The review goes to the one you choose, and so do its later rounds."
     case .change:
       "Send to Agent pushes the review's prompt into this session. Sessions working in this worktree are listed."
     }
@@ -81,13 +89,22 @@ struct SessionPickerView: View {
 }
 
 private struct SessionRow: View {
-  let session: ClaudeSession
+  let session: LiveSession
   let worktree: String
 
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
-      Text(WindowReviewModel.displayName(session))
-        .lineLimit(1)
+      HStack(spacing: 6) {
+        Text(WindowReviewModel.displayName(session))
+          .lineLimit(1)
+        Text(session.agent.displayName)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .padding(.horizontal, 5)
+          .padding(.vertical, 1)
+          .background(.quaternary, in: .capsule)
+          .fixedSize()
+      }
       Text(details)
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -103,8 +120,8 @@ private struct SessionRow: View {
     if let lastActive = session.updatedAt ?? session.startedAt {
       parts.append("active \(lastActive.formatted(.relative(presentation: .named)))")
     }
-    if let version = session.version, !ClaudeVersion.tested.contains(version) {
-      parts.append("Claude Code \(version), untested")
+    if let version = session.version, !session.agent.testedVersions.contains(version) {
+      parts.append("\(session.agent.displayName) \(version), untested")
     }
     return parts.joined(separator: " · ")
   }
@@ -121,6 +138,7 @@ private struct SessionRow: View {
     case "busy": return "Working"
     case "waiting": return "Waiting for input"
     case "idle": return "Idle"
+    // Codex does not say what its session is doing.
     default: return "Running"
     }
   }

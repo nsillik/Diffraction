@@ -410,6 +410,7 @@ extension ReviewStore {
     if var known = try AgentSession.find(session.id).fetchOne(db) {
       known.socketPath = session.socketPath ?? known.socketPath
       known.configDirectory = session.configDirectory ?? known.configDirectory
+      known.agent = session.agent
       known.seenAt = now
       try AgentSession.update(known).execute(db)
     } else {

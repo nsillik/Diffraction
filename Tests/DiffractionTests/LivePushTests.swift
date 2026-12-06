@@ -8,8 +8,8 @@ import Testing
 
 @testable import Diffraction
 
-/// "Send to agent" pushing to Claude Code sessions (see docs/agentic-features.md, "Live push"). Sessions and
-/// sockets are fakes: ``FakeSessions`` records pushes and never opens a socket.
+/// "Send to agent" pushing to Claude Code and Codex sessions (see docs/agentic-features.md, "Live push").
+/// Sessions are fakes: ``FakeSessions`` records pushes and never opens a socket or runs `codex`.
 extension WindowReviewModelTests {
   /// A review with one draft file comment, ready to send.
   func reviewWithADraft() async throws -> (WindowReviewModel, Task<Void, Never>) {
@@ -138,9 +138,9 @@ extension WindowReviewModelTests {
 
   /// Without a registry entry, the socket the CLI handed off is used.
   @Test func theHandedOffSocketIsTheFallback() async throws {
-    let launcher = ClaudeSession(id: "launcher", pid: 4242, cwd: "/project")
+    let launcher = LiveSession(id: "launcher", pid: 4242, cwd: "/project")
     sessions.live.setValue([launcher])
-    sessions.installed.setValue(ClaudeVersion([2, 1, 325]))
+    sessions.installed.setValue([.claudeCode: AgentVersion([2, 1, 325])])
     let (review, diff) = make()
     let observer = observing(review)
     defer { observer.cancel() }
@@ -156,7 +156,7 @@ extension WindowReviewModelTests {
   }
 
   @Test func anUntestedVersionCopiesThePrompt() async throws {
-    sessions.live.setValue([FakeSessions.session("here", version: ClaudeVersion([2, 2, 0]))])
+    sessions.live.setValue([FakeSessions.session("here", version: AgentVersion([2, 2, 0]))])
     let (review, observer) = try await reviewWithADraft()
     defer { observer.cancel() }
     var copied: [String] = []
@@ -165,11 +165,11 @@ extension WindowReviewModelTests {
     await review.sendToAgent { nil }
     #expect(sessions.pushes.value.isEmpty)
     #expect(copied.count == 1)
-    #expect(review.lastSend == .copied(round: 1, prompt: copied[0], reason: .untestedVersion(ClaudeVersion([2, 2, 0]))))
+    #expect(review.lastSend == .copied(round: 1, prompt: copied[0], reason: .untestedVersion(.claudeCode, AgentVersion([2, 2, 0]))))
   }
 
   @Test func untestedVersionsArePushedWhenTheUserAllowsThem() async throws {
-    sessions.live.setValue([FakeSessions.session("here", version: ClaudeVersion([2, 2, 0]))])
+    sessions.live.setValue([FakeSessions.session("here", version: AgentVersion([2, 2, 0]))])
     let (review, observer) = try await reviewWithADraft()
     defer { observer.cancel() }
     review.allowsUntestedVersions = { true }
@@ -193,7 +193,7 @@ extension WindowReviewModelTests {
   }
 
   @Test func sessionsThatCannotBeListedCopyThePrompt() async throws {
-    sessions.listError.setValue(AgentSessionsError.listFailed("claude was not found."))
+    sessions.listErrors.setValue([.claudeCode: AgentSessionsError.listFailed("claude was not found.")])
     let (review, diff) = make()
     let observer = observing(review)
     defer { observer.cancel() }
@@ -206,8 +206,102 @@ extension WindowReviewModelTests {
     await waitUntil { review.canSend }
 
     await review.sendToAgent { nil }
-    let reason = CopyReason.sessionsUnavailable(AgentSessionsError.listFailed("claude was not found.").errorDescription!)
+    let reason = CopyReason.sessionsUnavailable(
+      "Claude Code's sessions could not be listed. claude agents failed: claude was not found.")
     #expect(review.lastSend == .copied(round: 1, prompt: copied[0], reason: reason))
+  }
+
+  /// A Codex session is pushed to on its queue, under the home that holds its session file (issue #87).
+  @Test func aCodexSessionIsPushedToOnItsQueue() async throws {
+    sessions.live.setValue([FakeSessions.codex("t1", name: "fix auth", codexHome: "/work/codex-home")])
+    let (review, observer) = try await reviewWithADraft()
+    defer { observer.cancel() }
+
+    await review.sendToAgent { nil }
+    let saved = try #require(review.review)
+    #expect(sessions.pushes.value.map(\.route) == [.codexQueue(thread: "t1", codexHome: "/work/codex-home")])
+    #expect(sessions.pushes.value.first?.text == AgentPrompt.text(review: saved.id, openComments: 1))
+    #expect(review.lastSend == .pushed(round: 1, session: "fix auth"))
+    #expect(try await store.rounds(of: saved.id).first?.deliveredTo == "t1")
+    // Codex has no waiting state, so a push stays sent until the agent reads the review.
+    await waitUntil { review.deliveryState == .sent }
+    try await store.markPickedUp(saved.id, by: SessionEnvironment(agent: .codex, id: "t1"))
+    await waitUntil { review.deliveryState == .pickedUp }
+  }
+
+  /// A Codex session that runs `diffraction` ties the review, and later sends go to it.
+  @Test func aLaunchingCodexSessionIsPreferred() async throws {
+    sessions.live.setValue([FakeSessions.session("claude", active: 9), FakeSessions.codex("launcher", active: 1)])
+    let (review, diff) = make()
+    let observer = observing(review)
+    defer { observer.cancel() }
+    review.copyPrompt = { _ in }
+    review.sessionLaunched(SessionEnvironment(agent: .codex, id: "launcher", configDirectory: "/work/codex-home"))
+    diff.commentRequested?(CommentRequest(target: .file(path: "a.swift"), fileIndex: 0))
+    let composer = try #require(review.composers.first)
+    composer.text = "Split it"
+    await composer.submitTapped()
+    await waitUntil { review.canSend && review.review?.agentTie == .launch }
+    #expect(review.targetAgent == .codex)
+
+    await review.sendToAgent { nil }
+    #expect(sessions.pushes.value.map(\.route) == [.codexQueue(thread: "launcher", codexHome: nil)])
+    // Only Codex was listed under the session's own home.
+    #expect(sessions.listings.value.contains { $0.agent == .codex && $0.configDirectory == "/work/codex-home" })
+    #expect(sessions.listings.value.allSatisfy { $0.agent == .codex || $0.configDirectory == nil })
+  }
+
+  /// Claude Code failing to list hides no Codex session.
+  @Test func oneAgentFailingStillPushesToTheOther() async throws {
+    sessions.listErrors.setValue([.claudeCode: AgentSessionsError.listFailed("broken")])
+    sessions.live.setValue([FakeSessions.codex("t1")])
+    let (review, observer) = try await reviewWithADraft()
+    defer { observer.cancel() }
+
+    await review.sendToAgent { nil }
+    #expect(sessions.pushes.value.map(\.route) == [.codexQueue(thread: "t1", codexHome: nil)])
+  }
+
+  /// When the tied session's agent cannot be listed, whether the session is still live cannot be told, so the
+  /// prompt is copied, even with another agent's session here.
+  @Test func theTiedAgentFailingCopiesThePrompt() async throws {
+    sessions.live.setValue([FakeSessions.session("claude"), FakeSessions.codex("t1")])
+    let (review, observer) = try await reviewWithADraft()
+    defer { observer.cancel() }
+    await review.chooseSessionTapped()
+    await review.sessionChosen(try #require(review.sessionChoice?.sessions.first { $0.id == "t1" }))
+    await waitUntil { review.review?.agentSession == "t1" }
+
+    sessions.listErrors.setValue([.codex: AgentSessionsError.listFailed("broken")])
+    var copied: [String] = []
+    review.copyPrompt = { copied.append($0) }
+    await review.sendToAgent { nil }
+    #expect(sessions.pushes.value.isEmpty)
+    #expect(
+      review.lastSend
+        == .copied(
+          round: 1, prompt: copied[0],
+          reason: .sessionsUnavailable("Codex's sessions could not be listed. claude agents failed: broken")))
+  }
+
+  /// The picker lists both agents' sessions, and says when an agent could not be listed.
+  @Test func thePickerListsBothAgents() async throws {
+    sessions.live.setValue([FakeSessions.session("claude", active: 1), FakeSessions.codex("codex", active: 5)])
+    let (review, observer) = try await reviewWithADraft()
+    defer { observer.cancel() }
+
+    await review.chooseSessionTapped()
+    let choice = try #require(review.sessionChoice)
+    #expect(choice.sessions.map(\.id) == ["codex", "claude"])
+    #expect(choice.sessions.map(\.agent) == [.codex, .claudeCode])
+    #expect(choice.unlisted == nil)
+    review.sessionChoiceCancelled()
+
+    sessions.listErrors.setValue([.claudeCode: AgentSessionsError.listFailed("broken")])
+    await review.chooseSessionTapped()
+    let partial = try #require(review.sessionChoice)
+    #expect(partial.sessions.map(\.id) == ["codex"])
+    #expect(partial.unlisted == "Claude Code's sessions could not be listed. claude agents failed: broken")
   }
 
   /// DIFFRACTION_PUSH_ROOT keeps development pushes inside a throwaway folder.
@@ -251,6 +345,11 @@ extension WindowReviewModelTests {
     try await followUp(review)
     await review.sendToAgent { nil }
     #expect(sessions.pushes.value.map(\.socket) == ["/fake/here.sock"])
+  }
+
+  /// Settings names each agent's tested versions, which the one setting covers.
+  @Test func theSettingsFooterNamesEachAgent() {
+    #expect(AgentSettingsView.footer.contains("Claude Code 2.1.325 to 2.1.327 and Codex 0.174.0"))
   }
 
   /// After a push, the session is checked until the agent reads the review.

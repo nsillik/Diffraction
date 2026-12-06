@@ -52,7 +52,7 @@ final class WindowReviewModelTests {
     return builder.build()
   }
 
-  /// Fake Claude Code sessions. No test lists or messages a real one.
+  /// Fake agent sessions. No test lists or messages a real one.
   let sessions = FakeSessions()
   let clock = TestClock()
   /// Snapshot requests, recorded instead of written.
@@ -502,37 +502,68 @@ final class WindowReviewModelTests {
   }
 }
 
-/// Claude Code sessions for tests: a list the test sets, and pushes recorded instead of written to a socket.
+/// Agent sessions for tests: a list the test sets, and pushes recorded instead of written to a socket or queue.
 nonisolated final class FakeSessions: Sendable {
-  let live = LockIsolated<[ClaudeSession]>([])
-  let pushes = LockIsolated<[(text: String, socket: String, pid: Int32)]>([])
+  /// One recorded push.
+  struct Push: Sendable {
+    var text: String
+    var route: PushRoute
+
+    /// The inbox socket of a push to Claude Code.
+    var socket: String? {
+      guard case let .inbox(socket, _) = route else { return nil }
+      return socket
+    }
+
+    /// The process that must listen on the socket, for a push to Claude Code.
+    var pid: Int32? {
+      guard case let .inbox(_, pid) = route else { return nil }
+      return pid
+    }
+  }
+
+  /// Every agent's sessions. Each agent lists only its own.
+  let live = LockIsolated<[LiveSession]>([])
+  let pushes = LockIsolated<[Push]>([])
   let pushError = LockIsolated<(any Error)?>(nil)
-  let listError = LockIsolated<(any Error)?>(nil)
-  let listings = LockIsolated<[String?]>([])
-  let installed = LockIsolated<ClaudeVersion?>(nil)
+  /// Errors that agents' listings throw, by agent.
+  let listErrors = LockIsolated<[AgentKind: any Error]>([:])
+  /// Each listing's agent and configuration folder.
+  let listings = LockIsolated<[(agent: AgentKind, configDirectory: String?)]>([])
+  let installed = LockIsolated<[AgentKind: AgentVersion]>([:])
 
   var client: AgentSessionsClient {
     AgentSessionsClient(
-      list: { [self] configDirectory in
-        listings.withValue { $0.append(configDirectory) }
-        if let error = listError.value { throw error }
-        return live.value
+      list: { [self] agent, configDirectory in
+        listings.withValue { $0.append((agent, configDirectory)) }
+        if let error = listErrors.value[agent] { throw error }
+        return live.value.filter { $0.agent == agent }
       },
-      installedVersion: { [self] in installed.value },
-      push: { [self] text, socket, pid in
+      installedVersion: { [self] agent in installed.value[agent] },
+      push: { [self] text, route in
         if let error = pushError.value { throw error }
-        pushes.withValue { $0.append((text, socket, pid)) }
+        pushes.withValue { $0.append(Push(text: text, route: route)) }
       })
   }
 
-  /// A session working in `cwd`, on a tested version, with a socket path that is never opened.
+  /// A Claude Code session working in `cwd`, on a tested version, with a socket path that is never opened.
   static func session(
-    _ id: String, cwd: String = "/project", name: String? = nil, version: ClaudeVersion? = ClaudeVersion([2, 1, 326]),
+    _ id: String, cwd: String = "/project", name: String? = nil, version: AgentVersion? = AgentVersion([2, 1, 326]),
     status: String = "idle", waitingFor: String? = nil, active: TimeInterval = 0
-  ) -> ClaudeSession {
-    ClaudeSession(
+  ) -> LiveSession {
+    LiveSession(
       id: id, pid: 4242, cwd: cwd, name: name, status: status, waitingFor: waitingFor,
       socketPath: "/fake/\(id).sock", version: version, updatedAt: Date(timeIntervalSince1970: active))
+  }
+
+  /// A Codex CLI session working in `cwd`, on a tested version.
+  static func codex(
+    _ id: String, cwd: String = "/project", name: String? = nil, version: AgentVersion? = AgentVersion([0, 174, 0]),
+    active: TimeInterval = 0, codexHome: String? = nil
+  ) -> LiveSession {
+    LiveSession(
+      agent: .codex, id: id, pid: 5151, cwd: cwd, name: name, version: version,
+      updatedAt: Date(timeIntervalSince1970: active), configDirectory: codexHome)
   }
 }
 
