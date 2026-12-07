@@ -9,9 +9,9 @@ import Security
 /// repository, is recent, and is owned by this user. The app deletes the file, so a token works once.
 /// A web page can invoke the URL scheme but cannot create files in the user's Application Support folder.
 ///
-/// A token issued inside a Claude Code session also carries that session (``SessionEnvironment``), so the
-/// window's review is tied to the agent that opened it. The session travels only in the file, never in the
-/// URL, so a link from elsewhere cannot choose where a review is pushed.
+/// A token issued inside an agent session, Claude Code's or Codex's, also carries that session
+/// (``SessionEnvironment``), so the window's review is tied to the agent that opened it. The session travels
+/// only in the file, never in the URL, so a link from elsewhere cannot choose where a review is pushed.
 public struct Handoff: Sendable {
   /// The folder that holds token files.
   public var directory: URL
@@ -50,7 +50,7 @@ public struct Handoff: Sendable {
 
   /// What a redeemed token tells the app.
   public struct Grant: Equatable, Sendable {
-    /// The Claude Code session the CLI ran in, if it ran in one.
+    /// The agent session the CLI ran in, if it ran in one.
     public var session: SessionEnvironment?
 
     public init(session: SessionEnvironment? = nil) {
@@ -58,8 +58,8 @@ public struct Handoff: Sendable {
     }
   }
 
-  /// Writes a token file for `repositoryPath` and returns the token. Called by the CLI, with the Claude Code
-  /// session it runs in, if any.
+  /// Writes a token file for `repositoryPath` and returns the token. Called by the CLI, with the agent session
+  /// it runs in, if any.
   public func issue(
     for repositoryPath: String, session: SessionEnvironment? = nil, now: Date = Date()
   ) throws(Failure) -> String {
@@ -112,13 +112,7 @@ public struct Handoff: Sendable {
     let lifetimeSeconds = Double(lifetime.components.seconds)
     guard record.repository == repositoryPath && age >= -5 && age <= lifetimeSeconds else { return nil }
     // A session whose values could not be real is dropped, and the token still opens the repository.
-    let session = record.session.flatMap { session in
-      SessionEnvironment(environment: [
-        "CLAUDE_CODE_SESSION_ID": session.id,
-        "CLAUDE_CODE_MESSAGING_SOCKET": session.socketPath ?? "",
-        "CLAUDE_CONFIG_DIR": session.configDirectory ?? "",
-      ])
-    }
+    let session = record.session.flatMap(\.validated)
     return Grant(session: session)
   }
 

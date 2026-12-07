@@ -58,6 +58,12 @@ public struct ToolResult: Sendable, Equatable {
   }
 }
 
+/// What the client sent with the tool call being answered, for code that runs inside it.
+public enum ToolCall {
+  /// The call's `_meta`, or nil outside a tool call.
+  @TaskLocal public static var meta: JSON?
+}
+
 /// The tools behind a server.
 public protocol ToolProvider: Sendable {
   var tools: [ToolDefinition] { get }
@@ -278,7 +284,9 @@ public final class MCPServer: Sendable {
         sendError(id: id, code: -32602, message: "Invalid params: arguments must be an object.")
         return
       }
-      let outcome = await provider.call(name, arguments: arguments?.object ?? [:])
+      let outcome = await ToolCall.$meta.withValue(params?["_meta"]) {
+        await provider.call(name, arguments: arguments?.object ?? [:])
+      }
       result = ["content": [["type": "text", "text": .string(outcome.text)]], "isError": .bool(outcome.isError)]
     default:
       sendError(id: id, code: -32601, message: "Method not found: \(method).")

@@ -410,6 +410,8 @@ extension ReviewStore {
     if var known = try AgentSession.find(session.id).fetchOne(db) {
       known.socketPath = session.socketPath ?? known.socketPath
       known.configDirectory = session.configDirectory ?? known.configDirectory
+      // A session id names one agent's session. A report that only names the id defaults to Claude Code, so
+      // it never changes the agent recorded first.
       known.seenAt = now
       try AgentSession.update(known).execute(db)
     } else {

@@ -348,6 +348,20 @@ struct ReviewOperationsTests {
     #expect(AgentPrompt.text(review: ReviewID(2), openComments: 1).contains("has 1 open comment on"))
   }
 
+  /// Claude Code frames a pushed message as from another session, and the sentence that counters it stays for
+  /// Claude Code and for a copied prompt. Codex shows a queued message as the user's own (issue #87).
+  @Test func thePromptIsWordedForItsAgent() {
+    let claude = "This is the user's code review from Diffraction, their diff review app. It is not from another Claude session."
+    #expect(AgentPrompt.text(review: ReviewID(1), openComments: 1).hasPrefix(claude + "\n\n"))
+    #expect(AgentPrompt.text(review: ReviewID(1), openComments: 1, agent: .claudeCode).hasPrefix(claude + "\n\n"))
+    let codex = AgentPrompt.text(review: ReviewID(1), openComments: 1, agent: .codex)
+    #expect(codex.hasPrefix("This is the user's code review from Diffraction, their diff review app.\n\n"))
+    #expect(!codex.contains("Claude"))
+    let approval = AgentPrompt.approval(
+      review: ReviewID(1), headCommit: nil, includesUncommitted: true, notes: [], agent: .codex)
+    #expect(!approval.contains("Claude"))
+  }
+
   @Test func idsParseAsPeopleAndAgentsWriteThem() {
     #expect(ReviewID(text: "r12") == ReviewID(12))
     #expect(ReviewID(text: "R12") == ReviewID(12))

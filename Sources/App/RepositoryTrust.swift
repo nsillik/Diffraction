@@ -10,7 +10,7 @@ import ReviewStore
 nonisolated struct RepositoryTrust: Sendable {
   var isTrusted: @Sendable (_ path: String) -> Bool
   var trust: @Sendable (_ paths: [String]) -> Void
-  /// Uses up a CLI handoff token. A valid one returns what it carries, such as the Claude Code session that
+  /// Uses up a CLI handoff token. A valid one returns what it carries, such as the agent session that
   /// ran the CLI.
   var redeemHandoff: @Sendable (_ token: String, _ repositoryPath: String) -> Handoff.Grant?
 }

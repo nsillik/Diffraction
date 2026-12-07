@@ -76,13 +76,15 @@ func runAgentCommand(_ arguments: [String]) async -> Never {
   }
   let tools = await ToolsClient.processEnvironment(overrides: { [:] }).environment()
   let environment = ProcessInfo.processInfo.environment
-  // Claude Code tells its MCP servers and shell commands which session they serve.
-  // They also export the session's inbox socket, which a first reader records so later rounds can be pushed.
-  let session = environment["CLAUDE_CODE_SESSION_ID"].flatMap { $0.isEmpty ? nil : $0 }
+  // Claude Code tells its MCP servers and shell commands which session they serve, with the session's inbox
+  // socket, which a first reader records so later rounds can be pushed. Codex tells its shell commands only.
+  let session = SessionEnvironment(environment: environment)
+  let findSession: (@Sendable () -> SessionEnvironment?)? =
+    command == .mcp ? { @Sendable in codexSessionOfThisToolCall(environment) ?? codexSessionThatStartedThisServer(environment) } : nil
   let reviews = AgentReviews(
     connection: ReviewStoreConnection(location: .standard, role: .client), git: try? Git(tools: tools),
-    workingDirectory: FileManager.default.currentDirectoryPath, participant: .agent(session: session),
-    session: SessionEnvironment(environment: environment))
+    workingDirectory: FileManager.default.currentDirectoryPath, participant: .agent(session: session?.id),
+    session: session, findSession: findSession)
 
   if command == .mcp {
     ParentWatch.exitWhenParentExits()
@@ -102,6 +104,32 @@ func runAgentCommand(_ arguments: [String]) async -> Never {
   if !result.output.isEmpty { print(result.output) }
   if let error = result.error { FileHandle.standardError.write(Data("diffraction: \(error)\n".utf8)) }
   exit(result.exitCode)
+}
+
+/// The Codex session a tool call comes from, as Codex names it in the call. This is the only way to tell
+/// sessions on Codex's background server apart, since the server hosts them all and starts this one.
+///
+/// Codex passes its MCP servers only a few basic variables, not `CODEX_HOME`. The process that started this
+/// server, the background server or the session's own process, holds the thread's session file open, and
+/// its path gives the home. A home that is the default is not recorded.
+nonisolated func codexSessionOfThisToolCall(_ environment: [String: String]) -> SessionEnvironment? {
+  guard let thread = ToolCall.codexThread(ToolCall.meta) else { return nil }
+  let defaultHome = CodexSessions.canonical(CodexSessions.home(environment["CODEX_HOME"], home: NSHomeDirectory()))
+  let home = CodexSessions.home(ofThread: thread, in: Processes.openFiles(getppid())).map(CodexSessions.canonical)
+  return SessionEnvironment(agent: .codex, id: thread, configDirectory: home == defaultHome ? nil : home)
+}
+
+/// The Codex CLI session whose process started this MCP server, if it holds exactly one session file open: the
+/// fallback when a tool call does not name its thread.
+///
+/// Codex passes its MCP servers none of its variables, and starts them as children of the session's process. The
+/// session file appears with the first message, after the server starts, so it is looked for at each call. A
+/// server started by the background server has it as parent, which holds no CLI session file, so this finds
+/// nothing rather than guessing.
+nonisolated func codexSessionThatStartedThisServer(_ environment: [String: String]) -> SessionEnvironment? {
+  let defaultHome = CodexSessions.home(environment["CODEX_HOME"], home: NSHomeDirectory())
+  guard let session = CodexSessions.session(heldBy: getppid(), defaultHome: defaultHome) else { return nil }
+  return SessionEnvironment(agent: .codex, id: session.id, configDirectory: session.configDirectory)
 }
 
 func openRepository(at path: String, comparison: Comparison, guessedRevision: Bool) async {
@@ -133,14 +161,21 @@ func openRepository(at path: String, comparison: Comparison, guessedRevision: Bo
     }
   }
 
-  // The token tells the app that the user ran this command, so it opens without asking for trust. Run by a
-  // Claude Code session, it also names that session, so the review is pushed back to it. The session goes
-  // only in the token file, never in the URL.
+  // The token tells the app that the user ran this command, so it opens without asking for trust. Run by an
+  // agent session, Claude Code's or Codex's, it also names that session, so the review is pushed back to it. The
+  // session goes only in the token file, never in the URL.
   let token: String
   do {
     token = try Handoff.standard.issue(
       for: repository.topLevel, session: SessionEnvironment(environment: ProcessInfo.processInfo.environment))
   } catch {
+    // Codex's sandbox refuses writes outside the workspace. Codex retries a command outside it, with approval.
+    if case let .writeFailed(_, code) = error, code == EPERM || code == EACCES,
+      ProcessInfo.processInfo.environment["CODEX_SANDBOX"] != nil
+    {
+      fail(
+        "\(error.errorDescription ?? "\(error)")\nCodex's sandbox cannot write Diffraction's folder. Run diffraction outside the sandbox, with the user's approval.")
+    }
     fail(error.errorDescription ?? "\(error)")
   }
   let url = DiffractionURL.url(
@@ -160,53 +195,39 @@ func openRepository(at path: String, comparison: Comparison, guessedRevision: Bo
 
 let setupUsage = """
   Usage: diffraction setup claude [--dry-run] [--yes]
+         diffraction setup codex [--dry-run] [--yes]
 
-  Sets up Claude Code for Diffraction: registers the diffraction MCP server for all your projects, and
-  allows its tools and the diffraction review commands, so Claude Code does not ask each time.
+  claude  Sets up Claude Code for Diffraction: registers the diffraction MCP server for all your projects,
+          and allows its tools and the diffraction review commands, so Claude Code does not ask each time.
+  codex   Sets up Codex for Diffraction: registers the diffraction MCP server for all your projects, and
+          lets the diffraction review commands run outside Codex's sandbox, which cannot write reviews.
 
   It shows what it will change first, and changes nothing that is already set up.
     --dry-run   Show what would change, and change nothing.
     --yes       Change without asking. Without it, setup asks in a terminal and refuses elsewhere.
   """
 
-/// `diffraction setup claude`.
-func runSetup(_ arguments: [String]) async -> Never {
-  let flags = Set(arguments.dropFirst(2))
-  if flags.contains("--help") || flags.contains("-h") {
-    print(setupUsage)
-    exit(ExitCode.success.rawValue)
-  }
-  guard arguments.count >= 2, arguments[1] == "claude", flags.isSubset(of: ["--dry-run", "--yes"]) else {
-    fail("Use: diffraction setup claude [--dry-run] [--yes]\n\n\(setupUsage)", code: .usage)
-  }
-  let tools = await ToolsClient.processEnvironment(overrides: { [:] }).environment()
-  guard let claude = try? tools.require(.claude).path else { fail(SetupError.claudeNotFound.errorDescription ?? "") }
+/// The `diffraction` that setup registers: the link in `~/.local/bin` when it is this CLI, since the link
+/// follows the app through updates, or else this CLI's own path.
+func registeredCommand(home: URL) -> String {
   guard let executable = executablePath() else { fail("Could not find this diffraction's own path.") }
-  let environment = ProcessInfo.processInfo.environment
-  // HOME decides whose configuration changes, so a temporary one keeps a test away from the real one.
-  let home = URL(fileURLWithPath: environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory())
-  // The link in ~/.local/bin follows the app through updates, so it is registered when it is this CLI.
   let link = home.appendingPathComponent(".local/bin/diffraction").path
   let linked = realpath(link, nil).map { resolved in
     defer { free(resolved) }
     return String(cString: resolved)
   }
-  let command = linked == executable ? link : executable
-  // Claude Code keeps its configuration in CLAUDE_CONFIG_DIR when that is set, so setup reads and writes
-  // there too, and `claude mcp add` inherits it.
-  let locations = ClaudeSetup.Locations(home: home, configDirectory: environment["CLAUDE_CONFIG_DIR"])
-  let setup = ClaudeSetup(locations: locations, command: command) { arguments in
-    let output = try await Subprocess.run(executable: claude, arguments: arguments, environment: environment)
-    return (
-      output.status,
-      String(decoding: output.standardOutput, as: UTF8.self) + output.standardErrorText
-    )
-  }
+  return linked == executable ? link : executable
+}
 
+/// Shows the plan, asks unless `--yes`, and applies it. `--dry-run` only shows.
+func runSetupPlan<Plan: Sendable>(
+  flags: Set<String>, plan: () async throws(SetupError) -> Plan, isEmpty: (Plan) -> Bool,
+  describe: (Plan) -> String, apply: (Plan) async throws(SetupError) -> Void, done: String
+) async -> Never {
   do {
-    let plan = try setup.plan()
-    print(setup.describe(plan))
-    guard !plan.isEmpty, !flags.contains("--dry-run") else { exit(ExitCode.success.rawValue) }
+    let plan = try await plan()
+    print(describe(plan))
+    guard !isEmpty(plan), !flags.contains("--dry-run") else { exit(ExitCode.success.rawValue) }
     if !flags.contains("--yes") {
       guard isatty(STDIN_FILENO) != 0 else {
         fail("Not a terminal, so nothing was changed. Run again with --yes to make these changes.", code: .usage)
@@ -217,12 +238,57 @@ func runSetup(_ arguments: [String]) async -> Never {
         exit(ExitCode.success.rawValue)
       }
     }
-    try await setup.apply(plan)
-    print("Done. Restart running Claude Code sessions so they load the diffraction tools.")
+    try await apply(plan)
+    print(done)
     exit(ExitCode.success.rawValue)
   } catch {
     fail(error.errorDescription ?? "\(error)")
   }
+}
+
+/// `diffraction setup claude` and `diffraction setup codex`.
+func runSetup(_ arguments: [String]) async -> Never {
+  let flags = Set(arguments.dropFirst(2))
+  if flags.contains("--help") || flags.contains("-h") || arguments.dropFirst().first.map({ $0 == "--help" || $0 == "-h" }) == true {
+    print(setupUsage)
+    exit(ExitCode.success.rawValue)
+  }
+  guard arguments.count >= 2, ["claude", "codex"].contains(arguments[1]), flags.isSubset(of: ["--dry-run", "--yes"])
+  else {
+    fail("Use: diffraction setup claude|codex [--dry-run] [--yes]\n\n\(setupUsage)", code: .usage)
+  }
+  let tools = await ToolsClient.processEnvironment(overrides: { [:] }).environment()
+  let environment = ProcessInfo.processInfo.environment
+  // HOME decides whose configuration changes, so a temporary one keeps a test away from the real one.
+  let home = URL(fileURLWithPath: environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory())
+  let command = registeredCommand(home: home)
+
+  if arguments[1] == "codex" {
+    guard let codex = try? tools.require(.codex).path else { fail(SetupError.codexNotFound.errorDescription ?? "") }
+    // Codex keeps its configuration in CODEX_HOME when that is set, and `codex mcp add` inherits it.
+    let setup = CodexSetup(home: CodexSetup.home(environment: environment, home: home), command: command) { arguments in
+      let output = try await Subprocess.run(executable: codex, arguments: arguments, environment: environment)
+      return (output.status, String(decoding: output.standardOutput, as: UTF8.self) + output.standardErrorText)
+    }
+    await runSetupPlan(
+      flags: flags, plan: setup.plan, isEmpty: \.isEmpty, describe: setup.describe, apply: setup.apply,
+      done: "Done. Restart running Codex sessions so they load the diffraction tools and rules.")
+  }
+
+  guard let claude = try? tools.require(.claude).path else { fail(SetupError.claudeNotFound.errorDescription ?? "") }
+  // Claude Code keeps its configuration in CLAUDE_CONFIG_DIR when that is set, so setup reads and writes
+  // there too, and `claude mcp add` inherits it.
+  let locations = ClaudeSetup.Locations(home: home, configDirectory: environment["CLAUDE_CONFIG_DIR"])
+  let setup = ClaudeSetup(locations: locations, command: command) { arguments in
+    let output = try await Subprocess.run(executable: claude, arguments: arguments, environment: environment)
+    return (
+      output.status,
+      String(decoding: output.standardOutput, as: UTF8.self) + output.standardErrorText
+    )
+  }
+  await runSetupPlan(
+    flags: flags, plan: { () throws(SetupError) in try setup.plan() }, isEmpty: \.isEmpty, describe: setup.describe,
+    apply: setup.apply, done: "Done. Restart running Claude Code sessions so they load the diffraction tools.")
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())

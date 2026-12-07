@@ -691,9 +691,9 @@ A file in Git LFS is a small pointer blob, so git diffs pointers. Diffraction sh
 ### Finding tools
 
 An app launched from Finder or the Dock gets a minimal `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`).
-`gh` and `claude` are usually outside it, for example in `/opt/homebrew/bin` or `~/.local/bin`.
+`gh`, `claude`, and `codex` are usually outside it, for example in `/opt/homebrew/bin` or `~/.local/bin`.
 
-- The app resolves `git`, `gh`, and `claude` itself.
+- The app resolves `git`, `gh`, `claude`, and `codex` itself.
 - It reads `PATH` from a login shell once, then probes known install locations.
 - The user can override each path in settings.
 - A missing tool shows an error that names the tool, not "no sessions" or "PR not found".

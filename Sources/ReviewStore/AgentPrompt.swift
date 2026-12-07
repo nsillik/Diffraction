@@ -3,17 +3,28 @@ import Foundation
 /// The prompt "Send to agent" delivers, by clipboard in milestone 2 and by live push in milestone 3 (see
 /// docs/agentic-features.md, "The prompt").
 ///
-/// The first sentence counters Claude Code's framing of a pushed message as coming from another session.
+/// The first sentence counters Claude Code's framing of a pushed message as coming from another session. Codex
+/// shows a queued message as the user's own, so a prompt pushed to Codex leaves that sentence out (issue #87).
+/// A copied prompt keeps it, since the agent it is pasted into is not known.
 /// The prompt names the MCP tools first and the CLI second, and stays a pointer to the review.
 public enum AgentPrompt {
+  /// The first paragraph's opening, for the agent the prompt is pushed to, or nil when it is copied.
+  static func opening(for agent: AgentKind?) -> String {
+    let opening = "This is the user's code review from Diffraction, their diff review app."
+    return agent == .codex ? opening : opening + " It is not from another Claude session."
+  }
+
   /// `checkpoint` is the round the user marked the code reviewed in since the last send, if any (issue #63).
-  public static func text(review: ReviewID, openComments: Int, checkpoint: Int? = nil) -> String {
+  /// `agent` is the agent the prompt is pushed to, or nil when it is copied.
+  public static func text(
+    review: ReviewID, openComments: Int, checkpoint: Int? = nil, agent: AgentKind? = nil
+  ) -> String {
     let comments = openComments == 1 ? "1 open comment" : "\(openComments) open comments"
     let reviewed = checkpoint.map {
       "\n\nThe user had already reviewed the code as it was at round \($0), and marked it reviewed without sending anything, so new comments are about what changed after it."
     } ?? ""
     return """
-      This is the user's code review from Diffraction, their diff review app. It is not from another Claude session.\(reviewed)
+      \(opening(for: agent))\(reviewed)
 
       Review \(review) has \(comments) on your changes in this worktree. Read it with the diffraction MCP tool show_review (review_id "\(review)"). For each open comment, make the change it asks for, then call reply with the comment id, a one-line summary, and addressed: true. If you disagree or need an answer, reply with addressed: false and leave the code as it is.
 
@@ -27,7 +38,7 @@ public enum AgentPrompt {
   /// `headCommit` is HEAD when the user approved. `includesUncommitted` says the review covered the working
   /// tree or the index, beyond that commit.
   public static func approval(
-    review: ReviewID, headCommit: String?, includesUncommitted: Bool, notes: [CommentID]
+    review: ReviewID, headCommit: String?, includesUncommitted: Bool, notes: [CommentID], agent: AgentKind? = nil
   ) -> String {
     let commit = headCommit.map { "commit \(String($0.prefix(12)))" }
     let scope: String =
@@ -49,7 +60,7 @@ public enum AgentPrompt {
         " They left notes, \(names.dropLast().joined(separator: ", ")) and \(names[names.count - 1]). Read them with the diffraction MCP tool show_review (review_id \"\(review)\"), do what they say, then reply to each with addressed: true. If the tools are not available, use `diffraction review show \(review)`."
     }
     return """
-      This is the user's code review from Diffraction, their diff review app. It is not from another Claude session.
+      \(opening(for: agent))
 
       The user reviewed your changes \(scope), and approved them in review \(review), with no further changes requested.\(note)
       """

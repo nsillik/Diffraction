@@ -19,8 +19,9 @@ nonisolated enum ToolOverrides {
 @MainActor
 @Observable
 final class SettingsModel {
-  /// Whether Send pushes to Claude Code versions outside the tested range, rather than copying the prompt.
-  nonisolated static let allowsUntestedClaudeCodeKey = "AllowsUntestedClaudeCodeVersions"
+  /// Whether Send pushes to agent versions outside each agent's tested range, rather than copying the prompt. It
+  /// covers Claude Code and Codex. The key is from when it covered Claude Code only, and kept so the choice stays.
+  nonisolated static let allowsUntestedAgentVersionsKey = "AllowsUntestedClaudeCodeVersions"
 
   private(set) var environment: ToolEnvironment?
   var overrides: [Tool: String] = ToolOverrides.current()

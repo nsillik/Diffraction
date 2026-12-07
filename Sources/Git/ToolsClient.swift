@@ -1,7 +1,7 @@
 import Dependencies
 import Foundation
 
-/// Looks up `git`, `gh`, and `claude`, through Dependencies so tests and previews can replace it.
+/// Looks up `git`, `gh`, `claude`, and `codex`, through Dependencies so tests and previews can replace it.
 public struct ToolsClient: Sendable {
   /// The current tool environment. The live values compute it once and cache it.
   public var environment: @Sendable () async -> ToolEnvironment

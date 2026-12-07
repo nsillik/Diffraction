@@ -139,8 +139,8 @@ struct ComparisonWindowView: View {
       }
       ToolbarItem(placement: .primaryAction) {
         SessionButton(
-          name: model.review?.targetDescription ?? "Agent Session", isEnabled: model.review?.review != nil,
-          showsTitle: !searchInFindBar
+          name: model.review?.targetDescription ?? "Agent Session", agent: model.review?.targetAgent,
+          isEnabled: model.review?.review != nil, showsTitle: !searchInFindBar
         ) {
           Task { await model.review?.chooseSessionTapped() }
         }
@@ -1118,6 +1118,8 @@ struct PrimaryReviewButtonFace: View {
 /// the help and in the inspector.
 struct SessionButton: View {
   let name: String
+  /// The agent of the session Send goes to, when one is chosen.
+  var agent: AgentKind?
   var isEnabled = true
   /// False in a window too narrow for the search field, where the button is its icon alone, so Send to Agent
   /// and the inspector toggle stay out of the overflow menu. It changes only with the window's width.
@@ -1142,8 +1144,13 @@ struct SessionButton: View {
     }
     .buttonStyle(.bordered)
     .disabled(!isEnabled)
-    .help("Send to Agent pushes to \(name). Choose the Claude Code session it pushes the review to.")
+    .help(help)
     .accessibilityLabel("Agent session: \(name)")
+  }
+
+  private var help: String {
+    let target = agent.map { "\(name), a \($0.displayName) session" } ?? name
+    return "Send to Agent pushes to \(target). Choose the agent session it pushes the review to."
   }
 }
 

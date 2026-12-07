@@ -138,37 +138,45 @@ extension [Round] {
   public var latestSent: Round? { last { !$0.checkpoint } }
 }
 
-/// A Claude Code session that Diffraction has heard from: through the CLI handoff, or when it read a review.
+/// An agent session that Diffraction has heard from: through the CLI handoff, or when it read a review.
 ///
-/// The socket and configuration folder are what the session reported about itself, so a push can reach it
-/// even when Claude Code's own registry file is missing.
+/// The agent, socket, and configuration folder are what the session reported about itself, so a push can reach
+/// it even when the agent's own records are missing.
 @Table public struct AgentSession: Identifiable, Hashable, Sendable {
-  /// The session's UUID, from `CLAUDE_CODE_SESSION_ID`.
+  /// The session's UUID: `CLAUDE_CODE_SESSION_ID`, or Codex's thread id.
   public let id: String
-  /// The session's inbox socket, from `CLAUDE_CODE_MESSAGING_SOCKET`.
+  /// Claude Code's inbox socket, from `CLAUDE_CODE_MESSAGING_SOCKET`.
   public var socketPath: String?
-  /// Claude Code's configuration folder, from `CLAUDE_CONFIG_DIR`, when the session set one.
+  /// The agent's configuration folder, from `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, when the session set one.
   public var configDirectory: String?
   /// When Diffraction last heard from the session.
   public var seenAt: Date
+  /// The agent the session runs. Sessions recorded before migration 12 are Claude Code's.
+  public var agent: AgentKind = .claudeCode
 
-  public init(id: String, socketPath: String? = nil, configDirectory: String? = nil, seenAt: Date) {
+  public init(
+    id: String, socketPath: String? = nil, configDirectory: String? = nil, seenAt: Date,
+    agent: AgentKind = .claudeCode
+  ) {
     self.id = id
     self.socketPath = socketPath
     self.configDirectory = configDirectory
     self.seenAt = seenAt
+    self.agent = agent
   }
 
   public init(_ environment: SessionEnvironment, seenAt: Date) {
     self.init(
       id: environment.id, socketPath: environment.socketPath, configDirectory: environment.configDirectory,
-      seenAt: seenAt)
+      seenAt: seenAt, agent: environment.agent)
   }
 
   public var environment: SessionEnvironment {
-    SessionEnvironment(id: id, socketPath: socketPath, configDirectory: configDirectory)
+    SessionEnvironment(agent: agent, id: id, socketPath: socketPath, configDirectory: configDirectory)
   }
 }
+
+extension AgentKind: QueryBindable {}
 
 /// A thread's first comment. Its id names the whole thread.
 @Table public struct Comment: Identifiable, Hashable, Sendable {

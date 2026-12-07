@@ -50,6 +50,15 @@ import Testing
       result == .success(ResolvedTool(tool: .claude, path: "/Users/test/.local/bin/claude", source: .knownLocation)))
   }
 
+  /// Codex installs itself in `~/.local/bin` too, which a GUI app's PATH misses.
+  @Test func codexIsFoundInLocalBin() {
+    let result = ToolLocator.resolve(
+      .codex, override: nil, searchPath: ToolLocator.minimalPath, home: home,
+      isExecutable: { $0 == "/Users/test/.local/bin/codex" })
+
+    #expect(result == .success(ResolvedTool(tool: .codex, path: "/Users/test/.local/bin/codex", source: .knownLocation)))
+  }
+
   @Test(arguments: Tool.allCases)
   func missingToolErrorNamesTheTool(tool: Tool) throws {
     let result = ToolLocator.resolve(

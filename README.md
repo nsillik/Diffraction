@@ -10,6 +10,7 @@ After milestone 4, a bug-fix round added the diff's font and size, Approve, comm
 A second bug-fix round added line wrapping, Review › Send Again, inline code drawn as on GitHub, and a steadier toolbar.
 A third bug-fix round added limits that keep the changes since a round from hanging, a warning before sending with unsaved comments, Mark as Reviewed, remembering the changes since a round, and leaving upstream changes out after a rebase.
 Milestone 5 is done: image files open in Two-Up, One-Up, Difference, and Split, with a summary of what changed.
+Send to Agent also pushes to Codex CLI sessions (issue #87).
 
 ## Requirements
 
@@ -119,7 +120,7 @@ Only the app creates and migrates the database, so launch the app once with the 
 
 ## Develop live push safely
 
-Send to Agent writes into running Claude Code sessions, and `claude agents --json` lists every session you have open.
+Send to Agent writes into running Claude Code and Codex sessions. `claude agents --json` lists every Claude Code session you have open, and the app finds every Codex TUI session too.
 While developing, open the app only on a throwaway repository, and set `DIFFRACTION_PUSH_ROOT` to the folder that holds it.
 The app then refuses to push to any session working outside that folder, and copies the prompt instead:
 
@@ -130,7 +131,18 @@ DIFFRACTION_STORE="$PWD/nsillik-tmp/store" DIFFRACTION_PUSH_ROOT="$PWD/nsillik-t
 
 Launch the app this way before running `diffraction`, so the URL reaches this instance and its variables apply.
 If another copy of the app is running, such as one you use every day, a URL can reach that copy instead. Add `-DiffractionOpen <path>` to open a repository at launch without a URL, and `-DiffractionRevision <rev>` to open a commit or range there.
-Run the CLI with `CLAUDE_CODE_SESSION_ID` and `CLAUDE_CODE_MESSAGING_SOCKET` unset, unless it runs inside a throwaway session, or the review is tied to the session you run it from.
+Run the CLI with `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_MESSAGING_SOCKET`, and `CODEX_THREAD_ID` unset, unless it runs inside a throwaway session, or the review is tied to the session you run it from.
+
+To try Codex the way it usually runs, on its shared background server, start a plain `codex` in the throwaway repository, and point the repository's own `.codex/config.toml` at the development CLI and store, rather than editing `~/.codex/config.toml`:
+
+```sh
+S="$PWD/nsillik-tmp/store" CLI="$PWD/build/DerivedData/Build/Products/Debug/Diffraction.app/Contents/Helpers/diffraction"
+mkdir -p nsillik-tmp/push/repo/.codex && printf '[mcp_servers.diffraction]\ncommand = "%s"\nargs = ["mcp"]\nenv = { DIFFRACTION_STORE = "%s" }\n' "$CLI" "$S" \
+  > nsillik-tmp/push/repo/.codex/config.toml
+cd nsillik-tmp/push/repo && codex
+```
+
+Codex reads a repository's `.codex/config.toml` once you trust the folder, which adds it to `~/.codex/config.toml`. Any `-c` option makes Codex run the session in its own process instead of on the background server. Shell commands on the background server get the server's environment, not your shell's, so give them absolute paths and `DIFFRACTION_STORE` explicitly.
 
 ## Run against a sample document
 
@@ -204,9 +216,23 @@ In development, run it with a temporary `HOME` and no `CLAUDE_CONFIG_DIR`, so yo
 env -u CLAUDE_CONFIG_DIR HOME="$PWD/nsillik-tmp/home" diffraction setup claude --yes
 ```
 
+## Set up Codex
+
+```sh
+diffraction setup codex            # shows the changes, then asks
+diffraction setup codex --dry-run  # shows the changes only
+```
+
+It registers the `diffraction` MCP server with `codex mcp add`, and writes `~/.codex/rules/diffraction.rules`, which lets the review commands run outside Codex's sandbox, since the sandbox cannot write the review store. A registration you already made with the same command counts as done. Restart running sessions afterwards.
+In development, run it with a temporary `HOME` and `CODEX_HOME`, so your own Codex configuration is untouched:
+
+```sh
+mkdir -p nsillik-tmp/codex-home && HOME="$PWD/nsillik-tmp/home" CODEX_HOME="$PWD/nsillik-tmp/codex-home" diffraction setup codex --yes
+```
+
 ## Reviews from the command line
 
-The CLI reads and answers reviews, for agents and scripts, and serves them to Claude Code over MCP:
+The CLI reads and answers reviews, for agents and scripts, and serves them to Claude Code and Codex over MCP:
 
 ```sh
 diffraction review show [r2] [--json]       # a review with every thread and its code

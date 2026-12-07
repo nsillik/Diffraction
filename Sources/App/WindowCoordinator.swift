@@ -280,20 +280,25 @@ final class WindowCoordinator {
   private func nameSessions() {
     let reviews = recentWindows.compactMap(\.model.review).filter(\.needsSessionName)
     let client = agentSessions
-    for (directory, reviews) in Dictionary(grouping: reviews, by: { $0.session?.configDirectory }) {
+    let byDirectories = Dictionary(grouping: reviews) { review -> [AgentKind: String] in
+      guard let session = review.session, let directory = session.configDirectory else { return [:] }
+      return [session.agent: directory]
+    }
+    for (directories, reviews) in byDirectories {
       Task {
-        guard let sessions = try? await Self.listSessions(client, directory) else { return }
-        for review in reviews { review.liveSessionsListed(sessions) }
+        let listing = await Self.listSessions(client, directories)
+        guard !listing.sessions.isEmpty else { return }
+        for review in reviews { review.liveSessionsListed(listing.sessions) }
       }
     }
   }
 
-  /// Runs `claude` off the main actor, whatever the client does.
+  /// Runs `claude` and reads Codex's processes off the main actor, whatever the client does.
   @concurrent
-  nonisolated private static func listSessions(_ client: AgentSessionsClient, _ configDirectory: String?) async throws
-    -> [ClaudeSession]
-  {
-    try await client.list(configDirectory)
+  nonisolated private static func listSessions(
+    _ client: AgentSessionsClient, _ configDirectories: [AgentKind: String]
+  ) async -> AgentSessionsClient.Listing {
+    await client.listAll(configDirectories: configDirectories)
   }
 
   /// Runs git off the main actor, whatever the client does.

@@ -290,7 +290,7 @@ extension WindowReviewModelTests {
     #expect(review.displayName(forSession: session.id) == "Session 1a2b3c4d")
     #expect(review.needsSessionName)
 
-    review.liveSessionsListed([ClaudeSession(id: session.id, pid: 4242, cwd: "/project", name: "list-detail")])
+    review.liveSessionsListed([LiveSession(id: session.id, pid: 4242, cwd: "/project", name: "list-detail")])
 
     #expect(review.displayName(forSession: session.id) == "list-detail")
     #expect(!review.needsSessionName)
