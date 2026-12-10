@@ -1,0 +1,148 @@
+name: Release Diffraction
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.event.created
+    runs-on: xcode-27
+    timeout-minutes: 60
+    environment: release
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+
+    steps:
+      - name: Prepare release
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Release tags must use vMAJOR.MINOR.PATCH, for example v0.1.0"
+            exit 1
+          fi
+
+          derived_data="$RUNNER_TEMP/DiffractionBuild"
+          printf '%s\n' \
+            "DERIVED_DATA=$derived_data" \
+            "APP_PATH=$derived_data/Build/Products/Release/Diffraction.app" \
+            "RELEASE_ZIP=$RUNNER_TEMP/Diffraction-$GITHUB_REF_NAME-macOS-arm64.zip" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          cache: false
+
+      - name: Build app for Apple silicon
+        env:
+          DIFFRACTION_BUILD_NUMBERS: ${{ runner.temp }}/DiffractionBuildNumbers
+        run: |
+          xcodebuild -version
+          mise exec -- tuist install
+          mise exec -- tuist generate --no-open
+          xcodebuild -workspace Diffraction.xcworkspace -scheme Diffraction \
+            -configuration Release -destination 'generic/platform=macOS' \
+            -derivedDataPath "$DERIVED_DATA" CODE_SIGNING_ALLOWED=NO \
+            ARCHS=arm64 MARKETING_VERSION="${GITHUB_REF_NAME#v}" build
+
+          xcrun lipo "$APP_PATH/Contents/MacOS/Diffraction" -verify_arch arm64
+          xcrun lipo "$APP_PATH/Contents/Helpers/diffraction" -verify_arch arm64
+
+      - name: Sign app and CLI with Developer ID
+        env:
+          APPLE_DEVELOPER_ID_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
+          APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          : "${APPLE_DEVELOPER_ID_P12_BASE64:?Set the APPLE_DEVELOPER_ID_P12_BASE64 release secret}"
+          : "${APPLE_DEVELOPER_ID_P12_PASSWORD:?Set the APPLE_DEVELOPER_ID_P12_PASSWORD release secret}"
+
+          umask 077
+          certificate="$RUNNER_TEMP/diffraction-signing.p12"
+          keychain="$RUNNER_TEMP/diffraction-signing.keychain-db"
+          trap 'security delete-keychain "$keychain" || true; rm -f "$certificate"' EXIT
+
+          printf '%s' "$APPLE_DEVELOPER_ID_P12_BASE64" | base64 --decode > "$certificate"
+          keychain_password=$(openssl rand -hex 32)
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$certificate" -k "$keychain" -f pkcs12 -P "$APPLE_DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain"
+
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application:/ {print $2}')
+          if [[ ! "$identity" =~ ^[[:xdigit:]]{40}$ ]]; then
+            echo "::error::The signing certificate must contain one valid Developer ID Application identity and its private key"
+            exit 1
+          fi
+
+          # Sign the embedded executable before sealing the app bundle.
+          codesign --force --sign "$identity" --keychain "$keychain" --options runtime --timestamp \
+            "$APP_PATH/Contents/Helpers/diffraction"
+          codesign --force --sign "$identity" --keychain "$keychain" --options runtime --timestamp "$APP_PATH"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+
+      - name: Notarize, staple, and package
+        env:
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: |
+          : "${APPLE_NOTARY_KEY_BASE64:?Set the APPLE_NOTARY_KEY_BASE64 release secret}"
+          : "${APPLE_NOTARY_KEY_ID:?Set the APPLE_NOTARY_KEY_ID release secret}"
+          : "${APPLE_NOTARY_ISSUER:?Set the APPLE_NOTARY_ISSUER release secret}"
+
+          umask 077
+          notary_key="$RUNNER_TEMP/diffraction-notary-key.p8"
+          trap 'rm -f "$notary_key"' EXIT
+          printf '%s' "$APPLE_NOTARY_KEY_BASE64" | base64 --decode > "$notary_key"
+          unset APPLE_NOTARY_KEY_BASE64
+
+          credentials=(--key "$notary_key" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER")
+          submission_zip="$RUNNER_TEMP/Diffraction-notarization.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$submission_zip"
+          submission=$(xcrun notarytool submit "$submission_zip" "${credentials[@]}" --output-format json)
+          submission_id=$(plutil -extract id raw -o - - <<< "$submission")
+          echo "Apple notarization submission $submission_id"
+
+          result="$RUNNER_TEMP/diffraction-notarization.json"
+          if ! xcrun notarytool wait "$submission_id" "${credentials[@]}" --timeout 30m --output-format json > "$result" ||
+             [[ "$(plutil -extract status raw -o - "$result")" != "Accepted" ]]; then
+            cat "$result"
+            xcrun notarytool log "$submission_id" "${credentials[@]}" || true
+            echo "::error::Apple notarization did not complete with status Accepted"
+            exit 1
+          fi
+
+          xcrun stapler staple "$APP_PATH"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$RELEASE_ZIP"
+
+          # Check the app as downloaded, including the ticket carried by the ZIP.
+          extracted="$RUNNER_TEMP/DiffractionReleaseCheck"
+          ditto -x -k "$RELEASE_ZIP" "$extracted"
+          xcrun stapler validate "$extracted/Diffraction.app"
+          syspolicy_check distribution "$extracted/Diffraction.app"
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$GITHUB_REF_NAME" --jq .sha)
+          if [[ "$tag_commit" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::The tag no longer points to the commit used for this build"
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" "$RELEASE_ZIP" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "Diffraction ${GITHUB_REF_NAME#v}"

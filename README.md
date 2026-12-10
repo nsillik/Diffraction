@@ -67,6 +67,30 @@ macOS opens the copy of an app with the highest build number, so a test build co
 To count in another folder, such as while changing the script, add `DIFFRACTION_BUILD_NUMBERS=<folder>` to the `xcodebuild` command.
 Test the script with `python3 -I scripts/tests/test_stamp_build_number.py`.
 
+## Publish a release
+
+The [release workflow](.github/workflows/release.yml) runs when you push a new `vMAJOR.MINOR.PATCH` tag.
+It takes the app version from the tag, builds for Apple silicon, and signs the app and its bundled CLI.
+Once Apple notarizes the app, the workflow staples and verifies the ticket and publishes `Diffraction-vMAJOR.MINOR.PATCH-macOS-arm64.zip` with generated GitHub release notes.
+To install, unzip the download and move `Diffraction.app` to Applications. The release requires an Apple silicon Mac running macOS 26 or later.
+
+In GitHub, open **Settings → Environments → release** and add these environment secrets. The environment allows tags matching `v*`.
+
+| Secret | Value |
+| --- | --- |
+| `APPLE_DEVELOPER_ID_P12_BASE64` | A password-protected **Developer ID Application** certificate and private key exported together from Keychain Access as a `.p12`. Encode the file with `base64 -i /path/to/DeveloperID.p12`. |
+| `APPLE_DEVELOPER_ID_P12_PASSWORD` | The password set when exporting the `.p12`. |
+| `APPLE_NOTARY_KEY_BASE64` | The private key for an App Store Connect **team API key**. Encode the `.p8` file with `base64 -i /path/to/AuthKey.p8`. |
+| `APPLE_NOTARY_KEY_ID` | The Key ID for that team API key. |
+| `APPLE_NOTARY_ISSUER` | The Issuer ID shown with the team keys in App Store Connect. |
+
+Once the workflow is on GitHub, tag the commit you want to ship and push the tag.
+
+```sh
+git tag -a v0.1.0 -m "Diffraction 0.1.0"
+git push origin v0.1.0
+```
+
 ## Test
 
 ```sh
