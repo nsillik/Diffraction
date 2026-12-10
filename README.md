@@ -47,3 +47,7 @@ open build/DerivedData/Build/Products/Debug/Diffraction.app
 ```
 
 [Keyboard shortcuts](docs/ux.md#keyboard) · [Agent integration](docs/agentic-features.md) · [Project plan](PLAN.md)
+
+## License
+
+Diffraction is free software under the [GNU General Public License, version 3 or later](LICENSE). Third-party components retain their own licenses. [Swift package notices](Resources/SwiftPackageNotices.txt) · [Grammar acknowledgements](Packages/Grammars/Acknowledgements.md)

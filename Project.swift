@@ -137,6 +137,7 @@ let project = Project(
         "LSMinimumSystemVersion": "$(MACOSX_DEPLOYMENT_TARGET)",
         "LSApplicationCategoryType": "public.app-category.developer-tools",
         "NSPrincipalClass": "NSApplication",
+        "NSHumanReadableCopyright": "Copyright © 2026 Diffraction contributors. GPL-3.0-or-later.",
         "CFBundleURLTypes": [
           [
             "CFBundleURLName": "dev.diffraction.Diffraction",
@@ -145,7 +146,12 @@ let project = Project(
         ],
       ]),
       sources: ["Sources/App/**"],
-      resources: ["Resources/AppIcon.icon"],
+      resources: [
+        "Resources/AppIcon.icon",
+        "LICENSE",
+        "Resources/SwiftPackageNotices.txt",
+        "Packages/Grammars/Acknowledgements.md",
+      ],
       copyFiles: [
         // The CLI ships inside the app at Contents/Helpers/diffraction (see docs/tech-stack.md, "CLI install").
         .wrapper(
