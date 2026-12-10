@@ -145,6 +145,7 @@ let project = Project(
         ],
       ]),
       sources: ["Sources/App/**"],
+      resources: ["Resources/AppIcon.icon"],
       copyFiles: [
         // The CLI ships inside the app at Contents/Helpers/diffraction (see docs/tech-stack.md, "CLI install").
         .wrapper(
@@ -172,6 +173,9 @@ let project = Project(
         .external(name: "Dependencies"),
       ],
       settings: .settings(base: mainActorByDefault.merging([
+        "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
+        // Keep using the system accent color when compiling the icon.
+        "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "",
         // The sandbox allows writes only to the exact files a phase declares, and the build counter's file
         // name changes each day.
         "ENABLE_USER_SCRIPT_SANDBOXING": "NO",

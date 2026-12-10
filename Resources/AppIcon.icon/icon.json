@@ -1,0 +1,50 @@
+{
+  "fill": {
+    "automatic-gradient": "srgb:0.094,0.161,0.118,1.000"
+  },
+  "groups": [
+    {
+      "name": "Changed line",
+      "layers": [
+        {
+          "image-name": "Changed line.svg",
+          "name": "Changed line",
+          "glass": true
+        }
+      ],
+      "lighting": "combined",
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.18
+      },
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.18
+      }
+    },
+    {
+      "name": "Pane edges",
+      "layers": [
+        {
+          "image-name": "Pane edges.svg",
+          "name": "Pane edges",
+          "glass": true
+        }
+      ],
+      "lighting": "combined",
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.27
+      },
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.18
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}
