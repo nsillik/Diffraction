@@ -169,6 +169,28 @@ extension WindowReviewModelTests {
     #expect(!review.isWaitingForAgent)
   }
 
+  @Test func editingAnAddressedCommentEnablesSend() async throws {
+    let (review, diff) = make()
+    let observer = observing(review)
+    defer {
+      observer.cancel()
+      withExtendedLifetime(diff) {}
+    }
+    let thread = try await addressedThread(review, diff)
+    #expect(button(review).isApprove)
+
+    thread.editTapped()
+    thread.editDraft = "Split it by feature."
+    await thread.saveEditTapped()
+    await waitUntil { thread.comment.body == "Split it by feature." }
+
+    #expect(thread.comment.status == .open)
+    #expect(review.canSend)
+    #expect(!review.canApprove)
+    #expect(!button(review).isApprove)
+    #expect(button(review).isEnabled)
+  }
+
   @Test func sendAgainCopiesTheLatestRoundsPromptWithoutANewRound() async throws {
     let (review, observer) = try await reviewWithADraft()
     defer { observer.cancel() }

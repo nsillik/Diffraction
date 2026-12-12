@@ -275,11 +275,18 @@ extension ReviewStore {
       guard let comment = try Comment.find(id).where({ $0.author.eq(Author.user) }).fetchOne(db) else {
         throw StoreError.commentNotFound(id)
       }
-      // Editing a sent comment changes what the agent was asked, so the next round sends it (issue #46).
+      guard body != comment.body else { return }
+      // Like a user reply, a sent edit reopens the thread so the next round sends it.
       try Comment.find(id).update {
         $0.body = body
         $0.updatedAt = now
-        if !comment.isDraft { $0.hasUnsentFollowUp = true }
+        if !comment.isDraft {
+          $0.hasUnsentFollowUp = true
+          if comment.status != .open {
+            $0.status = #bind(CommentStatus.open)
+            $0.statusChangedAt = #bind(now)
+          }
+        }
       }
       .execute(db)
     }
