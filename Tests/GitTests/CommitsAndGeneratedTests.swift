@@ -113,20 +113,39 @@ import Testing
 
   // MARK: Issue #24
 
-  @Test func anUntrackedFolderThatReplacesADeletedFileIsListed() async throws {
+  @Test(arguments: [false, true])
+  func anUntrackedFolderThatReplacesADeletedFileIsListed(stagedDeletion: Bool) async throws {
     let repo = try await TestRepository()
     try repo.write("swap1", "one\n")
     try await repo.commitAll()
-    try repo.remove("swap1")
+    if stagedDeletion {
+      try await repo.run("rm", "swap1")
+    } else {
+      try repo.remove("swap1")
+    }
     try repo.write("swap1/inner.txt", "inner\n")
     try repo.write("swap1/nested/deeper.txt", "deeper\n")
 
     let (document, _) = try await repo.loadChecked()
+    #expect(document.files.map(\.path).sorted() == ["swap1", "swap1/inner.txt", "swap1/nested/deeper.txt"])
     #expect(document.file("swap1")?.status == .deleted)
     #expect(document.file("swap1/inner.txt")?.isUntracked == true)
     #expect(document.file("swap1/nested/deeper.txt")?.isUntracked == true)
     // Staged changes leave untracked files out, as always.
     let staged = try await repo.load(.staged)
     #expect(staged.file("swap1/inner.txt") == nil)
+  }
+
+  @Test func aCollapsedFolderAfterGitRmIsListedOnce() async throws {
+    let repo = try await TestRepository()
+    try repo.write("a", "one\n")
+    try await repo.commitAll()
+    try await repo.run("rm", "a")
+    for index in 0...DiffLimits.untrackedDirectoryFiles { try repo.write("a/f\(index)", "x") }
+
+    let document = try await repo.load()
+    #expect(document.files.map(\.path).sorted() == ["a", "a/"])
+    #expect(document.file("a")?.status == .deleted)
+    #expect(document.file("a/")?.isUntracked == true)
   }
 }

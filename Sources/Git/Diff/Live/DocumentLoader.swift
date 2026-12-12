@@ -279,13 +279,23 @@ extension Git {
       throw Git.typed(error)
     }
     let rawEntries = try Git.parseRaw(rawData, arguments: rawArguments)
-    // An untracked folder that took the place of a deleted tracked file is left out of the listing above,
-    // because the index still names the file (issue #24). List each such folder on its own.
+    // While the index still names a deleted file, Git can omit its replacement folder (issue #24).
+    // After git rm the normal listing already covers it, possibly as a collapsed directory.
     if isWorkingTree {
       let replaced = rawEntries.filter { $0.destinationMode == "000000" && Git.isDirectory(repository.topLevel + "/" + $0.file.path) }
+      let folders = Set(replaced.map { $0.file.path })
+      for index in untracked.directories.indices where folders.contains(untracked.directories[index].path) {
+        // Keep the directory distinct from the deleted file, just as the fallback listing does.
+        untracked.directories[index].path += "/"
+      }
       for entry in replaced {
+        let folder = entry.file.path
+        let prefix = folder + "/"
+        guard !untracked.files.contains(where: { $0.hasPrefix(prefix) }),
+          !untracked.directories.contains(where: { $0.path.hasPrefix(prefix) || folder.hasPrefix($0.path + "/") })
+        else { continue }
         do {
-          let under = try await untrackedFiles(under: entry.file.path, in: repository)
+          let under = try await untrackedFiles(under: folder, in: repository)
           untracked.files += under.files
           untracked.directories += under.directories
         } catch {
