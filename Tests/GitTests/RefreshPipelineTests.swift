@@ -474,16 +474,12 @@ final class ScriptedJobs: Sendable {
     /// Directories asked about, and whether git tracks files under them.
     let tracked = Mutex<[String: Bool]>([:])
     let cache = Mutex<Set<String>>([])
-    let forwardTo = Mutex<AsyncStream<RepositoryChange>.Continuation?>(nil)
     private let task = Mutex<Task<Void, Never>?>(nil)
 
     func collect(_ stream: AsyncStream<RepositoryChange>) {
       task.withLock {
         $0 = Task { [self] in
-          for await change in stream {
-            changes.withLock { $0.append(change) }
-            forwardTo.withLock { $0 }?.yield(change)
-          }
+          for await change in stream { changes.withLock { $0.append(change) } }
         }
       }
     }
@@ -610,38 +606,75 @@ final class ScriptedJobs: Sendable {
     try repo.write(".gitignore", "node_modules/\n")
     try repo.write("a.txt", "a\n")
     try await repo.commitAll()
-    let watch = try await watch(repo)
-    defer { watch.stop() }
-
     let repository = try await repo.locate()
     let git = repo.git
     let cache = ContentCache()
-    let initial = try await repo.load(cache: cache)
-    #expect(!initial.files.contains { $0.path == "a.txt" })
-    let (changes, continuation) = AsyncStream.makeStream(of: RepositoryChange.self)
-    let refresher = LiveDocumentRefresher(changes: changes) { previous in
-      try await git.update(from: previous, in: repository, cache: cache)
-    }
+    var document = try await repo.load(cache: cache)
+    #expect(document.files.isEmpty)
 
-    for index in 0..<20_000 { try repo.write("node_modules/p\(index % 50)/f\(index).js", "x") }
-    // Earlier rescans during the flood cannot stand in for a notification covering this edit.
-    watch.forwardTo.withLock { $0 = continuation }
-    try repo.write("a.txt", "changed\n")
-
-    // A backlog or dropped events can deliver a pathless rescan. Either way the reader must see the edit.
-    let timeout = Task {
-      try await Task.sleep(for: .seconds(30))
-      continuation.finish()
+    // Real files and git, but drive the callback boundary directly. Under load macOS can hold
+    // the edit for longer than the entire filter budget before delivering it to the watcher.
+    let paths = try (0..<20_000).map { index in
+      let path = "node_modules/p\(index % 50)/f\(index).js"
+      try repo.write(path, "x")
+      return repository.topLevel + "/" + path
     }
-    defer { timeout.cancel() }
-    let update = try await refresher.next(after: initial)
-    let unseen = await refresher.unseenChanges()
-    #expect(unseen.paths.contains("a.txt") || unseen.mayIncludeOthers)
-    let file = try #require(update.document.files.first { $0.path == "a.txt" })
-    #expect(file.new?.blob == GitHash.blobID(Array("changed\n".utf8)))
-    #expect(!update.document.files.contains { $0.path.hasPrefix("node_modules/") })
-    #expect(!watch.allPaths.contains { $0.hasPrefix("node_modules/") })
-    #expect(watch.ignoringCalls.withLock { $0 } < 30)
+    let batchSize = 32
+    enum Flood { case cached, backlogged }
+    for flood in [Flood.cached, .backlogged] {
+      let watch = Watch()
+      let gate = Gate()
+      let (changes, continuation) = AsyncStream.makeStream(of: RepositoryChange.self)
+      let filter = RepositoryWatcher.ChangeFilter(
+        repository: repository, continuation: continuation,
+        ignoring: { paths in
+          watch.ignoringCalls.withLock { $0 += 1 }
+          if flood == .backlogged { await gate.wait() }
+          return await git.ignored(paths, in: repository)
+        },
+        tracksFilesUnder: { await git.tracksFiles(under: $0, in: repository) },
+        cacheChanged: { cache in watch.cache.withLock { $0 = cache } })
+      defer {
+        gate.open()
+        filter.stop()
+        continuation.finish()
+      }
+      let refresher = LiveDocumentRefresher(changes: changes) { previous in
+        try await git.update(from: previous, in: repository, cache: cache)
+      }
+
+      // Either let git warm the cache, or hold the first lookup while small batches overflow
+      // the pending queue. In the latter case the edit must be covered by the pending rescan.
+      filter.receive(paths: Array(paths.prefix(batchSize)), flags: [])
+      switch flood {
+      case .cached:
+        await eventually("node_modules/ is cached", within: .seconds(30)) {
+          watch.cache.withLock { $0.contains("node_modules/") }
+        }
+      case .backlogged:
+        await eventually("the first lookup starts", within: .seconds(30)) {
+          watch.ignoringCalls.withLock { $0 == 1 }
+        }
+      }
+      for start in stride(from: batchSize, to: paths.count, by: batchSize) {
+        filter.receive(paths: Array(paths[start...].prefix(batchSize)), flags: [])
+      }
+      let text = flood == .cached ? "changed\n" : "changed again\n"
+      try repo.write("a.txt", text)
+      filter.receive(paths: [repository.topLevel + "/a.txt"], flags: [])
+      gate.open()
+
+      await eventually("the \(flood) flood delivers a change", within: .seconds(30)) {
+        await refresher.hasPendingChange
+      }
+      guard await refresher.hasPendingChange else { return }
+      document = try await refresher.next(after: document).document
+      let expected = flood == .cached ? UnseenChanges(paths: ["a.txt"]) : UnseenChanges(mayIncludeOthers: true)
+      #expect(await refresher.unseenChanges() == expected)
+      #expect(document.files.map(\.path) == ["a.txt"])
+      #expect(document.files.first?.new?.blob == GitHash.blobID(Array(text.utf8)))
+      #expect(watch.ignoringCalls.withLock { $0 } == (flood == .cached ? 2 : 1))
+    }
   }
 
   /// A tracked file inside an ignored directory is still reported, because that directory is never cached.
