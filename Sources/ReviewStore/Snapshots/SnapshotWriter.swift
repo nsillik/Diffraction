@@ -3,7 +3,7 @@ import Git
 
 /// One change a round's snapshot makes to the base tree.
 public enum SnapshotChange: Hashable, Sendable {
-  /// The path is not in the snapshot, such as a deleted file or a renamed file's old path.
+  /// Remove the base entry unless a file replaces it in the same snapshot.
   case remove(path: String)
   /// The path holds this file.
   case file(path: String, mode: FileMode, id: ObjectID, content: Content)
@@ -100,7 +100,10 @@ public struct SnapshotWriter: Sendable {
       let name = Array(components.last!.utf8)
       switch change {
       case .remove:
-        leaves[folder, default: [:]][name] = .some(nil)
+        // A rename can sort after the untracked file that replaced its source.
+        if leaves[folder]?[name] == nil {
+          leaves[folder, default: [:]][name] = .some(nil)
+        }
       case .excluded:
         notKept.append(change.path)
       case let .file(_, mode, id, content):
