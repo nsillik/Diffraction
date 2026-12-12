@@ -70,11 +70,12 @@ final class WindowReviewModelTests {
   nonisolated static let snapshotTree = ObjectID(String(repeating: "c", count: 40))
 
   /// A review model and its diff, with the store and a fixed clock.
-  func make(at seconds: TimeInterval = 1_800_000_000) -> (WindowReviewModel, DiffViewModel) {
-    let document = Self.document
+  func make(
+    at seconds: TimeInterval = 1_800_000_000, document: DiffDocument = WindowReviewModelTests.document
+  ) -> (WindowReviewModel, DiffViewModel) {
     return withTestDependencies(at: seconds) {
       let diff = DiffViewModel(document: document, repository: repository)
-      let review = WindowReviewModel(key: ReviewKey(repository: repository, comparison: .workingTree))
+      let review = WindowReviewModel(key: ReviewKey(repository: repository, comparison: document.comparison.comparison))
       review.pushRoot = nil
       review.allowsUntestedVersions = { false }
       review.attach(to: diff)
@@ -82,7 +83,7 @@ final class WindowReviewModelTests {
     }
   }
 
-  /// Runs `operation` with the store, the fixed clock, and fake clients, as ``make(at:)`` does.
+  /// Runs `operation` with the store, the fixed clock, and fake clients, as ``make(at:document:)`` does.
   func withTestDependencies<R>(at seconds: TimeInterval = 1_800_000_000, _ operation: () -> R) -> R {
     let document = Self.document
     let texts = [Self.newText.id: Self.newText, Self.editedText.id: Self.editedText, Self.withoutTax.id: Self.withoutTax]

@@ -1,3 +1,4 @@
+import ConcurrencyExtras
 import Dependencies
 import DiffViewer
 import Foundation
@@ -242,9 +243,50 @@ extension WindowReviewModelTests {
       SidebarView.pushedText(round: 1, session: "fix auth", state: .pickedUp) == "Round 1 was picked up by fix auth.")
   }
 
+  @Test(arguments: [Comparison.workingTree, .staged])
+  func localApprovalExcludesCommitsMadeDuringSessionChoice(comparison: Comparison) async throws {
+    var document = Self.document
+    document.comparison.comparison = comparison
+    document.comparison.head = comparison == .staged ? .index : .workingTree
+    let (review, diff) = make(document: document)
+    let observer = observing(review)
+    defer {
+      observer.cancel()
+      withExtendedLifetime(diff) {}
+    }
+    var copied: [String] = []
+    review.copyPrompt = { copied.append($0) }
+    review.note.text = "Please open the PR."
+    await review.note.submitTapped()
+    await waitUntil { review.threads.count == 1 && review.canApprove }
+
+    sessions.live.setValue([FakeSessions.session("a"), FakeSessions.session("b")])
+    let head = LockIsolated("abc")
+    await review.sendToAgent(.approval) { head.value }
+    _ = try #require(review.sessionChoice)
+    head.setValue("0123456789abcdef")
+    await review.sessionChosen(nil)
+    await waitUntil { review.isWaitingForAgent && review.review?.agentTie == .user }
+    await review.sendAgain()
+
+    let round = try #require(review.rounds.last)
+    #expect(round.headCommit == head.value)
+    #expect(round.approvedCommit == nil)
+    let prompt = try #require(copied.first)
+    let scope = comparison == .staged ? "only the staged changes" : "the working-tree changes"
+    #expect(prompt.contains("reviewed \(scope) shown at approval time, and approved them"))
+    #expect(!prompt.contains("0123456789ab"))
+    #expect(!prompt.contains("up to commit"))
+    #expect(copied == [prompt, prompt])
+  }
+
   /// An approval's note is a sent thread the agent works on, so Send Again repeats the approval's message.
   @Test func sendAgainRepeatsAnApprovalWithItsNote() async throws {
-    let (review, diff) = make()
+    var document = Self.document
+    let endpoint = ObjectID(String(repeating: "b", count: 40))
+    document.comparison.comparison = .revision("main..topic")
+    document.comparison.head = .commit(endpoint)
+    let (review, diff) = make(document: document)
     let observer = observing(review)
     defer {
       observer.cancel()
@@ -258,11 +300,22 @@ extension WindowReviewModelTests {
     await review.sendToAgent(.approval) { "abc" }
     await waitUntil { review.isWaitingForAgent }
 
+    // The branch moved after approval, and checkout HEAD was never the reviewed endpoint.
+    document.comparison.head = .commit(ObjectID(String(repeating: "d", count: 40)))
+    diff.replaceDocument(document)
     await review.sendAgain()
 
     let saved = try #require(review.review)
+    let rounds = try await store.rounds(of: saved.id)
+    #expect(rounds.count == 1)
+    let round = try #require(rounds.first)
+    #expect(round.headCommit == "abc")
+    #expect(round.approvedCommit == endpoint.rawValue)
     let note = try #require(review.threads.first).id
-    let prompt = AgentPrompt.approval(review: saved.id, headCommit: "abc", includesUncommitted: true, notes: [note])
+    let prompt = try #require(copied.first)
+    #expect(prompt.contains("up to commit bbbbbbbbbbbb, and approved them"))
+    #expect(!prompt.contains("abc"))
+    #expect(prompt.contains("They left one note, \(note)."))
     #expect(copied == [prompt, prompt])
     #expect(review.lastSend == .copied(round: 1, prompt: prompt, reason: .noSession, approval: true, again: true))
   }

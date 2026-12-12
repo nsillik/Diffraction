@@ -103,13 +103,16 @@ import SQLiteData
   /// The review's base when the round closed, which its snapshot was built on. Nil for rounds before
   /// migration 10 whose review's base has not moved since, so it is the review's base (issue #60).
   public var base: String?
+  /// The resolved new side of a revision approval, independent of checkout HEAD. Nil before migration 13.
+  public var approvedCommit: String?
 
   public init(
     id: RoundID, reviewID: ReviewID, number: Int, sentAt: Date, headCommit: String? = nil,
     snapshotTree: String? = nil, pickedUpAt: Date? = nil, pickedUpBy: String? = nil, delivery: Delivery? = nil,
     deliveredTo: String? = nil, agentBusy: Bool? = nil, contentNotKept: [String] = [],
     changedAfterViewing: [String] = [], changedAfterViewingUnknown: Bool = false, snapshotProblem: String? = nil,
-    approved: Bool = false, checkpoint: Bool = false, checkpointState: String? = nil, base: String? = nil
+    approved: Bool = false, checkpoint: Bool = false, checkpointState: String? = nil, base: String? = nil,
+    approvedCommit: String? = nil
   ) {
     self.id = id
     self.reviewID = reviewID
@@ -130,6 +133,7 @@ import SQLiteData
     self.checkpoint = checkpoint
     self.checkpointState = checkpointState
     self.base = base
+    self.approvedCommit = approvedCommit
   }
 }
 

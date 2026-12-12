@@ -1,6 +1,7 @@
 import Dependencies
 import DependenciesTestSupport
 import Foundation
+import GRDB
 import Git
 import Testing
 
@@ -80,17 +81,75 @@ extension ReviewOperationsTests {
     await #expect(throws: StoreError.self) { try await store.approve(review.id, headCommit: nil) }
   }
 
+  var approvalRound: Round {
+    Round(
+      id: RoundID(1), reviewID: ReviewID(3), number: 1, sentAt: .distantPast,
+      headCommit: "0123456789abcdef", approved: true)
+  }
+
+  @Test func stagedApprovalCoversOnlyTheIndexEvenWithoutHEAD() {
+    var round = approvalRound
+    for head in [round.headCommit, nil] {
+      round.headCommit = head
+      let prompt = AgentPrompt.approval(round: round, comparison: .staged, notes: [])
+      #expect(prompt.contains("reviewed only the staged changes shown at approval time, and approved them"))
+      #expect(!prompt.contains("uncommitted"))
+      #expect(!prompt.contains("up to commit"))
+    }
+  }
+
+  @Test func migrationThirteenPreservesHEADWithoutGuessingTheApprovedRevision() async throws {
+    let location = StoreLocation(directory: temporaryFolder("ApprovalMigration"))
+    defer { try? FileManager.default.removeItem(at: location.directory) }
+    try FileManager.default.createDirectory(at: location.directory, withIntermediateDirectories: true)
+    let pool = try DatabasePool(path: location.databaseURL.path)
+    do {
+      try Schema.migrator().migrate(pool, upTo: "12: session agents")
+      try await pool.write { db in
+        try db.execute(
+          sql: """
+            INSERT INTO reviews (id, repositoryKey, commonDirectory, worktree, comparison, base, objectFormat, createdAt)
+            VALUES (1, 'project', '/project/.git', '/project', 'rev:main..topic', 'abc', 'sha1', '2026-11-16 00:00:00.000');
+            INSERT INTO rounds (reviewID, number, sentAt, headCommit, approved)
+            VALUES (1, 1, '2026-11-16 00:00:00.000', '0123456789abcdef', 1);
+            """)
+      }
+    } catch {
+      try? pool.close()
+      throw error
+    }
+    try pool.close()
+
+    let migrated = try ReviewStore.open(at: location, role: .app)
+    defer {
+      do {
+        try migrated.database.close()
+      } catch {
+        Issue.record(error)
+      }
+    }
+    let round = try #require(try await migrated.rounds(of: ReviewID(1)).first)
+    #expect(round.approved)
+    #expect(round.headCommit == "0123456789abcdef")
+    #expect(round.approvedCommit == nil)
+    let prompt = AgentPrompt.approval(round: round, comparison: .revision("main..topic"), notes: [])
+    #expect(prompt.contains("reviewed the changes in this comparison"))
+    #expect(!prompt.contains("0123456789ab"))
+  }
+
   @Test func theApprovalPromptSaysWhatWasApproved() {
     let plain = AgentPrompt.approval(
-      review: ReviewID(3), headCommit: "0123456789abcdef", includesUncommitted: true, notes: [])
+      round: approvalRound, comparison: .workingTree, notes: [])
     #expect(plain.hasPrefix("This is the user's code review from Diffraction, their diff review app."))
     #expect(
       plain.contains(
-        "The user reviewed your changes up to commit 0123456789ab and the uncommitted changes in this worktree, and approved them in review r3, with no further changes requested."
+        "The user reviewed the working-tree changes shown at approval time, and approved them in review r3, with no further changes requested."
       ))
     #expect(plain.contains("There is nothing to do for this review."))
 
-    let range = AgentPrompt.approval(review: ReviewID(3), headCommit: "fedcba", includesUncommitted: false, notes: [CommentID(9)])
+    var round = approvalRound
+    round.approvedCommit = "fedcba"
+    let range = AgentPrompt.approval(round: round, comparison: .revision("main..topic"), notes: [CommentID(9)])
     #expect(range.contains("your changes up to commit fedcba, and approved them"))
     #expect(range.contains(#"They left one note, c9. Read it with the diffraction MCP tool show_thread (comment_id "c9")"#))
     #expect(range.contains("`diffraction thread show c9`"))
@@ -99,7 +158,7 @@ extension ReviewOperationsTests {
 
   @Test func severalNotesAreNamedAndReadTogether() {
     let prompt = AgentPrompt.approval(
-      review: ReviewID(3), headCommit: nil, includesUncommitted: false, notes: [CommentID(4), CommentID(5), CommentID(7)])
+      round: approvalRound, comparison: .revision("topic"), notes: [CommentID(4), CommentID(5), CommentID(7)])
     #expect(prompt.contains(#"They left notes, c4, c5 and c7. Read them with the diffraction MCP tool show_review (review_id "r3")"#))
     #expect(prompt.contains("`diffraction review show r3`"))
   }
