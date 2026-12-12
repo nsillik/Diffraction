@@ -819,7 +819,12 @@ extension Git {
     }
     guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
     defer { try? handle.close() }
-    guard let data = try? handle.read(upToCount: limit + 1) else { return nil }
+    let data: Data
+    do {
+      data = try handle.read(upToCount: limit + 1) ?? Data()
+    } catch {
+      return nil
+    }
     if data.count > limit { return (nil, data.count) }
     return (Array(data), data.count)
   }
