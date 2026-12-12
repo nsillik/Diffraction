@@ -42,6 +42,29 @@ extension ReviewOperationsTests {
     #expect(try await store.comment(comment.id).hasUnsentFollowUp == true)
   }
 
+  @Test func onlyAChangedBodyReopensAResolvedSentComment() async throws {
+    let (review, comment) = try await sentComment()
+    _ = try await store.setStatus(.resolved, of: [comment.id], by: .user)
+    let resolved = try await store.comment(comment.id)
+    let editedAt = resolved.updatedAt.addingTimeInterval(60)
+    try await withDependencies {
+      $0.date.now = editedAt
+    } operation: {
+      try await store.editComment(comment.id, body: resolved.body)
+      #expect(try await store.comment(comment.id) == resolved)
+
+      try await store.editComment(comment.id, body: "Rename this to total.")
+    }
+    let edited = try await store.comment(comment.id)
+    #expect(edited.body == "Rename this to total.")
+    #expect(edited.status == .open && edited.hasUnsentFollowUp)
+    #expect(edited.statusChangedAt == editedAt)
+    #expect(edited.updatedAt == editedAt)
+
+    _ = try await store.send(review.id, headCommit: nil)
+    #expect(try await store.comment(comment.id).hasUnsentFollowUp == false)
+  }
+
   @Test func aReplyToADraftIsNotAFollowUp() async throws {
     let review = try await store.startReview(for: .sample, base: sampleBase)
     let draft = try await store.addComment(.review, body: "Rename this.", to: review)
@@ -49,6 +72,8 @@ extension ReviewOperationsTests {
 
     try await store.editComment(draft.id, body: "Rename this and the test.")
     // The draft goes with the next round anyway.
-    #expect(try await store.comment(draft.id).hasUnsentFollowUp == false)
+    let edited = try await store.comment(draft.id)
+    #expect(edited.isDraft && !edited.hasUnsentFollowUp)
+    #expect(edited.statusChangedAt == draft.statusChangedAt)
   }
 }
