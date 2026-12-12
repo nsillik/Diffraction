@@ -142,6 +142,8 @@ import Testing
 
   @Test func theSnapshotIsTheTreeGitWouldWrite() async throws {
     try await editedRepository()
+    try write("empty.txt", "")
+    let emptyHash = try await run("hash-object", "--no-filters", "empty.txt")
     let before = try repositoryObjects()
     let result = try await RoundSnapshot.capture(try await request(), git: git)
     // Nothing in the repository was written or touched.
@@ -159,6 +161,7 @@ import Testing
       environment: ["GIT_OBJECT_DIRECTORY": objects.path, "GIT_ALTERNATE_OBJECT_DIRECTORIES": repositoryPath + "/.git/objects"])
     #expect(listing.contains("100755 blob"))
     #expect(listing.contains("Brand/New/Deep/file.txt"))
+    #expect(listing.contains("100644 blob \(emptyHash)\tempty.txt"))
     #expect(!listing.contains("Gone/"))
     #expect(!listing.contains("Old.swift"))
     let newMain = try #require(listing.split(separator: "\n").first { $0.hasSuffix("Sources/App/main.swift") })

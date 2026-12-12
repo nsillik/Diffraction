@@ -290,7 +290,12 @@ extension DiffDocument {
     #expect(document.file("data.bin")?.content == .binary)
     #expect(document.file("link")?.new?.mode == .symlink)
     #expect(document.lines("link", .new, in: contents) == ["tracked.txt"])
-    #expect(document.file("empty.txt")?.new?.lineCount == 0)
+    let empty = try #require(document.file("empty.txt"))
+    let emptyHash = try await repo.run("hash-object", "--no-filters", "empty.txt")
+    #expect(empty.new?.blob == ObjectID(emptyHash))
+    #expect(empty.new?.lineCount == 0)
+    #expect(empty.hunks == [])
+    #expect(contents[ObjectID(emptyHash)]?.bytes == [])
   }
 
   @Test func largeUntrackedFileIsTooLarge() async throws {
