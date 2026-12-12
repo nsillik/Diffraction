@@ -341,8 +341,8 @@ extension ReviewStore {
 
   /// Sets the status of several comments in one transaction, and returns them as they now stand.
   ///
-  /// An agent may only mark comments addressed, and a resolved comment stays resolved. Every id must name a
-  /// comment the participant can see, or nothing changes.
+  /// An agent may only mark comments addressed within one review, and a resolved comment stays resolved.
+  /// Every id must name a comment the participant can see, or nothing changes.
   @concurrent public func setStatus(
     _ status: CommentStatus, of ids: [CommentID], by participant: Participant
   ) async throws -> [Comment] {
@@ -351,13 +351,18 @@ extension ReviewStore {
     }
     @Dependency(\.date.now) var now
     return try await write { db in
-      var result: [Comment] = []
-      for id in ids {
-        var comment = try Self.visibleComment(id, to: participant, db)
+      let comments = try ids.map { try Self.visibleComment($0, to: participant, db) }
+      if case .agent = participant, let first = comments.first,
+        comments.contains(where: { $0.reviewID != first.reviewID })
+      {
+        throw StoreError.notAllowed("Mark comments addressed one review at a time.")
+      }
+      return try comments.map { comment in
+        var comment = comment
         if let next = Self.nextStatus(of: comment, to: status, by: participant), next != comment.status {
           // The user reopening a sent thread is a follow-up the next round sends.
           let reopens = next == .open && !comment.isDraft && participant.author == .user
-          try Comment.find(id).update {
+          try Comment.find(comment.id).update {
             $0.status = next
             $0.statusChangedAt = #bind(now)
             if reopens { $0.hasUnsentFollowUp = true }
@@ -367,9 +372,8 @@ extension ReviewStore {
           comment.statusChangedAt = now
           if reopens { comment.hasUnsentFollowUp = true }
         }
-        result.append(comment)
+        return comment
       }
-      return result
     }
   }
 
