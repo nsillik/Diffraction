@@ -633,7 +633,11 @@ final class WindowReviewModel {
         if case let .push(session)? = target { roundRecord.agentBusy = session.status.map { $0 == "busy" } }
         switch context.kind {
         case .feedback: round = try await store.send(review.id, headCommit: head, record: roundRecord)
-        case .approval: round = try await store.approve(review.id, headCommit: head, record: roundRecord)
+        case .approval:
+          if case let .commit(commit)? = context.document?.comparison.head {
+            roundRecord.approvedCommit = commit.rawValue
+          }
+          round = try await store.approve(review.id, headCommit: head, record: roundRecord)
         case .checkpoint: round = try await store.markReviewed(review.id, headCommit: head, record: roundRecord)
         }
         // The observation brings the round too, but changes since compare with it at once.
@@ -652,8 +656,7 @@ final class WindowReviewModel {
         // Review comments sent with the approval are its notes.
         let notes = sent.filter { $0.comment.roundID == round.id && $0.comment.scope == .review }.map(\.id)
         prompt = AgentPrompt.approval(
-          review: review.id, headCommit: round.headCommit, includesUncommitted: key.comparison.includesUncommitted,
-          notes: notes, agent: agent)
+          round: round, comparison: key.comparison, notes: notes, agent: agent)
       } else {
         // The first send after a checkpoint says the code up to it was already reviewed.
         let checkpoint = AgentPrompt.checkpoint(before: round, in: try await store.rounds(of: review.id))
@@ -1750,9 +1753,4 @@ enum CommentError: Error, LocalizedError {
     case let .contentUnavailable(path): "The text of \(path) is not available, so the comment cannot keep it."
     }
   }
-}
-
-extension Comparison {
-  /// Whether the comparison covers changes beyond HEAD: the working tree or the index.
-  fileprivate var includesUncommitted: Bool { self == .workingTree || self == .staged }
 }

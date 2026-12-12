@@ -358,7 +358,7 @@ struct ReviewOperationsTests {
     #expect(codex.hasPrefix("This is the user's code review from Diffraction, their diff review app.\n\n"))
     #expect(!codex.contains("Claude"))
     let approval = AgentPrompt.approval(
-      review: ReviewID(1), headCommit: nil, includesUncommitted: true, notes: [], agent: .codex)
+      round: approvalRound, comparison: .workingTree, notes: [], agent: .codex)
     #expect(!approval.contains("Claude"))
   }
 

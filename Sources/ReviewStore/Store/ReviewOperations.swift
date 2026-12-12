@@ -431,6 +431,7 @@ extension ReviewStore {
     /// Whether other files may also have changed unseen, after a rescan.
     public var changedAfterViewingUnknown: Bool
     public var agentBusy: Bool?
+    public var approvedCommit: String?
 
     public init(
       snapshot: SnapshotResult? = nil, snapshotProblem: String? = nil, changedAfterViewing: [String] = [],
@@ -550,7 +551,7 @@ extension ReviewStore {
         contentNotKept: record.snapshot?.contentNotKept ?? [], changedAfterViewing: record.changedAfterViewing,
         changedAfterViewingUnknown: record.changedAfterViewingUnknown, snapshotProblem: record.snapshotProblem,
         approved: kind == .approval, checkpoint: kind == .checkpoint,
-        checkpointState: checkpointState, base: review.base)
+        checkpointState: checkpointState, base: review.base, approvedCommit: record.approvedCommit)
     }
     .returning(\.self)
     .fetchOne(db)!

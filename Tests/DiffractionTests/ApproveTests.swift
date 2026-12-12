@@ -94,7 +94,8 @@ extension WindowReviewModelTests {
     let saved = try #require(try await store.draftReview(for: review.key))
     #expect(saved.base == Self.base.rawValue)
     #expect(try await store.rounds(of: saved.id).map(\.approved) == [true])
-    let prompt = AgentPrompt.approval(review: saved.id, headCommit: "abc", includesUncommitted: true, notes: [])
+    let round = try #require(review.rounds.last)
+    let prompt = AgentPrompt.approval(round: round, comparison: .workingTree, notes: [])
     #expect(copied == [prompt])
     #expect(review.lastSend == .copied(round: 1, prompt: prompt, reason: .noSession, approval: true))
   }
@@ -119,8 +120,8 @@ extension WindowReviewModelTests {
     await review.sendToAgent(.approval) { "abc" }
 
     let note = try #require(review.threads.first)
-    let saved = try #require(review.review)
-    #expect(copied == [AgentPrompt.approval(review: saved.id, headCommit: "abc", includesUncommitted: true, notes: [note.id])])
+    let round = try #require(review.rounds.last)
+    #expect(copied == [AgentPrompt.approval(round: round, comparison: .workingTree, notes: [note.id])])
   }
 
   @Test func nothingCanBeApprovedWhileFeedbackIsWaiting() async throws {

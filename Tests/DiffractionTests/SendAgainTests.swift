@@ -222,7 +222,11 @@ extension WindowReviewModelTests {
 
   /// An approval's note is a sent thread the agent works on, so Send Again repeats the approval's message.
   @Test func sendAgainRepeatsAnApprovalWithItsNote() async throws {
-    let (review, diff) = make()
+    var document = Self.document
+    let endpoint = ObjectID(String(repeating: "b", count: 40))
+    document.comparison.comparison = .revision("main..topic")
+    document.comparison.head = .commit(endpoint)
+    let (review, diff) = make(document: document)
     let observer = observing(review)
     defer {
       observer.cancel()
@@ -236,11 +240,22 @@ extension WindowReviewModelTests {
     await review.sendToAgent(.approval) { "abc" }
     await waitUntil { review.isWaitingForAgent }
 
+    // The branch moved after approval, and checkout HEAD was never the reviewed endpoint.
+    document.comparison.head = .commit(ObjectID(String(repeating: "d", count: 40)))
+    diff.replaceDocument(document)
     await review.sendAgain()
 
     let saved = try #require(review.review)
+    let rounds = try await store.rounds(of: saved.id)
+    #expect(rounds.count == 1)
+    let round = try #require(rounds.first)
+    #expect(round.headCommit == "abc")
+    #expect(round.approvedCommit == endpoint.rawValue)
     let note = try #require(review.threads.first).id
-    let prompt = AgentPrompt.approval(review: saved.id, headCommit: "abc", includesUncommitted: true, notes: [note])
+    let prompt = try #require(copied.first)
+    #expect(prompt.contains("up to commit bbbbbbbbbbbb, and approved them"))
+    #expect(!prompt.contains("abc"))
+    #expect(prompt.contains("They left one note, \(note)."))
     #expect(copied == [prompt, prompt])
     #expect(review.lastSend == .copied(round: 1, prompt: prompt, reason: .noSession, approval: true, again: true))
   }

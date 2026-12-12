@@ -1,4 +1,5 @@
 import Foundation
+import Git
 
 /// The prompt "Send to agent" delivers, by clipboard in milestone 2 and by live push in milestone 3 (see
 /// docs/agentic-features.md, "The prompt").
@@ -35,18 +36,23 @@ public enum AgentPrompt {
   /// What Approve tells the agent: the user approved its changes and asks for nothing more (issue #37). Notes
   /// written with the approval are the comments to act on.
   ///
-  /// `headCommit` is HEAD when the user approved. `includesUncommitted` says the review covered the working
-  /// tree or the index, beyond that commit.
+  /// Send Again uses the saved endpoint even if the revision has moved since approval.
   public static func approval(
-    review: ReviewID, headCommit: String?, includesUncommitted: Bool, notes: [CommentID], agent: AgentKind? = nil
+    round: Round, comparison: Comparison, notes: [CommentID], agent: AgentKind? = nil
   ) -> String {
-    let commit = headCommit.map { "commit \(String($0.prefix(12)))" }
-    let scope: String =
-      switch (commit, includesUncommitted) {
-      case let (commit?, true): "up to \(commit) and the uncommitted changes in this worktree"
-      case let (commit?, false): "up to \(commit)"
-      case (nil, _): "in this worktree"
-      }
+    let review = round.reviewID
+    let changes: String
+    switch comparison {
+    case .workingTree:
+      let through = round.headCommit.map { "your changes up to commit \($0.prefix(12)) and " } ?? ""
+      changes = through + "the uncommitted changes in this worktree"
+    case .staged:
+      changes = "only the staged changes in this worktree"
+    case .revision, .pullRequest:
+      // Older approvals have no endpoint. Checkout HEAD may be unrelated to the reviewed range.
+      changes = round.approvedCommit.map { "your changes up to commit \($0.prefix(12))" }
+        ?? "the changes in this comparison"
+    }
     let note: String
     switch notes.count {
     case 0:
@@ -62,7 +68,7 @@ public enum AgentPrompt {
     return """
       \(opening(for: agent))
 
-      The user reviewed your changes \(scope), and approved them in review \(review), with no further changes requested.\(note)
+      The user reviewed \(changes), and approved them in review \(review), with no further changes requested.\(note)
       """
   }
 

@@ -80,9 +80,32 @@ extension ReviewOperationsTests {
     await #expect(throws: StoreError.self) { try await store.approve(review.id, headCommit: nil) }
   }
 
+  var approvalRound: Round {
+    Round(
+      id: RoundID(1), reviewID: ReviewID(3), number: 1, sentAt: .distantPast,
+      headCommit: "0123456789abcdef", approved: true)
+  }
+
+  @Test func stagedApprovalCoversOnlyTheIndexEvenWithoutHEAD() {
+    var round = approvalRound
+    for head in [round.headCommit, nil] {
+      round.headCommit = head
+      let prompt = AgentPrompt.approval(round: round, comparison: .staged, notes: [])
+      #expect(prompt.contains("reviewed only the staged changes in this worktree, and approved them"))
+      #expect(!prompt.contains("uncommitted"))
+      #expect(!prompt.contains("up to commit"))
+    }
+  }
+
+  @Test func olderRevisionApprovalsNeverSubstituteCheckoutHEAD() {
+    let prompt = AgentPrompt.approval(round: approvalRound, comparison: .revision("main..topic"), notes: [])
+    #expect(prompt.contains("reviewed the changes in this comparison"))
+    #expect(!prompt.contains("0123456789ab"))
+  }
+
   @Test func theApprovalPromptSaysWhatWasApproved() {
     let plain = AgentPrompt.approval(
-      review: ReviewID(3), headCommit: "0123456789abcdef", includesUncommitted: true, notes: [])
+      round: approvalRound, comparison: .workingTree, notes: [])
     #expect(plain.hasPrefix("This is the user's code review from Diffraction, their diff review app."))
     #expect(
       plain.contains(
@@ -90,7 +113,9 @@ extension ReviewOperationsTests {
       ))
     #expect(plain.contains("There is nothing to do for this review."))
 
-    let range = AgentPrompt.approval(review: ReviewID(3), headCommit: "fedcba", includesUncommitted: false, notes: [CommentID(9)])
+    var round = approvalRound
+    round.approvedCommit = "fedcba"
+    let range = AgentPrompt.approval(round: round, comparison: .revision("main..topic"), notes: [CommentID(9)])
     #expect(range.contains("your changes up to commit fedcba, and approved them"))
     #expect(range.contains(#"They left one note, c9. Read it with the diffraction MCP tool show_thread (comment_id "c9")"#))
     #expect(range.contains("`diffraction thread show c9`"))
@@ -99,7 +124,7 @@ extension ReviewOperationsTests {
 
   @Test func severalNotesAreNamedAndReadTogether() {
     let prompt = AgentPrompt.approval(
-      review: ReviewID(3), headCommit: nil, includesUncommitted: false, notes: [CommentID(4), CommentID(5), CommentID(7)])
+      round: approvalRound, comparison: .revision("topic"), notes: [CommentID(4), CommentID(5), CommentID(7)])
     #expect(prompt.contains(#"They left notes, c4, c5 and c7. Read them with the diffraction MCP tool show_review (review_id "r3")"#))
     #expect(prompt.contains("`diffraction review show r3`"))
   }
