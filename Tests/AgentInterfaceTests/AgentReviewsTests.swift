@@ -236,6 +236,27 @@ final class AgentReviewsTests {
     #expect(thread.replies.first?.author == .agent)
   }
 
+  @Test func markAddressedRejectsMixedReviewsWithoutChangingEither() async throws {
+    let (_, line, whole, _) = try await sentReview()
+    let repository = try await git.locateRepository(at: repositoryPath)
+    let head = try #require(repository.head.commit)
+    let staged = try await store.startReview(
+      for: ReviewKey(repository: repository, comparison: .staged), base: ObjectID(head))
+    let other = try await store.addComment(.review, body: "Check staged changes.", to: staged)
+    _ = try await store.send(staged.id, headCommit: head)
+
+    let ids = [line.id, other.id, whole.id]
+    await #expect(throws: AgentError.notAllowed("Mark comments addressed one review at a time.")) {
+      try await reviews().markAddressed(ids)
+    }
+    for id in ids {
+      #expect(try await store.comment(id).status == .open)
+    }
+
+    let updated = try await store.setStatus(.resolved, of: ids, by: .user)
+    #expect(updated.map(\.status) == [.resolved, .resolved, .resolved])
+  }
+
   @Test func mistakesNameTheNextStep() async throws {
     let (_, _, _, draft) = try await sentReview()
     let agent = reviews()
