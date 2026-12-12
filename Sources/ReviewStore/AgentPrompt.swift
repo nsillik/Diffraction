@@ -44,10 +44,9 @@ public enum AgentPrompt {
     let changes: String
     switch comparison {
     case .workingTree:
-      let through = round.headCommit.map { "your changes up to commit \($0.prefix(12)) and " } ?? ""
-      changes = through + "the uncommitted changes in this worktree"
+      changes = "the working-tree changes shown at approval time"
     case .staged:
-      changes = "only the staged changes in this worktree"
+      changes = "only the staged changes shown at approval time"
     case .revision, .pullRequest:
       // Older approvals have no endpoint. Checkout HEAD may be unrelated to the reviewed range.
       changes = round.approvedCommit.map { "your changes up to commit \($0.prefix(12))" }

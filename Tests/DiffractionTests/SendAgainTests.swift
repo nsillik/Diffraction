@@ -1,3 +1,4 @@
+import ConcurrencyExtras
 import Dependencies
 import DiffViewer
 import Foundation
@@ -218,6 +219,43 @@ extension WindowReviewModelTests {
         == "Round 1 sent again to fix auth.")
     #expect(
       SidebarView.pushedText(round: 1, session: "fix auth", state: .pickedUp) == "Round 1 was picked up by fix auth.")
+  }
+
+  @Test(arguments: [Comparison.workingTree, .staged])
+  func localApprovalExcludesCommitsMadeDuringSessionChoice(comparison: Comparison) async throws {
+    var document = Self.document
+    document.comparison.comparison = comparison
+    document.comparison.head = comparison == .staged ? .index : .workingTree
+    let (review, diff) = make(document: document)
+    let observer = observing(review)
+    defer {
+      observer.cancel()
+      withExtendedLifetime(diff) {}
+    }
+    var copied: [String] = []
+    review.copyPrompt = { copied.append($0) }
+    review.note.text = "Please open the PR."
+    await review.note.submitTapped()
+    await waitUntil { review.threads.count == 1 && review.canApprove }
+
+    sessions.live.setValue([FakeSessions.session("a"), FakeSessions.session("b")])
+    let head = LockIsolated("abc")
+    await review.sendToAgent(.approval) { head.value }
+    _ = try #require(review.sessionChoice)
+    head.setValue("0123456789abcdef")
+    await review.sessionChosen(nil)
+    await waitUntil { review.isWaitingForAgent && review.review?.agentTie == .user }
+    await review.sendAgain()
+
+    let round = try #require(review.rounds.last)
+    #expect(round.headCommit == head.value)
+    #expect(round.approvedCommit == nil)
+    let prompt = try #require(copied.first)
+    let scope = comparison == .staged ? "only the staged changes" : "the working-tree changes"
+    #expect(prompt.contains("reviewed \(scope) shown at approval time, and approved them"))
+    #expect(!prompt.contains("0123456789ab"))
+    #expect(!prompt.contains("up to commit"))
+    #expect(copied == [prompt, prompt])
   }
 
   /// An approval's note is a sent thread the agent works on, so Send Again repeats the approval's message.

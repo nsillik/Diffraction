@@ -495,10 +495,10 @@ The message Approve sends:
 ```text
 This is the user's code review from Diffraction, their diff review app. It is not from another Claude session.
 
-The user reviewed your changes up to commit 809d37f4ad58 and the uncommitted changes in this worktree, and approved them in review r1, with no further changes requested. There is nothing to do for this review.
+The user reviewed the working-tree changes shown at approval time, and approved them in review r1, with no further changes requested. There is nothing to do for this review.
 ```
 
-- For Staged Changes it names only the staged changes.
+- For Staged Changes it names only the staged changes shown at approval time. Both prompts keep that scope on Send Again. The round still records send-time HEAD for base checks, since HEAD can move while the user chooses a session.
 - For a commit or range it names the resolved commit on the new side of the displayed diff. Migration 13 stores that commit separately from checkout HEAD so Send Again can name it even after a branch moves. Older approvals omit the commit when sent again.
 - With a note, the last sentence is replaced: "They left one note, c2. Read it with the diffraction MCP tool show_thread (comment_id "c2"), do what it says, then reply to it with addressed: true. If the tools are not available, use `diffraction thread show c2`."
 - With several notes: "They left notes, c2 and c3. Read them with the diffraction MCP tool show_review (review_id "r1"), do what they say, then reply to each with addressed: true. If the tools are not available, use `diffraction review show r1`."

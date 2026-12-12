@@ -1,6 +1,7 @@
 import Dependencies
 import DependenciesTestSupport
 import Foundation
+import GRDB
 import Git
 import Testing
 
@@ -91,14 +92,35 @@ extension ReviewOperationsTests {
     for head in [round.headCommit, nil] {
       round.headCommit = head
       let prompt = AgentPrompt.approval(round: round, comparison: .staged, notes: [])
-      #expect(prompt.contains("reviewed only the staged changes in this worktree, and approved them"))
+      #expect(prompt.contains("reviewed only the staged changes shown at approval time, and approved them"))
       #expect(!prompt.contains("uncommitted"))
       #expect(!prompt.contains("up to commit"))
     }
   }
 
-  @Test func olderRevisionApprovalsNeverSubstituteCheckoutHEAD() {
-    let prompt = AgentPrompt.approval(round: approvalRound, comparison: .revision("main..topic"), notes: [])
+  @Test func migrationThirteenPreservesHEADWithoutGuessingTheApprovedRevision() async throws {
+    let location = StoreLocation(directory: temporaryFolder("ApprovalMigration"))
+    defer { try? FileManager.default.removeItem(at: location.directory) }
+    try FileManager.default.createDirectory(at: location.directory, withIntermediateDirectories: true)
+    let pool = try DatabasePool(path: location.databaseURL.path)
+    try Schema.migrator().migrate(pool, upTo: "12: session agents")
+    try await pool.write { db in
+      try db.execute(
+        sql: """
+          INSERT INTO reviews (id, repositoryKey, commonDirectory, worktree, comparison, base, objectFormat, createdAt)
+          VALUES (1, 'project', '/project/.git', '/project', 'rev:main..topic', 'abc', 'sha1', '2026-11-16 00:00:00.000');
+          INSERT INTO rounds (reviewID, number, sentAt, headCommit, approved)
+          VALUES (1, 1, '2026-11-16 00:00:00.000', '0123456789abcdef', 1);
+          """)
+    }
+    try pool.close()
+
+    let migrated = try ReviewStore.open(at: location, role: .app)
+    let round = try #require(try await migrated.rounds(of: ReviewID(1)).first)
+    #expect(round.approved)
+    #expect(round.headCommit == "0123456789abcdef")
+    #expect(round.approvedCommit == nil)
+    let prompt = AgentPrompt.approval(round: round, comparison: .revision("main..topic"), notes: [])
     #expect(prompt.contains("reviewed the changes in this comparison"))
     #expect(!prompt.contains("0123456789ab"))
   }
@@ -109,7 +131,7 @@ extension ReviewOperationsTests {
     #expect(plain.hasPrefix("This is the user's code review from Diffraction, their diff review app."))
     #expect(
       plain.contains(
-        "The user reviewed your changes up to commit 0123456789ab and the uncommitted changes in this worktree, and approved them in review r3, with no further changes requested."
+        "The user reviewed the working-tree changes shown at approval time, and approved them in review r3, with no further changes requested."
       ))
     #expect(plain.contains("There is nothing to do for this review."))
 
