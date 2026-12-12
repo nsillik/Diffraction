@@ -103,19 +103,31 @@ extension ReviewOperationsTests {
     defer { try? FileManager.default.removeItem(at: location.directory) }
     try FileManager.default.createDirectory(at: location.directory, withIntermediateDirectories: true)
     let pool = try DatabasePool(path: location.databaseURL.path)
-    try Schema.migrator().migrate(pool, upTo: "12: session agents")
-    try await pool.write { db in
-      try db.execute(
-        sql: """
-          INSERT INTO reviews (id, repositoryKey, commonDirectory, worktree, comparison, base, objectFormat, createdAt)
-          VALUES (1, 'project', '/project/.git', '/project', 'rev:main..topic', 'abc', 'sha1', '2026-11-16 00:00:00.000');
-          INSERT INTO rounds (reviewID, number, sentAt, headCommit, approved)
-          VALUES (1, 1, '2026-11-16 00:00:00.000', '0123456789abcdef', 1);
-          """)
+    do {
+      try Schema.migrator().migrate(pool, upTo: "12: session agents")
+      try await pool.write { db in
+        try db.execute(
+          sql: """
+            INSERT INTO reviews (id, repositoryKey, commonDirectory, worktree, comparison, base, objectFormat, createdAt)
+            VALUES (1, 'project', '/project/.git', '/project', 'rev:main..topic', 'abc', 'sha1', '2026-11-16 00:00:00.000');
+            INSERT INTO rounds (reviewID, number, sentAt, headCommit, approved)
+            VALUES (1, 1, '2026-11-16 00:00:00.000', '0123456789abcdef', 1);
+            """)
+      }
+    } catch {
+      try? pool.close()
+      throw error
     }
     try pool.close()
 
     let migrated = try ReviewStore.open(at: location, role: .app)
+    defer {
+      do {
+        try migrated.database.close()
+      } catch {
+        Issue.record(error)
+      }
+    }
     let round = try #require(try await migrated.rounds(of: ReviewID(1)).first)
     #expect(round.approved)
     #expect(round.headCommit == "0123456789abcdef")
