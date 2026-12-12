@@ -51,13 +51,12 @@ public struct AgentReviews: Sendable {
   /// that still has open comments. Reading it records that the agent picked the round up.
   public func showReview(_ id: ReviewID?) async throws(AgentError) -> ReviewReport {
     let store = try await openStore()
-    let review = try await findReview(id, in: store)
-    let threads = try await call { try await store.threads(in: review.id, includingDrafts: false) }
-    guard !threads.isEmpty else { throw .nothingSent(review.id) }
-    let round = try await call { try await store.markPickedUp(review.id, by: current().session) }
+    let reviewID = try await findReviewID(id, in: store)
+    let pickup = try await call { try await store.pickUpReview(reviewID, by: current().session) }
+    guard let (review, threads, rounds) = pickup else { throw .nothingSent(reviewID) }
+    let round = rounds.latestSent
     let context = await CodeContext.load(for: review, threads: threads, git: git, store: store)
     let others = try await openReviews(in: store).filter { $0.review.id != review.id }.map(\.review.id.description)
-    let rounds = try await call { try await store.rounds(of: review.id) }
     return ReviewReport(
       review: review, round: round?.number ?? 0, approvedRound: Self.standingApproval(round, threads: threads),
       checkpointRound: AgentPrompt.checkpoint(before: nil, in: rounds), threads: threads.map { context.report($0) },
@@ -80,9 +79,9 @@ public struct AgentReviews: Sendable {
   /// review's latest round, as reading the whole review does, since an approval's note points at one thread.
   public func showThread(_ id: CommentID) async throws(AgentError) -> ThreadReport {
     let store = try await openStore()
-    let thread = try await call { try await store.thread(id, visibleTo: participant) }
-    let review = try await call { try await store.review(thread.comment.reviewID) }
-    _ = try await call { try await store.markPickedUp(review.id, by: current().session) }
+    let (review, thread) = try await call {
+      try await store.pickUpThread(id, visibleTo: participant, by: current().session)
+    }
     let context = await CodeContext.load(for: review, threads: [thread], git: git, store: store)
     return context.report(thread)
   }
@@ -144,12 +143,12 @@ public struct AgentReviews: Sendable {
     }
   }
 
-  private func findReview(_ id: ReviewID?, in store: ReviewStore) async throws(AgentError) -> Review {
-    if let id { return try await call { try await store.review(id) } }
+  private func findReviewID(_ id: ReviewID?, in store: ReviewStore) async throws(AgentError) -> ReviewID {
+    if let id { return id }
     // Only this worktree's reviews: a sibling worktree's review belongs to another agent.
     let open = try await openReviews(in: store)
     let here = await currentRepository()
-    if let here, let match = open.first(where: { $0.review.worktree == here.topLevel }) { return match.review }
+    if let here, let match = open.first(where: { $0.review.worktree == here.topLevel }) { return match.review.id }
     throw .noOpenReview(here?.topLevel ?? workingDirectory, others: open.map(\.review.id.description))
   }
 

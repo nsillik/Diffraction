@@ -97,6 +97,47 @@ final class AgentReviewsTests {
     #expect(!markdown.contains("Not sent yet."))
   }
 
+  /// Session discovery used to fall between reading the threads and acknowledging the latest send.
+  /// Finish a send at that exact point so a stale report fails without relying on a scheduling race.
+  @Test(arguments: [false, true])
+  func pickupIncludesTheSendDuringSessionDiscovery(singleThread: Bool) async throws {
+    let (review, _, whole, draft) = try await sentReview()
+    let reader = AgentReviews(
+      connection: ReviewStoreConnection(store: store), git: nil, workingDirectory: repositoryPath,
+      participant: .agent(session: nil),
+      findSession: { [store] in
+        let finished = DispatchSemaphore(value: 0)
+        Task {
+          defer { finished.signal() }
+          do {
+            _ = try await store.reply(to: whole.id, body: "Also run lint.", by: .user)
+            _ = try await store.send(review.id, headCommit: nil)
+            _ = try await store.markReviewed(review.id, headCommit: nil)
+          } catch {
+            Issue.record(error)
+          }
+        }
+        if finished.wait(timeout: .now() + 10) == .timedOut {
+          Issue.record("Timed out sending the follow-up during session discovery.")
+        }
+        return SessionEnvironment(id: "reader")
+      })
+
+    if singleThread {
+      let thread = try await reader.showThread(whole.id)
+      #expect(thread.replies.last?.body == "Also run lint.")
+    } else {
+      let report = try await reader.showReview(review.id)
+      #expect(report.round == 2)
+      #expect(report.checkpointRound == 3)
+      #expect(report.open.contains(draft.id.description))
+      #expect(report.threads.first { $0.id == whole.id.description }?.replies.last?.body == "Also run lint.")
+    }
+    let rounds = try await store.rounds(of: review.id)
+    #expect(rounds.filter { $0.pickedUpAt != nil }.map(\.number) == [2])
+    #expect(rounds.latestSent?.pickedUpBy == "reader")
+  }
+
   /// The first session to read an untied review becomes its target, with the socket Claude Code exported.
   @Test func theFirstReaderTiesTheReviewWithItsSocket() async throws {
     let (review, _, _, _) = try await sentReview()
@@ -237,10 +278,12 @@ final class AgentReviewsTests {
   }
 
   @Test func mistakesNameTheNextStep() async throws {
-    let (_, _, _, draft) = try await sentReview()
+    let (review, _, _, draft) = try await sentReview()
     let agent = reviews()
 
     await #expect(throws: AgentError.unknownComment(draft.id)) { try await agent.showThread(draft.id) }
+    #expect(try await store.review(review.id).agentTie == nil)
+    #expect(try await store.rounds(of: review.id).latestSent?.pickedUpAt == nil)
     await #expect(throws: AgentError.unknownComment(CommentID(99))) {
       try await agent.reply(to: CommentID(99), body: "x", addressed: true)
     }
@@ -304,6 +347,7 @@ final class AgentReviewsTests {
 
     await #expect(throws: AgentError.self) { try await reviews().showReview(nil) }
     await #expect(throws: AgentError.nothingSent(review.id)) { try await reviews().showReview(review.id) }
+    #expect(try await store.review(review.id).agentTie == nil)
   }
 
   @Test func listingCountsEachReview() async throws {

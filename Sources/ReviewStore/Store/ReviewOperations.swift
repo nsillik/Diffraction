@@ -589,33 +589,63 @@ extension ReviewStore {
   /// (see docs/agentic-features.md, "Choosing the session").
   @discardableResult
   @concurrent public func markPickedUp(_ reviewID: ReviewID, by session: SessionEnvironment?) async throws -> Round? {
+    try await write { db in try Self.pickUp(reviewID, by: session, db).round }
+  }
+
+  /// Read and acknowledge the same send. A review without sent threads must not acquire a reader.
+  @concurrent public func pickUpReview(
+    _ id: ReviewID, by session: SessionEnvironment?
+  ) async throws -> (review: Review, threads: [ReviewThread], rounds: [Round])? {
+    try await write { db in
+      let threads = try Self.threads(in: id, includingDrafts: false, db)
+      guard !threads.isEmpty else { return nil }
+      let pickup = try Self.pickUp(id, by: session, db)
+      let rounds = try Round.where { $0.reviewID.eq(id) }.order(by: \.number).fetchAll(db)
+      return (pickup.review, threads, rounds)
+    }
+  }
+
+  /// Validate visibility and read the replies in the transaction that picks up the review.
+  @concurrent public func pickUpThread(
+    _ id: CommentID, visibleTo participant: Participant, by session: SessionEnvironment?
+  ) async throws -> (review: Review, thread: ReviewThread) {
+    try await write { db in
+      let thread = try Self.thread(id, visibleTo: participant, db)
+      let pickup = try Self.pickUp(thread.comment.reviewID, by: session, db)
+      return (pickup.review, thread)
+    }
+  }
+
+  private static func pickUp(
+    _ reviewID: ReviewID, by session: SessionEnvironment?, _ db: Database
+  ) throws -> (review: Review, round: Round?) {
     @Dependency(\.date.now) var now
-    return try await write { db in
-      guard let review = try Review.find(reviewID).fetchOne(db) else { throw StoreError.reviewNotFound(reviewID) }
-      if let session {
-        try Self.record(session, at: now, db)
-        if review.agentTie == nil {
-          try Review.find(reviewID).update {
-            $0.agentSession = #bind(session.id)
-            $0.agentTie = #bind(AgentTie.reader)
-          }
-          .execute(db)
-        }
-      }
-      // A checkpoint was never sent, so the agent picks up the latest round that was.
-      let latest = Round.where { $0.reviewID.eq(reviewID) && !$0.checkpoint }.order { $0.number.desc() }
-      guard var round = try latest.fetchOne(db) else { return nil }
-      if round.pickedUpAt == nil {
-        try Round.find(round.id).update {
-          $0.pickedUpAt = #bind(now)
-          $0.pickedUpBy = #bind(session?.id)
+    guard var review = try Review.find(reviewID).fetchOne(db) else { throw StoreError.reviewNotFound(reviewID) }
+    if let session {
+      try Self.record(session, at: now, db)
+      if review.agentTie == nil {
+        try Review.find(reviewID).update {
+          $0.agentSession = #bind(session.id)
+          $0.agentTie = #bind(AgentTie.reader)
         }
         .execute(db)
-        round.pickedUpAt = now
-        round.pickedUpBy = session?.id
+        review.agentSession = session.id
+        review.agentTie = .reader
       }
-      return round
     }
+    // A checkpoint was never sent, so the agent picks up the latest round that was.
+    let latest = Round.where { $0.reviewID.eq(reviewID) && !$0.checkpoint }.order { $0.number.desc() }
+    guard var round = try latest.fetchOne(db) else { return (review, nil) }
+    if round.pickedUpAt == nil {
+      try Round.find(round.id).update {
+        $0.pickedUpAt = #bind(now)
+        $0.pickedUpBy = #bind(session?.id)
+      }
+      .execute(db)
+      round.pickedUpAt = now
+      round.pickedUpBy = session?.id
+    }
+    return (review, round)
   }
 
   // MARK: Threads
@@ -629,11 +659,13 @@ extension ReviewStore {
   @concurrent public func thread(
     _ id: CommentID, visibleTo participant: Participant = .user
   ) async throws -> ReviewThread {
-    try await read { db in
-      let comment = try Self.visibleComment(id, to: participant, db)
-      let replies = try Reply.where { $0.commentID.eq(id) }.order(by: \.id).fetchAll(db)
-      return ReviewThread(comment: comment, replies: replies)
-    }
+    try await read { db in try Self.thread(id, visibleTo: participant, db) }
+  }
+
+  private static func thread(_ id: CommentID, visibleTo participant: Participant, _ db: Database) throws -> ReviewThread {
+    let comment = try Self.visibleComment(id, to: participant, db)
+    let replies = try Reply.where { $0.commentID.eq(id) }.order(by: \.id).fetchAll(db)
+    return ReviewThread(comment: comment, replies: replies)
   }
 
   static func threads(in reviewID: ReviewID, includingDrafts: Bool, _ db: Database) throws -> [ReviewThread] {
