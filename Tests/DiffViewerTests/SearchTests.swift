@@ -259,6 +259,37 @@ import Testing
     #expect(model.searchMatches.map(\.row) == model.searchMatches.map(\.row).sorted())
   }
 
+  @Test func aRefreshWithDuplicatePathsCarriesMatchesOnlyOnce() async {
+    let clock = TestClock()
+    let (model, _) = makeModel(clock: clock)
+    model.search("new")
+    await finish(model, clock)
+    let matches = model.searchMatches
+    let hidden = model.hiddenMatches
+    #expect(!matches.isEmpty && !hidden.isEmpty)
+
+    var builder = DiffDocumentBuilder(comparison: Fixture.comparison, generation: 1)
+    let file = Fixture.document.files[0]
+    for _ in 0..<2 {
+      builder.appendTextFile(
+        status: .modified, old: file.old, new: file.new,
+        hunks: [
+          .init(oldStart: 5, oldCount: 5, newStart: 5, newCount: 4, lines: [.context, .removed, .removed, .added, .context, .context])
+        ])
+    }
+    model.replaceDocument(builder.build())
+    #expect(model.searchMatches == matches)
+    #expect(model.hiddenMatches == hidden)
+    await model.searchTask?.value
+    #expect(model.matchCountsByFile == [0: matches.count, 1: matches.count])
+    #expect(model.hiddenMatches.count == 2 * hidden.count)
+
+    model.replaceDocument(Fixture.document)
+    await model.searchTask?.value
+    #expect(model.searchMatches == matches)
+    #expect(model.hiddenMatches == hidden)
+  }
+
   @Test func aContextMatchIsMarkedOnBothSidesAndTheCurrentOneDiffers() async {
     let clock = TestClock()
     let (model, _) = makeModel(clock: clock)

@@ -70,21 +70,23 @@ extension DiffViewModel {
   private func carryMatches(from previous: DiffDocument) -> Set<Int> {
     let previousByPath = Dictionary(
       previous.files.enumerated().map { ($0.element.path, $0.offset) }, uniquingKeysWith: { first, _ in first })
-    // Each new file's previous index, when its text and rows are as they were.
+    let filesByPath = Dictionary(
+      document.files.enumerated().map { ($0.element.path, $0.offset) }, uniquingKeysWith: { first, _ in first })
+    // Carry matches only between the first occurrences of a path. Search later copies independently.
     var unchanged: [Int: Int] = [:]
     var changed = Set<Int>()
     for (index, file) in document.files.enumerated() {
       // Only text is searched, so a binary or other notice never needs it.
       guard case .text = file.content else { continue }
-      if let before = previousByPath[file.path], Self.searchesAlike(previous, before, document, index) {
-        unchanged[index] = before
+      if filesByPath[file.path] == index, let before = previousByPath[file.path],
+        Self.searchesAlike(previous, before, document, index)
+      {
+        unchanged[before] = index
       } else {
         changed.insert(index)
       }
     }
 
-    let filesByPath = Dictionary(
-      document.files.enumerated().map { ($0.element.path, $0.offset) }, uniquingKeysWith: { first, _ in first })
     // Each file side's rows by line, built only for sides with matches.
     var rowsByLine: [Int: [Int: Int]] = [:]
     func row(file: Int, side: DiffSide, line: Int) -> Int? {
@@ -104,7 +106,8 @@ extension DiffViewModel {
     for match in searchMatches where previous.rows.indices.contains(match.row) {
       let before = previous.rows[match.row]
       let file = previous.files[before.fileIndex]
-      guard let target = filesByPath[file.path], let line = before.line(on: match.side),
+      guard previousByPath[file.path] == before.fileIndex, let target = filesByPath[file.path],
+        let line = before.line(on: match.side),
         document.files[target].side(match.side)?.blob == file.side(match.side)?.blob,
         let now = row(file: target, side: match.side, line: line)
       else { continue }
@@ -115,10 +118,9 @@ extension DiffViewModel {
 
     // A collapsed row of an unchanged file is at the same offset in its file.
     var hidden: [Int: Int] = [:]
-    let previousFiles = Dictionary(uniqueKeysWithValues: unchanged.map { ($0.value, $0.key) })
     for (row, count) in hiddenMatches where previous.rows.indices.contains(row) {
       let before = previous.rows[row].fileIndex
-      guard let now = previousFiles[before] else { continue }
+      guard let now = unchanged[before] else { continue }
       hidden[document.files[now].rows.lowerBound + row - previous.files[before].rows.lowerBound] = count
     }
     hiddenMatches = hidden
