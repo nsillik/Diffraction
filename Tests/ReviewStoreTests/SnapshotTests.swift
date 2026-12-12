@@ -140,6 +140,31 @@ import Testing
     return result
   }
 
+  @Test(arguments: ["a", "z"])
+  func renameKeepsUntrackedReplacement(source: String) async throws {
+    let destination = source == "a" ? "z" : "a"
+    _ = try await run("init", "-q", "-b", "main")
+    try write(source, "original\n")
+    _ = try await run("add", source)
+    _ = try await run("commit", "-q", "-m", "base")
+    _ = try await run("mv", source, destination)
+    try write(source, "replacement\n")
+
+    let first = try await request()
+    let files = first.document.files
+    #expect(files.map(\.path) == ["a", "z"])
+    #expect(files.first { $0.path == source }?.status == .untracked)
+    #expect(files.first { $0.path == destination }?.status == .renamed(from: source, similarity: 100))
+    let snapshot = try await RoundSnapshot.capture(first, git: git)
+    #expect(snapshot.contentNotKept.isEmpty)
+    #expect(snapshot.tree.rawValue == (try await gitsTree()))
+
+    try write(source, "edited replacement\n")
+    let edited = try await RoundSnapshot.capture(try await request(), git: git)
+    #expect(edited.tree != snapshot.tree)
+    #expect(edited.tree.rawValue == (try await gitsTree()))
+  }
+
   @Test func theSnapshotIsTheTreeGitWouldWrite() async throws {
     try await editedRepository()
     try write("empty.txt", "")
