@@ -11,15 +11,14 @@ import Testing
 /// Viewed marks in a window: saved in the store with the file's version, and reset when the file changes.
 @MainActor
 @Suite struct ViewedMarksTests {
-  let folder: URL
-  let store: ReviewStore
+  let temporary: TemporaryStore
+  var store: ReviewStore { temporary.store }
   let repository = Repository(
     topLevel: "/work/project", gitDirectory: "/work/project/.git", commonDirectory: "/work/project/.git",
     head: .branch("main", commit: "abc"), disablesFSMonitor: true)
 
   init() throws {
-    folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ViewedMarksTests-\(UUID().uuidString)")
-    store = try ReviewStore.open(at: StoreLocation(directory: folder), role: .app)
+    temporary = try TemporaryStore("ViewedMarksTests")
   }
 
   @Test func aMarkIsSavedAndResetsWhenTheFileChanges() async throws {
@@ -81,8 +80,8 @@ import Testing
 /// `.gitattributes` cannot collapse a comment out of the diff.
 @MainActor
 @Suite struct GeneratedCommentTests {
-  let folder: URL
-  let store: ReviewStore
+  let temporary: TemporaryStore
+  var store: ReviewStore { temporary.store }
   let repository = Repository(
     topLevel: "/work/project", gitDirectory: "/work/project/.git", commonDirectory: "/work/project/.git",
     head: .branch("main", commit: "abc"), disablesFSMonitor: true)
@@ -90,8 +89,7 @@ import Testing
   nonisolated static let lock = FileContent(id: GitHash.blobID(lockBytes), utf8: lockBytes)
 
   init() throws {
-    folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("GeneratedCommentTests-\(UUID().uuidString)")
-    store = try ReviewStore.open(at: StoreLocation(directory: folder), role: .app)
+    temporary = try TemporaryStore("GeneratedCommentTests")
   }
 
   /// package-lock.json, collapsed unless the repository value asks for it in full.

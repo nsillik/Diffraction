@@ -150,15 +150,14 @@ struct UnsavedCommentsPromptTests {
 /// The window asks before every send and approval, and only when something is unsaved.
 @MainActor
 @Suite(.timeLimit(.minutes(1))) struct UnsavedCommentsWindowTests {
-  let folder: URL
-  let store: ReviewStore
+  let temporary: TemporaryStore
+  var store: ReviewStore { temporary.store }
   let repository = Repository(
     topLevel: "/work/project", gitDirectory: "/work/project/.git", commonDirectory: "/work/project/.git",
     head: .branch("main", commit: "abc"), disablesFSMonitor: true)
 
   init() throws {
-    folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("UnsavedCommentsWindowTests-\(UUID().uuidString)")
-    store = try ReviewStore.open(at: StoreLocation(directory: folder), role: .app)
+    temporary = try TemporaryStore("UnsavedCommentsWindowTests")
   }
 
   @Test func approvingAsksFirstAndCancelSendsNothing() async throws {

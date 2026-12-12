@@ -15,8 +15,8 @@ import Testing
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 final class WindowReviewModelTests {
-  let folder: URL
-  let store: ReviewStore
+  let temporary: TemporaryStore
+  var store: ReviewStore { temporary.store }
   let repository = Repository(
     topLevel: "/project", gitDirectory: "/project/.git", commonDirectory: "/project/.git",
     head: .branch("main", commit: nil), disablesFSMonitor: true)
@@ -28,13 +28,7 @@ final class WindowReviewModelTests {
   static let withoutTax = content("let total = 1\nlet rate = 3\n")
 
   init() throws {
-    folder = URL(fileURLWithPath: NSTemporaryDirectory())
-      .appendingPathComponent("WindowReviewModelTests-\(UUID().uuidString)", isDirectory: true)
-    store = try ReviewStore.open(at: StoreLocation(directory: folder), role: .app)
-  }
-
-  deinit {
-    try? FileManager.default.removeItem(at: folder)
+    temporary = try TemporaryStore("WindowReviewModelTests")
   }
 
   static func content(_ text: String) -> FileContent {
@@ -454,15 +448,15 @@ final class WindowReviewModelTests {
     thread.replyDraft = "half-written"
 
     // The agent writes through its own connection, then signals, as `diffraction mcp` does.
-    let agent = try ReviewStore.open(at: StoreLocation(directory: folder), role: .client)
-    let refresher = store.startRefreshingObservers()
-    defer { refresher.cancel() }
-    _ = try await agent.reply(to: thread.id, body: "Because.", by: .agent(session: "s"), setting: .addressed)
-    await waitUntil { review.threads.first?.thread.replies.count == 1 }
+    let agent = try temporary.client()
+    try await temporary.withRefreshingObservers {
+      _ = try await agent.reply(to: thread.id, body: "Because.", by: .agent(session: "s"), setting: .addressed)
+      await waitUntil { review.threads.first?.thread.replies.count == 1 }
 
-    #expect(review.threads.first === thread)
-    #expect(thread.replyDraft == "half-written")
-    #expect(thread.comment.status == .addressed)
+      #expect(review.threads.first === thread)
+      #expect(thread.replyDraft == "half-written")
+      #expect(thread.comment.status == .addressed)
+    }
   }
 
   @Test func resolvingCollapsesAndReopeningExpands() async throws {

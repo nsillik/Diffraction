@@ -11,8 +11,8 @@ import Testing
 /// A window opens on "Changes Since My Review" when the review's last window showed it (issue #56).
 @MainActor
 @Suite(.timeLimit(.minutes(1))) struct RememberChangesSinceTests {
-  let folder: URL
-  let store: ReviewStore
+  let temporary: TemporaryStore
+  var store: ReviewStore { temporary.store }
   let repository = Repository(
     topLevel: "/work/project", gitDirectory: "/work/project/.git", commonDirectory: "/work/project/.git",
     head: .branch("main", commit: "abc"), disablesFSMonitor: true)
@@ -31,8 +31,7 @@ import Testing
   let clock = TestClock()
 
   init() throws {
-    folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("RememberChangesSinceTests-\(UUID().uuidString)")
-    store = try ReviewStore.open(at: StoreLocation(directory: folder), role: .app)
+    temporary = try TemporaryStore("RememberChangesSinceTests")
   }
 
   var key: ReviewKey { ReviewKey(repository: repository, comparison: .workingTree) }
