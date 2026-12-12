@@ -47,7 +47,9 @@ func tests(_ name: String, testing target: String, dependencies: [TargetDependen
     product: .unitTests,
     bundleId: "dev.diffraction.\(name)Tests",
     deploymentTargets: macOS,
-    sources: ["Tests/\(name)Tests/**"],
+    sources: ["ReviewStore", "AgentInterface"].contains(name)
+      ? ["Tests/\(name)Tests/**", "Tests/Support/TemporaryStore.swift"]
+      : ["Tests/\(name)Tests/**"],
     dependencies: [.target(name: target)] + dependencies
   )
 }
@@ -200,7 +202,7 @@ let project = Project(
       product: .unitTests,
       bundleId: "dev.diffraction.DiffractionTests",
       deploymentTargets: macOS,
-      sources: ["Tests/DiffractionTests/**"],
+      sources: ["Tests/DiffractionTests/**", "Tests/Support/TemporaryStore.swift"],
       dependencies: [.target(name: "Diffraction")],
       settings: .settings(base: mainActorByDefault)
     ),

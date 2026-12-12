@@ -148,10 +148,11 @@ struct SessionTieTests {
 
   /// A database from milestone 2 keeps its reviews, and gains the new columns empty.
   @Test func migrationTwoKeepsMilestoneTwoData() async throws {
-    let location = StoreLocation(directory: temporaryFolder("SessionTieMigration"))
-    defer { try? FileManager.default.removeItem(at: location.directory) }
+    let directory = StoreTestDirectory("SessionTieMigration")
+    let location = directory.location
     try FileManager.default.createDirectory(at: location.directory, withIntermediateDirectories: true)
     let pool = try DatabasePool(path: location.databaseURL.path)
+    directory.track(pool)
     try Schema.migrator().migrate(pool, upTo: "1: reviews, rounds, comments, and replies")
     try await pool.write { db in
       try db.execute(
@@ -161,9 +162,9 @@ struct SessionTieTests {
           INSERT INTO rounds (reviewID, number, sentAt, pickedUpBy) VALUES (1, 1, '2026-11-15 00:00:00.000', 'old');
           """, arguments: [sampleBase.rawValue])
     }
-    try pool.close()
+    try #require(directory.closeDatabases())
 
-    let migrated = try ReviewStore.open(at: location, role: .app)
+    let migrated = try directory.open(.app)
     let review = try await migrated.review(ReviewID(1))
     #expect(review.worktree == "/r")
     #expect(review.agentSession == nil)
@@ -175,10 +176,11 @@ struct SessionTieTests {
 
   /// Every session recorded before Codex was known is Claude Code's (issue #87).
   @Test func migrationTwelveKeepsSessionsAsClaudeCodes() async throws {
-    let location = StoreLocation(directory: temporaryFolder("SessionAgentMigration"))
-    defer { try? FileManager.default.removeItem(at: location.directory) }
+    let directory = StoreTestDirectory("SessionAgentMigration")
+    let location = directory.location
     try FileManager.default.createDirectory(at: location.directory, withIntermediateDirectories: true)
     let pool = try DatabasePool(path: location.databaseURL.path)
+    directory.track(pool)
     try Schema.migrator().migrate(pool, upTo: "11: status changes")
     try await pool.write { db in
       try db.execute(
@@ -187,9 +189,9 @@ struct SessionTieTests {
           VALUES ('old', '/tmp/cc-socks/1.sock', NULL, '2026-11-16 00:00:00.000');
           """)
     }
-    try pool.close()
+    try #require(directory.closeDatabases())
 
-    let migrated = try ReviewStore.open(at: location, role: .app)
+    let migrated = try directory.open(.app)
     let old = try #require(try await migrated.agentSession("old"))
     #expect(old.agent == .claudeCode)
     #expect(old.socketPath == "/tmp/cc-socks/1.sock")

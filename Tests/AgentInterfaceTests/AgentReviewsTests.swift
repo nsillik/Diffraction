@@ -11,19 +11,17 @@ import Testing
 /// The review service the MCP tools and the CLI share, against a real repository and store.
 @Suite(.dependency(\.date.now, Date(timeIntervalSince1970: 1_800_000_000)), .timeLimit(.minutes(1)))
 final class AgentReviewsTests {
+  let temporary: TemporaryStore
   let root: URL
   let repositoryPath: String
   let git: Git
-  let store: ReviewStore
+  var store: ReviewStore { temporary.store }
 
   static let original = (1...12).map { "let value\($0) = \($0)" }.joined(separator: "\n") + "\n"
 
   init() async throws {
-    let base = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("AgentReviewsTests-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-    let resolved = try #require(realpath(base.path, nil))
-    root = URL(fileURLWithPath: String(cString: resolved))
-    free(resolved)
+    temporary = try TemporaryStore("AgentReviewsTests")
+    root = temporary.directory.root
     repositoryPath = root.appendingPathComponent("repo").path
     try FileManager.default.createDirectory(atPath: repositoryPath, withIntermediateDirectories: true)
     git = Git(
@@ -34,17 +32,12 @@ final class AgentReviewsTests {
         "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com",
       ],
       lfsPointerFilter: nil)
-    store = try ReviewStore.open(at: StoreLocation(directory: root.appendingPathComponent("store")), role: .app)
     _ = try await git.output(["init", "-q", "-b", "main"], in: repositoryPath)
     try write("Cart.swift", Self.original)
     _ = try await git.output(["add", "-A"], in: repositoryPath)
     _ = try await git.output(["commit", "-q", "-m", "init"], in: repositoryPath)
     // The agent's change: line 6 edited.
     try write("Cart.swift", Self.original.replacingOccurrences(of: "let value6 = 6", with: "let value6 = 600"))
-  }
-
-  deinit {
-    try? FileManager.default.removeItem(at: root)
   }
 
   func write(_ path: String, _ text: String) throws {

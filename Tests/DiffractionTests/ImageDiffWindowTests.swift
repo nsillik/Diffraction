@@ -12,15 +12,14 @@ import Testing
 /// docs/base-features.md, "Image diff").
 @MainActor
 @Suite(.timeLimit(.minutes(1))) struct ImageDiffWindowTests {
-  let folder: URL
-  let store: ReviewStore
+  let temporary: TemporaryStore
+  var store: ReviewStore { temporary.store }
   let repository = Repository(
     topLevel: "/work/project", gitDirectory: "/work/project/.git", commonDirectory: "/work/project/.git",
     head: .branch("main", commit: "abc"), disablesFSMonitor: true)
 
   init() throws {
-    folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ImageDiffWindowTests-\(UUID().uuidString)")
-    store = try ReviewStore.open(at: StoreLocation(directory: folder), role: .app)
+    temporary = try TemporaryStore("ImageDiffWindowTests")
   }
 
   /// A document with an image and a text file.

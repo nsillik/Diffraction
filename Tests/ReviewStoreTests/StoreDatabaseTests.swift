@@ -12,20 +12,38 @@ import Testing
 /// own connections, and SQLite locks between them as it does between processes.
 @Suite(.dependency(\.date.now, Date(timeIntervalSince1970: 1_800_000_000)), .timeLimit(.minutes(1)))
 struct StoreDatabaseTests {
+  @Test func teardownClosesRetainedStoresAndRemovesTheirDirectory() throws {
+    func exerciseStore() throws -> (URL, [ReviewStore]) {
+      let temporary = try TemporaryStore()
+      let stores = [temporary.store, try temporary.client(), try temporary.client()]
+      for store in stores {
+        _ = try store.database.read { try Schema.userVersion($0) }
+      }
+      return (temporary.directory.root, stores)
+    }
+
+    let (root, stores) = try exerciseStore()
+    #expect(!FileManager.default.fileExists(atPath: root.path))
+    for store in stores {
+      #expect(throws: DatabaseError.self) {
+        try store.database.read { try Schema.userVersion($0) }
+      }
+    }
+  }
+
   @Test func onlyTheAppCreatesTheDatabase() throws {
-    let directory = temporaryFolder("ReviewStoreTests")
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let location = StoreLocation(directory: directory)
+    let directory = StoreTestDirectory()
+    let location = directory.location
 
     #expect(throws: StoreError.noDatabase(location.databaseURL.path)) {
-      try ReviewStore.open(at: location, role: .client)
+      try directory.open(.client)
     }
     #expect(!FileManager.default.fileExists(atPath: location.databaseURL.path))
 
-    _ = try ReviewStore.open(at: location, role: .app)
+    _ = try directory.open(.app)
     let mode = try FileManager.default.attributesOfItem(atPath: location.directory.path)[.posixPermissions] as? Int
     #expect(mode == 0o700)
-    _ = try ReviewStore.open(at: location, role: .client)
+    _ = try directory.open(.client)
   }
 
   @Test func theDatabaseUsesWriteAheadLoggingAndRecordsItsVersion() async throws {
@@ -39,15 +57,15 @@ struct StoreDatabaseTests {
   }
 
   @Test func aClientRefusesADatabaseTheAppHasNotMigrated() throws {
-    let directory = temporaryFolder("ReviewStoreTests")
-    defer { try? FileManager.default.removeItem(at: directory) }
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    let location = StoreLocation(directory: directory)
+    let directory = StoreTestDirectory()
+    try FileManager.default.createDirectory(at: directory.location.directory, withIntermediateDirectories: true)
+    let location = directory.location
     // An empty database, as an older app would leave it before this schema existed.
-    _ = try DatabaseQueue(path: location.databaseURL.path)
+    directory.track(try DatabaseQueue(path: location.databaseURL.path))
+    try #require(directory.closeDatabases())
 
     #expect(throws: StoreError.schemaTooOld(found: 0, known: Schema.version)) {
-      try ReviewStore.open(at: location, role: .client)
+      try directory.open(.client)
     }
   }
 
@@ -57,8 +75,8 @@ struct StoreDatabaseTests {
     try await temporary.store.database.write { db in try db.execute(sql: "PRAGMA user_version = 99") }
 
     let newer = StoreError.schemaTooNew(found: 99, known: Schema.version)
-    #expect(throws: newer) { try ReviewStore.open(at: temporary.location, role: .app) }
-    #expect(throws: newer) { try ReviewStore.open(at: temporary.location, role: .client) }
+    #expect(throws: newer) { try temporary.directory.open(.app) }
+    #expect(throws: newer) { try temporary.client() }
     // A long-lived process, such as `diffraction mcp`, checks inside every transaction.
     await #expect(throws: newer) { try await client.startReview(for: .sample, base: sampleBase) }
     await #expect(throws: newer) { try await client.reviews() }
@@ -72,6 +90,7 @@ struct StoreDatabaseTests {
     var configuration = Configuration()
     configuration.busyMode = .immediateError
     let other = try DatabaseQueue(path: temporary.location.databaseURL.path, configuration: configuration)
+    temporary.directory.track(other)
 
     let otherResult = try await temporary.store.write { _ in
       // Nothing has been written in this transaction yet.
@@ -127,18 +146,18 @@ struct StoreDatabaseTests {
     let comment = try await app.addComment(.review, body: "Please rename this.", to: review)
     _ = try await app.send(review.id, headCommit: nil)
 
-    let observer = app.startRefreshingObservers()
-    defer { observer.cancel() }
-    let observation = ValueObservation.tracking { db in
-      try Reply.where { $0.commentID.eq(comment.id) }.fetchCount(db)
-    }
-    var counts = observation.values(in: app.database).makeAsyncIterator()
-    #expect(try await counts.next() == 0)
+    try await temporary.withRefreshingObservers {
+      let observation = ValueObservation.tracking { db in
+        try Reply.where { $0.commentID.eq(comment.id) }.fetchCount(db)
+      }
+      var counts = observation.values(in: app.database).makeAsyncIterator()
+      #expect(try await counts.next() == 0)
 
-    _ = try await cli.reply(to: comment.id, body: "Renamed.", by: .agent(session: "session-1"), setting: .addressed)
-    var seen = try await counts.next()
-    while seen == 0 { seen = try await counts.next() }
-    #expect(seen == 1)
+      _ = try await cli.reply(to: comment.id, body: "Renamed.", by: .agent(session: "session-1"), setting: .addressed)
+      var seen = try await counts.next()
+      while seen == 0 { seen = try await counts.next() }
+      #expect(seen == 1)
+    }
   }
 
   /// Each scope uses exactly its own columns, whoever writes the row.
@@ -207,9 +226,8 @@ struct StoreDatabaseTests {
   }
 
   @Test func theConnectionOpensOnceAndRetriesAfterAFailure() async throws {
-    let directory = temporaryFolder("ReviewStoreTests")
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let location = StoreLocation(directory: directory)
+    let directory = StoreTestDirectory()
+    let location = directory.location
     let client = ReviewStoreConnection(location: location, role: .client)
 
     // No database yet, so the client cannot open it.
@@ -217,9 +235,15 @@ struct StoreDatabaseTests {
     #expect(await client.openStore == nil)
 
     // Once the app has made it, the next request opens it, and every caller shares that store.
-    _ = try ReviewStore.open(at: location, role: .app)
+    _ = try directory.open(.app)
     let stores = try await withThrowingTaskGroup(of: ReviewStore.self) { group in
-      for _ in 0..<8 { group.addTask { try await client.store() } }
+      for _ in 0..<8 {
+        group.addTask {
+          let store = try await client.store()
+          directory.track(store.database)
+          return store
+        }
+      }
       return try await group.reduce(into: [ReviewStore]()) { $0.append($1) }
     }
     #expect(Set(stores.map { ObjectIdentifier($0.database as AnyObject) }).count == 1)
