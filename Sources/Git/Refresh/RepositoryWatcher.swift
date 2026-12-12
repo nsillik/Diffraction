@@ -222,7 +222,8 @@ enum RepositoryWatcher {
         guard !state.stopped else { return }
         // A file under an ignored directory becomes tracked through the index (`git add -f`) or a checkout
         // (HEAD), so either clears the cache, as does a change to the ignore rules.
-        if rulesChanged || git.contains(where: { $0 == ".git/index" || $0 == ".git/HEAD" }) {
+        // Dropped events may have hidden any of those changes, including during an in-flight lookup.
+        if rescan || rulesChanged || git.contains(where: { $0 == ".git/index" || $0 == ".git/HEAD" }) {
           state.ignoredDirectories.removeAll()
           state.cacheGeneration += 1
           cacheChanged?([])

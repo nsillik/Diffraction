@@ -474,12 +474,16 @@ final class ScriptedJobs: Sendable {
     /// Directories asked about, and whether git tracks files under them.
     let tracked = Mutex<[String: Bool]>([:])
     let cache = Mutex<Set<String>>([])
+    let forwardTo = Mutex<AsyncStream<RepositoryChange>.Continuation?>(nil)
     private let task = Mutex<Task<Void, Never>?>(nil)
 
     func collect(_ stream: AsyncStream<RepositoryChange>) {
       task.withLock {
         $0 = Task { [self] in
-          for await change in stream { changes.withLock { $0.append(change) } }
+          for await change in stream {
+            changes.withLock { $0.append(change) }
+            forwardTo.withLock { $0 }?.yield(change)
+          }
         }
       }
     }
@@ -609,10 +613,33 @@ final class ScriptedJobs: Sendable {
     let watch = try await watch(repo)
     defer { watch.stop() }
 
+    let repository = try await repo.locate()
+    let git = repo.git
+    let cache = ContentCache()
+    let initial = try await repo.load(cache: cache)
+    #expect(!initial.files.contains { $0.path == "a.txt" })
+    let (changes, continuation) = AsyncStream.makeStream(of: RepositoryChange.self)
+    let refresher = LiveDocumentRefresher(changes: changes) { previous in
+      try await git.update(from: previous, in: repository, cache: cache)
+    }
+
     for index in 0..<20_000 { try repo.write("node_modules/p\(index % 50)/f\(index).js", "x") }
+    // Earlier rescans during the flood cannot stand in for a notification covering this edit.
+    watch.forwardTo.withLock { $0 = continuation }
     try repo.write("a.txt", "changed\n")
 
-    #expect(await watch.wait(within: .seconds(30)) { $0.contains("a.txt") } != nil)
+    // A backlog or dropped events can deliver a pathless rescan. Either way the reader must see the edit.
+    let timeout = Task {
+      try await Task.sleep(for: .seconds(30))
+      continuation.finish()
+    }
+    defer { timeout.cancel() }
+    let update = try await refresher.next(after: initial)
+    let unseen = await refresher.unseenChanges()
+    #expect(unseen.paths.contains("a.txt") || unseen.mayIncludeOthers)
+    let file = try #require(update.document.files.first { $0.path == "a.txt" })
+    #expect(file.new?.blob == GitHash.blobID(Array("changed\n".utf8)))
+    #expect(!update.document.files.contains { $0.path.hasPrefix("node_modules/") })
     #expect(!watch.allPaths.contains { $0.hasPrefix("node_modules/") })
     #expect(watch.ignoringCalls.withLock { $0 } < 30)
   }
@@ -693,6 +720,37 @@ final class ScriptedJobs: Sendable {
     }
 
     #expect(document.generation == 5)
+  }
+
+  @Test(arguments: [
+    FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs),
+    FSEventStreamEventFlags(kFSEventStreamEventFlagUserDropped),
+    FSEventStreamEventFlags(kFSEventStreamEventFlagKernelDropped),
+  ])
+  func droppedEventsInvalidateIgnoredDirectories(flag: FSEventStreamEventFlags) async {
+    let repository = Repository(
+      topLevel: "/r", gitDirectory: "/r/.git", commonDirectory: "/r/.git", head: .detached(commit: "0"),
+      disablesFSMonitor: true)
+    let (stream, continuation) = AsyncStream.makeStream(of: RepositoryChange.self)
+    let watch = Watch()
+    let filter = RepositoryWatcher.ChangeFilter(
+      repository: repository, continuation: continuation,
+      ignoring: { paths in paths.contains("prime.txt") ? ["vendor/"] : [] },
+      tracksFilesUnder: { _ in false },
+      cacheChanged: { cache in watch.cache.withLock { $0 = cache } })
+    defer { filter.stop() }
+    var iterator = stream.makeAsyncIterator()
+
+    // A sibling in each batch makes the result observable even if the cache suppresses vendor/lib.js.
+    filter.receive(paths: ["/r/vendor/lib.js", "/r/prime.txt"], flags: [])
+    #expect(await iterator.next()?.paths == ["prime.txt"])
+    #expect(watch.cache.withLock { $0.contains("vendor/") })
+
+    // The event that made vendor/ visible was lost.
+    filter.receive(paths: ["/r"], flags: [flag])
+    #expect(await iterator.next()?.kind == .rescan)
+    filter.receive(paths: ["/r/vendor/lib.js", "/r/a.txt"], flags: [])
+    #expect(await iterator.next()?.paths == ["vendor/lib.js", "a.txt"])
   }
 
   @Test func rescansAndMovedRootsAreReported() async throws {
