@@ -37,14 +37,16 @@ public struct ClaudeSetup: Sendable {
 
   public static let serverName = "diffraction"
 
-  /// What the allow-list needs: the four MCP tools, and the CLI commands an agent uses.
+  /// What the allow-list needs: the MCP tools, and the CLI commands an agent uses.
   public static let allowEntries = [
     "mcp__diffraction__show_review",
     "mcp__diffraction__show_thread",
+    "mcp__diffraction__create_comment",
     "mcp__diffraction__reply",
     "mcp__diffraction__mark_addressed",
     "Bash(diffraction review:*)",
     "Bash(diffraction thread:*)",
+    "Bash(diffraction comment:*)",
     "Bash(diffraction reply:*)",
     "Bash(diffraction addressed:*)",
   ]

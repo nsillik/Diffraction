@@ -4,7 +4,7 @@ import Foundation
 public enum Render {
   public static func review(_ report: ReviewReport) -> String {
     var out = "# Diffraction review \(report.id)\n\n"
-    out += "The user wrote this review of your changes in Diffraction.\n"
+    out += "This review is from Diffraction.\n"
     out += "- Worktree: `\(report.worktree)`\n"
     out += "- Compares: \(report.comparison) (base `\(report.base.prefix(10))`), round \(report.round)\n"
     if let approved = report.approvedRound {
@@ -14,10 +14,14 @@ public enum Render {
       out += "- Round \(checkpoint) · Checkpoint: the user reviewed up to here and asked for nothing.\n"
     }
     out += "- Open: \(list(report.open))"
+    let waiting = report.threads.filter { $0.status == "awaiting_user" }.map(\.id)
+    if !waiting.isEmpty { out += " · Waiting for the user: " + list(waiting) }
     if !report.addressed.isEmpty { out += " · Addressed, waiting for the user: \(list(report.addressed))" }
     if !report.resolved.isEmpty { out += " · Resolved: \(list(report.resolved))" }
     out += "\n\n"
-    if report.approvedRound != nil && report.open.isEmpty {
+    if report.open.isEmpty && !waiting.isEmpty {
+      out += "No user requests are open. Wait for the user to answer agent comments.\n"
+    } else if report.approvedRound != nil && report.open.isEmpty {
       out += "There is nothing to do: the user approved the changes and no comment is open.\n"
     } else {
       out += "For each open comment, make the change it asks for, then call `reply` with its id, a one-line summary, "
@@ -38,6 +42,7 @@ public enum Render {
     if thread.latestFrom == "user" && !thread.replies.isEmpty {
       out += "The user replied after you. Answer their latest reply, the last message below.\n\n"
     }
+    if thread.author == "agent" { out += "**Agent comment:**\n" }
     out += quote(thread.comment) + "\n"
     if let file = thread.file { out += "\n\(file)\n" }
     if let now = thread.codeNow {
@@ -84,6 +89,7 @@ public enum Render {
     guard !summaries.isEmpty else { return "No reviews with open comments. Use --all to list every review." }
     return summaries.map { summary in
       var parts = ["\(summary.open) open"]
+      if summary.awaitingUser > 0 { parts.append("\(summary.awaitingUser) waiting for user") }
       if summary.addressed > 0 { parts.append("\(summary.addressed) addressed") }
       if summary.resolved > 0 { parts.append("\(summary.resolved) resolved") }
       if summary.drafts > 0 { parts.append("\(summary.drafts) draft\(summary.drafts == 1 ? "" : "s")") }

@@ -27,7 +27,7 @@ Claude Code is the first target, and the design must work for other agents.
 - Comments and replies are Markdown, rendered in the thread (see [Markdown](#markdown)).
 - A comment anchors to a line or line range on either side of the diff.
 - File-level and review-level comments are supported.
-- The agent can reply in a thread and mark a comment addressed.
+- The agent can start a thread, reply, and mark a comment addressed.
 - Only the user resolves a thread.
 - Threads appear inline in the diff and in a trailing inspector that lists them with their status.
 
@@ -365,11 +365,28 @@ The MCP server and the CLI offer the same operations.
 |---|---|---|
 | `show_review` | `diffraction review show [id]` | Read a whole review with every thread and its code context. |
 | `show_thread` | `diffraction thread show <comment>` | Read one thread, for a follow-up on a single comment. |
+| `create_comment` | `diffraction comment [--review r2] [--file path [--line n [--end-line n] [--side old\|new]]] <text>` | Start a thread for the user. |
 | `reply` | `diffraction reply <comment> [--addressed] <text>` | Reply to a thread, optionally marking it addressed. |
 | `mark_addressed` | `diffraction addressed <comment>...` | Mark several comments addressed without a reply. |
 | None | `diffraction review list` | List reviews, for people and scripts. |
 
-These tools are a starting point, tested by a spike on 2026-11-15 (see `nsillik-tmp/spikes/mcp-library/FINDINGS.md`).
+### Starting a thread as an agent
+
+Open Diffraction once to initialize the local store. From a Git worktree, an agent can leave a note before the user has sent anything.
+
+```sh
+diffraction comment "I left the existing fallback in place. Should it also apply to guests?"
+diffraction comment --file Cart.swift --line 5 --end-line 6 "Is this the right rounding rule?"
+diffraction comment --review r2 --file Cart.swift --side old --line 6 "This was the previous default."
+```
+
+The MCP equivalent of the second command is `create_comment` with `{"path":"Cart.swift","line":5,"end_line":6,"body":"Is this the right rounding rule?"}`. The tool and CLI return the review and comment IDs. The CLI accepts `--json` and reads Markdown from stdin when the text is `-`.
+
+Omit the review ID to start or join the working-tree review in the process’s current repository. Specify `review_id` (CLI `--review`) for another open comparison, including staged changes and commit ranges. Omit the path for a review note. A path alone comments on the whole file. Use the repository-relative display path in the diff, including the destination name for renames. Lines are 1-based and inclusive, defaulting to the new side.
+
+The inspector labels these threads **Agent**. They are visible immediately, without sending drafts, acknowledging a round, or creating a checkpoint. Reply and choose **Send to Agent** to ask for follow-up, or resolve the thread. Reports include the original `author`. New agent threads have report status `awaiting_user` and stay out of the agent’s open tasks. Read them by ID, even before the first send.
+
+### Reading and answering threads
 
 - `show_review` with no id returns the newest review with open comments on the current worktree.
 - After **Mark as Reviewed**, `show_review` and `diffraction review show` add "Round 3 · Checkpoint: the user reviewed up to here and asked for nothing", and the JSON has `checkpoint_round`, until the next round is sent. Its `round` is the latest round that was sent, which is the one the agent picks up. The tool's description says what a checkpoint means (issue #63).
@@ -377,7 +394,7 @@ These tools are a starting point, tested by a spike on 2026-11-15 (see `nsillik-
 - Each thread says who wrote its latest message, as `latest_from`. When the user replied last, `show_review` and `show_thread` say so above the comment and label that reply "latest", so the agent answers it rather than the first comment.
 - An approved review says so, as `approved_round`, and tells the agent there is nothing to do when no comment is open.
 - One id names a comment and its thread.
-- Each thread carries its file, side, line range, the user's comment, the quoted lines, the surrounding diff, and whether that code has changed since.
+- Each thread carries its file, side, line range, the opening comment, the quoted lines, the surrounding diff, and whether that code has changed since.
 - `reply` and `mark_addressed` return the comments that are still open, which the agent uses to track progress.
 - A mistake the agent can fix, such as an unknown comment id, returns a tool error that names the next step.
 - Results are markdown only. Claude Code shows the model structured JSON in place of the text when a result has both, and the JSON is twice the size.
@@ -535,7 +552,7 @@ The user decided on 2026-11-19 how to follow changes from a point without tellin
 - `--dry-run` only shows. Without `--yes`, it asks in a terminal and refuses elsewhere, so an agent cannot change the user's settings without the user.
 - The server is registered with `claude mcp add --scope user`, because Claude Code owns `~/.claude.json`. A registration with another command, such as an older app's, is removed and added again.
 - The server runs `~/.local/bin/diffraction mcp` when that link points at the running CLI, because the link follows the app through updates. Otherwise it runs the CLI's own path.
-- The allow-list entries are the four MCP tools and `Bash(diffraction review:*)`, `Bash(diffraction thread:*)`, `Bash(diffraction reply:*)`, and `Bash(diffraction addressed:*)`.
+- The allow-list entries are the five MCP tools and `Bash(diffraction review:*)`, `Bash(diffraction thread:*)`, `Bash(diffraction comment:*)`, `Bash(diffraction reply:*)`, and `Bash(diffraction addressed:*)`.
 - They are inserted into the settings file's own text, after its existing entries and in its layout. Every other byte stays as the user wrote it: key order, indentation, and numbers such as `0.1`. The result is parsed and checked before it is written.
 - A settings file that is a link, as from a dotfiles repository, is followed: the file it points to is edited in place, keeps its mode, and stays linked.
 - Before each change, a copy of the file as it was is written beside the settings path as `settings.json.before-diffraction`, with the same mode.
@@ -551,7 +568,7 @@ The user decided on 2026-11-19 how to follow changes from a point without tellin
 - It shows what it will change first, and changes nothing that is already right. `--dry-run` and `--yes` work as for Claude Code.
 - It reads the registration with `codex mcp get diffraction --json`. A registration that runs the same command with `mcp`, such as one the user added by hand, counts as done. Another command is replaced with `codex mcp add`, which owns `config.toml`.
 - It runs the same `diffraction` as `setup claude`: `~/.local/bin/diffraction` when that link points at the running CLI, otherwise the CLI's own path.
-- It writes its own rules file, `$CODEX_HOME/rules/diffraction.rules`, with one `prefix_rule` that allows `diffraction review`, `thread`, `reply`, and `addressed`. Codex runs a command a rule allows outside its sandbox, without asking. No file the user wrote is edited. A file with other text is rewritten whole.
+- It writes its own rules file, `$CODEX_HOME/rules/diffraction.rules`, with one `prefix_rule` that allows `diffraction review`, `thread`, `comment`, `reply`, and `addressed`. Codex runs a command a rule allows outside its sandbox, without asking. No file the user wrote is edited. A file with other text is rewritten whole.
 - `diffraction .`, which opens a window, is not allowed, so Codex asks first, as Claude Code does. Approving it lets the command run outside the sandbox and write its handoff file.
 - `CODEX_HOME`, or `~/.codex`, decides whose configuration changes. Development and tests point it at a temporary folder.
 - Running Codex sessions must be restarted to load the server and the rules.

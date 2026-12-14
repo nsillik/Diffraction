@@ -215,7 +215,7 @@ public struct ReviewInspector: View {
   public static func approvedRound(in rounds: [RoundSummary], threads: [ThreadModel]) -> RoundSummary? {
     guard let latest = rounds.first(where: { !$0.checkpoint }), latest.approved,
       !threads.contains(where: { thread in
-        thread.comment.status == .open && !thread.comment.isDraft
+        thread.thread.openForAgent
           && (thread.comment.roundID != latest.roundID || thread.thread.replies.last?.author == .user)
       })
     else { return nil }
@@ -342,6 +342,7 @@ struct InspectorRow: View {
           .lineLimit(1)
           .truncationMode(.head)
         Spacer(minLength: 0)
+        if thread.comment.author == .agent { Badge(text: "Agent", color: .purple) }
         if thread.comment.isDraft { Badge(text: "Draft", color: .secondary) }
         if thread.isPlacementPending {
           Badge.notPlacedYet

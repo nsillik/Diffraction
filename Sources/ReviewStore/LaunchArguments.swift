@@ -44,7 +44,7 @@ public enum LaunchArguments {
   /// Subcommands planned in docs/agentic-features.md, and the hidden LFS filter mode. A bare first word
   /// with one of these names is never a path or a revision.
   public static let reservedSubcommands: Set<String> = [
-    "review", "thread", "reply", "addressed", "mcp", "setup", LFSPointerFilter.subcommand,
+    "review", "thread", "reply", "addressed", "comment", "mcp", "setup", LFSPointerFilter.subcommand,
   ]
 
   public static let usage = """
@@ -73,6 +73,7 @@ public enum LaunchArguments {
       diffraction review show [review-id] [--json]
       diffraction review list [--all] [--json]
       diffraction thread show <comment-id> [--json]
+      diffraction comment [--review r2] [--file path [--line n [--end-line n] [--side old|new]]] <text>
       diffraction reply <comment-id> [--addressed] <text>
       diffraction addressed <comment-id>...
       diffraction mcp

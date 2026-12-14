@@ -39,7 +39,7 @@ public struct AgentReviews: Sendable {
   }
 
   /// The session and the participant for one operation.
-  private func current() -> (session: SessionEnvironment?, participant: Participant) {
+  func current() -> (session: SessionEnvironment?, participant: Participant) {
     let session = findSession()
     guard case .agent(nil) = participant, let session else { return (session, participant) }
     return (session, .agent(session: session.id))
@@ -69,7 +69,7 @@ public struct AgentReviews: Sendable {
   static func standingApproval(_ round: Round?, threads: [ReviewThread]) -> Int? {
     guard let round, round.approved else { return nil }
     let reopened = threads.contains { thread in
-      thread.comment.status == .open
+      thread.openForAgent
         && (thread.comment.roundID != round.id || thread.replies.last?.author == .user)
     }
     return reopened ? nil : round.number
@@ -97,7 +97,7 @@ public struct AgentReviews: Sendable {
       let sent = threads.filter { !$0.comment.isDraft }
       let summary = ReviewSummary(
         review: review, threads: threads, approved: Self.standingApproval(rounds.latestSent, threads: sent) != nil)
-      if all || (summary.open > 0 && review.closedAt == nil) { summaries.append(summary) }
+      if all || (summary.open + summary.awaitingUser > 0 && review.closedAt == nil) { summaries.append(summary) }
     }
     return summaries
   }
@@ -123,7 +123,7 @@ public struct AgentReviews: Sendable {
 
   // MARK: Helpers
 
-  private func openStore() async throws(AgentError) -> ReviewStore {
+  func openStore() async throws(AgentError) -> ReviewStore {
     do {
       return try await connection.store()
     } catch {
@@ -131,7 +131,7 @@ public struct AgentReviews: Sendable {
     }
   }
 
-  private func call<T>(_ body: () async throws -> T) async throws(AgentError) -> T {
+  func call<T>(_ body: () async throws -> T) async throws(AgentError) -> T {
     do {
       return try await body()
     } catch let error as StoreError {
@@ -158,13 +158,13 @@ public struct AgentReviews: Sendable {
     var result: [(Review, Int)] = []
     for review in reviews where review.closedAt == nil {
       let threads = try await call { try await store.threads(in: review.id, includingDrafts: false) }
-      let open = threads.count { $0.comment.status == .open }
+      let open = threads.count { $0.openForAgent }
       if open > 0 { result.append((review, open)) }
     }
     return result
   }
 
-  private func currentRepository() async -> Repository? {
+  func currentRepository() async -> Repository? {
     guard let git else { return nil }
     return try? await git.locateRepository(at: workingDirectory)
   }
@@ -179,7 +179,7 @@ public struct AgentReviews: Sendable {
     }
     guard let reviewID else { throw .noCommentIDs }
     let threads = try await call { try await store.threads(in: reviewID, includingDrafts: false) }
-    let open = threads.filter { $0.comment.status == .open }.map(\.id.description)
+    let open = threads.filter { $0.openForAgent }.map(\.id.description)
     return WriteReport(reviewID: reviewID.description, updated: updated, stillOpen: open)
   }
 }

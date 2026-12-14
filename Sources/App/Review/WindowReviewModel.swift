@@ -398,7 +398,7 @@ final class WindowReviewModel {
   /// Open sent threads with nothing new from the user, which are the agent's to work on or answer.
   private var sentOpenThreads: [ThreadModel] {
     guard !hasUnsentFeedback, rounds.latestSent != nil else { return [] }
-    return threads.filter { !$0.comment.isDraft && $0.comment.status == .open }
+    return threads.filter { $0.thread.openForAgent }
   }
 
   /// Whether the agent has the review and has not finished it: an open sent thread's latest message is the
@@ -420,9 +420,14 @@ final class WindowReviewModel {
 
   /// What the inspector's summary says about the agent's turn, such as "sent in round 2, waiting for the
   /// agent" or "the agent answered c3".
+  var agentQuestions: [CommentID] { threads.filter { $0.thread.awaitingUser }.map(\.id) }
+
   var agentStatus: String? {
     var parts: [String] = []
     if isWaitingForAgent, let round = rounds.latestSent { parts.append("sent in round \(round.number), waiting for the agent") }
+    if !agentQuestions.isEmpty {
+      parts.append("the agent started " + Self.list(agentQuestions.map(\.description)))
+    }
     let answered = threadsAnsweredByAgent
     if !answered.isEmpty { parts.append("the agent answered \(Self.list(answered.map(\.description)))") }
     return parts.isEmpty ? nil : parts.joined(separator: ", ")
@@ -661,7 +666,7 @@ final class WindowReviewModel {
         // The first send after a checkpoint says the code up to it was already reviewed.
         let checkpoint = AgentPrompt.checkpoint(before: round, in: try await store.rounds(of: review.id))
         prompt = AgentPrompt.text(
-          review: review.id, openComments: sent.count { $0.comment.status == .open }, checkpoint: checkpoint,
+          review: review.id, openComments: sent.count { $0.openForAgent }, checkpoint: checkpoint,
           agent: agent)
       }
       guard let target else {

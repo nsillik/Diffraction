@@ -85,6 +85,14 @@ public struct ReviewThread: Hashable, Sendable, Identifiable {
 
   public var id: CommentID { comment.id }
 
+  /// A new agent question is for the user until they reply or explicitly reopen it.
+  public var awaitingUser: Bool {
+    comment.author == .agent && comment.status == .open && comment.statusChangedAt == nil
+      && !replies.contains { $0.author == .user }
+  }
+
+  public var openForAgent: Bool { comment.status == .open && !comment.isDraft && !awaitingUser }
+
   /// When the thread was last written in or edited.
   public var lastWrittenAt: Date {
     replies.map(\.createdAt).reduce(max(comment.createdAt, comment.updatedAt), max)
@@ -210,7 +218,7 @@ extension ReviewStore {
 
   // MARK: Comments
 
-  /// Adds a comment to a review. A comment starts as a draft, which no agent sees until it is sent.
+  /// Adds a comment to a review. User comments start as private drafts. Agent comments are visible immediately.
   ///
   /// A line comment's file content is written into the review's object folder first, so the row never names
   /// an object that is not there.
@@ -257,7 +265,11 @@ extension ReviewStore {
     let insert = draft
     do {
       return try await write { db in
-        guard try Review.find(review.id).fetchOne(db) != nil else { throw StoreError.reviewNotFound(review.id) }
+        guard let current = try Review.find(review.id).fetchOne(db) else { throw StoreError.reviewNotFound(review.id) }
+        if case .agent = participant {
+          guard current.closedAt == nil else { throw StoreError.notAllowed("This review is closed.") }
+          guard current.base == review.base else { throw StoreError.notAllowed("The review base moved. Retry the comment.") }
+        }
         return try Comment.insert { insert }.returning(\.self).fetchOne(db)!
       }
     } catch StoreError.reviewNotFound(let id) {
@@ -568,7 +580,7 @@ extension ReviewStore {
     .fetchOne(db)!
     // A checkpoint sends nothing, so drafts and follow-ups wait for the next send.
     guard kind != .checkpoint else { return round }
-    try Comment.where { $0.reviewID.eq(reviewID) && $0.roundID.is(nil) }
+    try Comment.where { $0.reviewID.eq(reviewID) && $0.author.eq(Author.user) && $0.roundID.is(nil) }
       .update { $0.roundID = #bind(round.id) }
       .execute(db)
     // The round sends every follow-up, as it sends every draft.
@@ -682,7 +694,7 @@ extension ReviewStore {
 
   static func threads(in reviewID: ReviewID, includingDrafts: Bool, _ db: Database) throws -> [ReviewThread] {
     guard try Review.find(reviewID).fetchOne(db) != nil else { throw StoreError.reviewNotFound(reviewID) }
-    let comments = try Comment.where { $0.reviewID.eq(reviewID) && (includingDrafts || $0.roundID.isNot(nil)) }
+    let comments = try Comment.where { $0.reviewID.eq(reviewID) && (includingDrafts || $0.roundID.isNot(nil) || $0.author.eq(Author.agent)) }
       .order(by: \.id)
       .fetchAll(db)
     let replies = try Reply.join(Comment.all) { $0.commentID.eq($1.id) }

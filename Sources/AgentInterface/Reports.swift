@@ -56,6 +56,7 @@ public struct ThreadReport: Encodable, Sendable, Equatable {
   /// The lines the comment was written on.
   public var lines: LineSpan?
   public var status: String
+  public var author = "user"
   public var comment: String
   public var quotedLines: [String]?
   public var codeNow: CodeNow?
@@ -69,7 +70,7 @@ public struct ThreadReport: Encodable, Sendable, Equatable {
   public var latestFrom: String
 
   enum CodingKeys: String, CodingKey {
-    case id, scope, path, side, lines, status, comment, replies, file
+    case id, scope, path, side, lines, status, author, comment, replies, file
     case latestFrom = "latest_from"
     case quotedLines = "quoted_lines"
     case codeNow = "code_now"
@@ -137,6 +138,7 @@ public struct ReviewSummary: Encodable, Sendable, Equatable {
   public var id: String
   public var worktree: String
   public var comparison: String
+  public var awaitingUser: Int
   public var open: Int
   public var addressed: Int
   public var resolved: Int
@@ -152,7 +154,8 @@ public struct ReviewSummary: Encodable, Sendable, Equatable {
     worktree = review.worktree
     comparison = review.parsedComparison?.title ?? review.comparison
     let sent = threads.filter { !$0.comment.isDraft }
-    open = sent.count { $0.comment.status == .open }
+    awaitingUser = sent.count { $0.awaitingUser }
+    open = sent.count { $0.openForAgent }
     addressed = sent.count { $0.comment.status == .addressed }
     resolved = sent.count { $0.comment.status == .resolved }
     drafts = threads.count { $0.comment.isDraft }
@@ -189,13 +192,7 @@ struct CodeContext: Sendable {
     if let git, let comparison = review.parsedComparison,
       var repository = try? await git.locateRepository(at: review.worktree)
     {
-      // The review's pinned base, as the app shows it, so the agent's own commits change nothing here.
-      if comparison == .workingTree || comparison == .staged, let base = ObjectID(validating: review.base) {
-        repository.pinnedBase = base
-        // A base replayed after a rebase lives in the review's folder (issue #60).
-        let folder = store.objects.directory(for: review)
-        if store.objects.contains(base, in: folder) { repository.objectDirectories = [folder.path] }
-      }
+      repository.applyReviewBase(review, store: store)
       // Files with line comments load in full, even generated ones, so a comment there keeps its lines.
       repository.shownGeneratedPaths = Set(threads.compactMap { $0.comment.scope == .line ? $0.comment.path : nil })
       guard let document = try? await git.loadDocument(comparison, in: repository) else {
@@ -214,7 +211,8 @@ struct CodeContext: Sendable {
     let comment = thread.comment
     var report = ThreadReport(
       id: comment.id.description, scope: comment.scope.rawValue, path: comment.path, side: comment.side?.rawValue,
-      lines: comment.lines.map(LineSpan.init), status: comment.status.rawValue, comment: comment.body,
+      lines: comment.lines.map(LineSpan.init), status: thread.awaitingUser ? "awaiting_user" : comment.status.rawValue,
+      author: comment.author.rawValue, comment: comment.body,
       quotedLines: comment.quotedLines.map { $0.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) },
       codeNow: nil, diffContext: nil,
       replies: thread.replies.map { ReplyReport(author: $0.author.rawValue, body: $0.body) },

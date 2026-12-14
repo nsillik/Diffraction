@@ -332,3 +332,36 @@ extension WindowReviewModelTests {
     #expect(try await store.rounds(of: try #require(review.review).id).isEmpty)
   }
 }
+
+extension WindowReviewModelTests {
+  @Test func incomingAgentThreadWaitsForTheUserAndCanBeAnswered() async throws {
+    let (review, diff) = make()
+    let observer = observing(review)
+    defer {
+      observer.cancel()
+      withExtendedLifetime(diff) {}
+    }
+    let saved = try await store.startReview(for: review.key, base: Self.base)
+    let agent = try temporary.client()
+    try await temporary.withRefreshingObservers {
+      let comment = try await agent.addComment(
+        .lines(path: "a.swift", side: .new, lines: 1...2, content: Self.newText),
+        body: "Should tax be rounded?", to: saved, by: .agent(session: "author"))
+      await waitUntil { review.threads.first?.id == comment.id }
+      let thread = try #require(review.threads.first)
+      #expect(thread.canReply && review.draftCount == 0)
+      #expect(!review.canSend && !review.canSendAgain && !review.isWaitingForAgent)
+      #expect(!review.canApprove)
+      #expect(review.agentQuestions == [comment.id])
+      #expect(button(review).help.contains("Reply"))
+      thread.replyDraft = "Yes, round to cents."
+      await thread.replyTapped()
+      await waitUntil { review.canSend }
+      #expect(review.agentQuestions.isEmpty)
+      await review.sendToAgent { "abc" }
+      await waitUntil { review.isWaitingForAgent }
+      #expect(review.canSendAgain)
+      #expect(review.rounds.count == 1)
+    }
+  }
+}

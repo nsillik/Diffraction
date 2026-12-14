@@ -22,7 +22,7 @@ public struct CodexSetup: Sendable {
 
   /// The review commands an agent runs, which write the review store outside the workspace. Opening a window
   /// with `diffraction` alone is left out, so Codex asks first, as Claude Code does.
-  public static let allowedCommands = ["review", "thread", "reply", "addressed"]
+  public static let allowedCommands = ["review", "thread", "reply", "addressed", "comment"]
 
   /// The rules file's whole text. Codex reads every `.rules` file in its `rules` folder.
   public static let rules = """

@@ -186,7 +186,7 @@ extension AgentKind: QueryBindable {}
 @Table public struct Comment: Identifiable, Hashable, Sendable {
   public let id: CommentID
   public var reviewID: ReviewID
-  /// The round the comment was sent in. Nil while it is a draft, which no agent sees.
+  /// The round the comment was sent in. Agent comments are visible immediately and never belong to a user round.
   public var roundID: RoundID?
   public var scope: CommentScope
   /// The file's display path, for line and file comments.
@@ -243,7 +243,7 @@ extension AgentKind: QueryBindable {}
   }
 
   /// Whether the comment is still a draft, which only the user sees.
-  public var isDraft: Bool { roundID == nil }
+  public var isDraft: Bool { author == .user && roundID == nil }
 
   /// The commented lines, for line comments.
   public var lines: ClosedRange<Int>? {

@@ -62,9 +62,9 @@ func printVersion() {
   print("diffraction \(version)")
 }
 
-/// The review commands and the MCP server: `review`, `thread`, `reply`, `addressed`, and `mcp`.
+/// The review commands and the MCP server.
 func runAgentCommand(_ arguments: [String]) async -> Never {
-  if arguments.contains("--help") || arguments.contains("-h") {
+  if arguments.prefix(while: { $0 != "--" }).contains(where: { $0 == "--help" || $0 == "-h" }) {
     print(AgentCommand.usage)
     exit(ExitCode.success.rawValue)
   }
@@ -97,9 +97,19 @@ func runAgentCommand(_ arguments: [String]) async -> Never {
   }
 
   let result = await reviews.run(command) {
-    // Read one byte past the limit, so an over-long reply is refused rather than cut.
-    let data = (try? FileHandle.standardInput.read(upToCount: ReviewStore.maximumBodyBytes + 1)) ?? nil
-    return String(decoding: data ?? Data(), as: UTF8.self)
+    // A pipe may return short reads. Stop one byte past the limit so oversized bodies are rejected.
+    var data = Data()
+    do {
+      while data.count <= ReviewStore.maximumBodyBytes,
+        let chunk = try FileHandle.standardInput.read(upToCount: ReviewStore.maximumBodyBytes + 1 - data.count),
+        !chunk.isEmpty
+      {
+        data.append(chunk)
+      }
+    } catch {
+      fail("Could not read standard input. \(error.localizedDescription)")
+    }
+    return String(decoding: data, as: UTF8.self)
   }
   if !result.output.isEmpty { print(result.output) }
   if let error = result.error { FileHandle.standardError.write(Data("diffraction: \(error)\n".utf8)) }

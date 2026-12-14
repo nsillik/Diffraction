@@ -979,6 +979,9 @@ struct PrimaryReviewButton: View {
     if isWaiting {
       return "Sent, and waiting for the agent. Comment, reply, or reopen a thread to send more. Review › Send Again repeats the last prompt."
     }
+    if let review, !review.canSend, !review.agentQuestions.isEmpty {
+      return "Reply to the agent’s comment to send feedback, or resolve it."
+    }
     if !answered.isEmpty {
       let threads = WindowReviewModel.list(answered)
       return "The agent replied in \(threads) and left \(answered.count == 1 ? "it" : "them") open. Reply to send more, or resolve \(answered.count == 1 ? "it" : "them")."

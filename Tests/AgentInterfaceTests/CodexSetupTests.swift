@@ -63,7 +63,7 @@ import Testing
     try await setup.apply(plan)
     #expect(registered.withLock { $0 } == ["/Users/me/.local/bin/diffraction", "mcp"])
     #expect(try String(contentsOf: setup.rulesURL, encoding: .utf8) == CodexSetup.rules)
-    #expect(CodexSetup.rules.contains(#"pattern = ["diffraction", ["review", "thread", "reply", "addressed"]]"#))
+    #expect(CodexSetup.rules.contains(#"pattern = ["diffraction", ["review", "thread", "reply", "addressed", "comment"]]"#))
   }
 
   /// A registration made by hand with the same command counts as done.

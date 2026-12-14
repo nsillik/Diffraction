@@ -395,3 +395,121 @@ final class LockIsolatedCount: Sendable {
   func increment() { count.withLock { $0 += 1 } }
   var value: Int { count.withLock { $0 } }
 }
+
+extension AgentReviewsTests {
+  @Test func agentStartsAReviewBeforeTheUserHasCommented() async throws {
+    let agent = reviews()
+    let tools = ReviewTools(reviews: agent)
+    let post = await tools.call("create_comment", arguments: ["body": "Should we **round** the price?"])
+    #expect(!post.isError)
+    let review = try #require(try await store.reviews().first)
+    let thread = try #require(try await store.threads(in: review.id, includingDrafts: false).first)
+    #expect(post.text.contains("\(thread.id) in \(review.id)"))
+    #expect(thread.comment.author == .agent)
+    #expect(thread.comment.authorSession == "session-1")
+    #expect(thread.comment.scope == .review)
+    #expect(!thread.comment.isDraft && thread.awaitingUser)
+    #expect(thread.replies.isEmpty)
+    #expect(try await store.rounds(of: review.id).isEmpty)
+    let summary = try #require(try await agent.listReviews(all: false).first)
+    #expect(summary.open == 0 && summary.awaitingUser == 1 && summary.drafts == 0)
+    let report = try await agent.showReview(review.id)
+    #expect(report.open.isEmpty)
+    #expect(report.threads.first?.author == "agent")
+    #expect(report.threads.first?.status == "awaiting_user")
+    #expect(Render.review(report).contains("**Agent comment:**"))
+    #expect(!Render.review(report).contains("For each open comment"))
+    #expect(try await store.rounds(of: review.id).isEmpty)
+
+    _ = try await store.reply(to: thread.id, body: "Round to cents.", by: .user)
+    #expect(try await store.comment(thread.id).hasUnsentFollowUp)
+    _ = try await store.send(review.id, headCommit: nil)
+    let followUp = try await agent.showReview(nil)
+    #expect(followUp.open == [thread.id.description])
+    #expect(followUp.threads.first?.latestFrom == "user")
+    #expect(try await store.comment(thread.id).roundID == nil)
+    #expect(try await agent.reply(to: thread.id, body: "Done", addressed: true).stillOpen.isEmpty)
+  }
+
+  @Test func agentFileAndLineCommentsPreserveUserDraftsAndRounds() async throws {
+    let (review, line, whole, draft) = try await sentReview()
+    let agent = reviews()
+    let tools = ReviewTools(reviews: agent)
+    let result = await tools.call("create_comment", arguments: [
+      "review_id": .string(review.id.description), "body": "Original total", "path": "Cart.swift",
+      "line": 5, "end_line": 6, "side": "old",
+    ])
+    #expect(!result.isError)
+    let file = try AgentCommand.parse(["comment", "--file", "Cart.swift", "--json", "-"])
+    let posted = await agent.run(file) { "Check this file." }
+    #expect(posted.exitCode == 0)
+    let output = try JSONDecoder().decode(JSON.self, from: Data(posted.output.utf8))
+    #expect(output["review_id"]?.string == review.id.description)
+    let fileID = try #require(output["comment_id"]?.string.flatMap { CommentID(text: $0) })
+    #expect(try await store.comment(fileID).scope == .file)
+    #expect(try await store.comment(fileID).body == "Check this file.")
+    let rounds = try await store.rounds(of: review.id)
+    #expect(rounds.count == 1 && rounds.first?.pickedUpAt == nil)
+    #expect(try await store.comment(draft.id).isDraft)
+    let report = try await agent.showReview(review.id)
+    #expect(report.threads.count == 4)
+    #expect(report.open == [line.id.description, whole.id.description])
+    let old = try #require(report.threads.first { $0.side == "old" })
+    #expect(old.quotedLines == ["let value5 = 5", "let value6 = 6"])
+    #expect(old.codeNow?.status == "unchanged")
+    #expect(try await agent.markAddressed([line.id]).stillOpen == [whole.id.description])
+  }
+
+  @Test func lineCommentsUseTheSelectedDiffAndKeepTheOriginalQuote() async throws {
+    _ = try await git.output(["add", "Cart.swift"], in: repositoryPath)
+    try write("Cart.swift", Self.original.replacingOccurrences(of: "value6 = 6", with: "value6 = 900"))
+    let repo = try await git.locateRepository(at: repositoryPath)
+    let review = try await store.startReview(
+      for: ReviewKey(repository: repo, comparison: .staged), base: ObjectID(try #require(repo.head.commit)))
+    let command = try AgentCommand.parse([
+      "comment", "--review", review.id.description, "--file", "Cart.swift", "--line", "6", "Why this amount?",
+    ])
+    let result = await reviews().run(command) { "" }
+    #expect(result.exitCode == 0)
+    let thread = try #require(try await store.threads(in: review.id, includingDrafts: false).first)
+    #expect(thread.comment.quotedLines == "let value6 = 600")
+    #expect(thread.comment.side == .new)
+    _ = try await git.output(["add", "Cart.swift"], in: repositoryPath)
+    let reported = try await reviews().showThread(thread.id)
+    #expect(reported.quotedLines == ["let value6 = 600"])
+    #expect(reported.codeNow?.status != "unchanged")
+  }
+
+  @Test func malformedTargetsNeverStartAReview() async throws {
+    let tools = ReviewTools(reviews: reviews())
+    let inputs: [[String: JSON]] = [
+      ["line": 1], ["path": "Cart.swift", "line": 0], ["path": "Cart.swift", "line": 99],
+      ["path": "Cart.swift", "line": 3, "end_line": 2], ["path": "Cart.swift", "side": "old"],
+      ["path": "Cart.swift", "line": "6"], ["path": "Cart.swift", "line": 1, "side": "base"],
+      ["path": "../Cart.swift"], ["path": "absent"], ["review_id": 4], ["review_id": "r404"],
+      ["body": " "], ["body": .string(String(repeating: "x", count: ReviewStore.maximumBodyBytes + 1))],
+      ["file": "typo"],
+    ]
+    for input in inputs {
+      let result = await tools.call("create_comment", arguments: input.merging(["body": "note"]) { first, _ in first })
+      #expect(result.isError)
+    }
+    #expect(try await store.reviews().isEmpty)
+    for words in [["--line", "2"], ["--file", "a", "--line", "x"], ["--review", "oops"], ["--side", "new"], ["--file", "a", "--file", "b"]] {
+      #expect(throws: AgentCommandError.self) { try AgentCommand.parse(["comment"] + words + ["note"]) }
+    }
+  }
+
+  @Test func closedReviewRejectsNewThreads() async throws {
+    let (review, _, _, _) = try await sentReview()
+    try await store.closeReview(review.id)
+    let result = await ReviewTools(reviews: reviews()).call("create_comment", arguments: [
+      "review_id": .string(review.id.description), "body": "Late question",
+    ])
+    #expect(result.isError && result.text.contains("closed"))
+    await #expect(throws: StoreError.self) {
+      try await store.addComment(.review, body: "Late question", to: review, by: .agent(session: nil))
+    }
+    #expect(try await store.threads(in: review.id, includingDrafts: true).count == 3)
+  }
+}

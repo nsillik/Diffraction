@@ -1,7 +1,7 @@
 import Foundation
 import ReviewStore
 
-/// The four MCP tools: show_review, show_thread, reply, and mark_addressed (see docs/agentic-features.md,
+/// The MCP tools for reading reviews, starting threads and replying (see docs/agentic-features.md,
 /// "Agent interface"). Claude Code shows them as `mcp__diffraction__<name>`.
 public struct ReviewTools: ToolProvider {
   let reviews: AgentReviews
@@ -13,7 +13,7 @@ public struct ReviewTools: ToolProvider {
   public static let instructions = """
     Diffraction is the user's code review app for your changes. When the user sends you a Diffraction \
     review, call show_review, make the change each open comment asks for, then call reply once per comment \
-    (addressed=true when it is handled). Only the user resolves threads.
+    (addressed=true when it is handled). Use create_comment to start a separate thread for the user. Only the user resolves threads.
     """
 
   /// Claude Code saves a result over 50,000 characters to a file unless the tool allows more.
@@ -26,7 +26,7 @@ public struct ReviewTools: ToolProvider {
       name: "show_review", title: "Show Diffraction review",
       description: """
         Read a code review the user wrote in Diffraction about your changes in this repository. Returns every \
-        comment thread: its id, the user's comment, the file, side, and line range, the quoted lines, the \
+        comment thread: its id, the initial comment, the file, side, and line range, the quoted lines, the \
         surrounding diff, whether that code has changed since the comment, and earlier replies. Line comments \
         on side "new" refer to the current code; side "old" refers to the base the review compares against. \
         Without review_id, returns the newest review on this worktree that still has open comments. Reading a \
@@ -55,6 +55,26 @@ public struct ReviewTools: ToolProvider {
         "properties": ["comment_id": commentID.merging(["description": "Comment id such as \"c3\"."])],
         "required": ["comment_id"], "additionalProperties": false,
       ], readOnly: true, idempotent: true, meta: largeResults),
+    ToolDefinition(
+      name: "create_comment", title: "Start a Diffraction comment thread",
+      description: """
+        Leave a standalone Markdown comment for the user, without replying or sending a review. Use review_id \
+        for an existing comparison. Otherwise start or join the current working-tree review. Omit path for a \
+        review note, or supply a repository-relative diff path for a file comment. To select text, add a \
+        1-based line and optional inclusive end_line. Use the destination path for renames. Returns both IDs.
+        """,
+      inputSchema: [
+        "type": "object",
+        "properties": [
+          "review_id": ["type": "string", "pattern": "^[rR]?[0-9]+$"],
+          "body": ["type": "string", "minLength": 1],
+          "path": ["type": "string", "minLength": 1],
+          "line": ["type": "integer", "minimum": 1],
+          "end_line": ["type": "integer", "minimum": 1],
+          "side": ["type": "string", "enum": ["old", "new"], "description": "Defaults to new for lines."],
+        ],
+        "required": ["body"], "additionalProperties": false,
+      ], readOnly: false, idempotent: false),
     ToolDefinition(
       name: "reply", title: "Reply to a Diffraction comment",
       description: """
@@ -102,6 +122,17 @@ public struct ReviewTools: ToolProvider {
       case "show_thread":
         let id = try Self.commentID(arguments["comment_id"])
         return ToolResult(text: Render.thread(try await reviews.showThread(id)))
+      case "create_comment":
+        guard arguments.keys.allSatisfy({ ["body", "review_id", "path", "line", "end_line", "side"].contains($0) }),
+          let body = arguments["body"]?.string,
+          ["review_id", "path", "side"].allSatisfy({ arguments[$0] == nil || arguments[$0]?.string != nil }),
+          ["line", "end_line"].allSatisfy({ arguments[$0] == nil || arguments[$0]?.int != nil })
+        else { throw AgentError.other("Invalid create_comment arguments. Check body, review_id, path, side and line numbers.") }
+        let target = try CommentTarget(
+          reviewID: arguments["review_id"]?.string.map(Self.reviewID), path: arguments["path"]?.string,
+          line: arguments["line"]?.int.map(Int.init), endLine: arguments["end_line"]?.int.map(Int.init),
+          side: arguments["side"]?.string)
+        return ToolResult(text: try await reviews.createComment(target, body: body).message)
       case "reply":
         let id = try Self.commentID(arguments["comment_id"])
         guard let body = arguments["body"]?.string else { throw AgentError.emptyBody }

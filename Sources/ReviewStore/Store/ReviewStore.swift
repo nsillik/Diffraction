@@ -116,6 +116,9 @@ public struct ReviewStore: Sendable {
       for await _ in changes {
         do {
           try await refreshObservers()
+        } catch is CancellationError where Task.isCancelled {
+          // Shutdown can cancel an in-flight refresh after the last write.
+          return
         } catch {
           reportIssue(error)
         }
